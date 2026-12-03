@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -21,6 +22,47 @@ from .time_aligner import CanAlignmentResult, align_can_timeline
 
 
 _UNSET: Any = object()
+
+_CAN_PREP_PHASE_MAP: Dict[str, Tuple[float, str]] = {
+    "continuity": (0.05, "Inspecting CAN MF4 Chunks"),
+    "concat": (0.35, "Concatenating CAN MF4 Chunks..."),
+    "dbc_decode": (0.50, "DBC Decoding CAN Bus..."),
+    "extract_groups": (0.55, "Decoding CAN Signals..."),
+    "align": (0.90, "Aligning CAN Timeline to Master Clock..."),
+    "audit": (0.98, "Auditing CAN Coverage & Continuity..."),
+}
+
+
+def format_can_prep_progress(
+    ev: Dict[str, Any],
+    pct_lo: float,
+    pct_hi: float,
+    prefix: str = "",
+) -> Dict[str, Any]:
+    """Format a CAN pre-processing event dict into a Web Dashboard `[PROGRESS]` payload."""
+    phase = ev.get("phase", "")
+    cur = ev.get("current")
+    tot = ev.get("total")
+    frac, desc = _CAN_PREP_PHASE_MAP.get(phase, (0.5, "Processing CANedge2 MF4 Logs..."))
+    if phase == "continuity" and cur is not None and tot:
+        frac = (cur / max(tot, 1)) * 0.30
+        desc = f"Inspecting CAN MF4 Chunk ({cur}/{tot})"
+    elif phase == "concat" and tot:
+        desc = f"Concatenating {tot} CAN MF4 Chunks..."
+    elif phase == "dbc_decode" and tot:
+        desc = f"DBC Decoding CAN Bus ({tot} chunks)..."
+    elif phase == "extract_groups":
+        if cur is not None and tot:
+            frac = 0.55 + (cur / max(tot, 1)) * 0.30
+        msg_name = ev.get("msg_name", "")
+        if msg_name:
+            desc = f"Decoding CAN Signals ({msg_name})"
+    pct = round(pct_lo + max(0.0, min(1.0, frac)) * max(pct_hi - pct_lo, 0.0), 1)
+    payload: Dict[str, Any] = {"step": "can_prepare", "desc": f"{prefix}{desc}", "pct": pct}
+    if cur is not None and tot is not None:
+        payload["current"] = cur
+        payload["total"] = tot
+    return payload
 
 
 @dataclass
@@ -41,6 +83,7 @@ def prepare_can_bundle(
     config_path: Optional[str] = None,
     can_mode: Optional[str] = None,
     strict_can: bool = False,
+    progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> CanSessionBundle:
     """
     Execute the complete CAN post-processing chain sequentially:
@@ -63,7 +106,10 @@ def prepare_can_bundle(
 
     sess_path = Path(session_dir)
     meta = _read_session_metadata(sess_path)
-    load_res = load_can_session(sess_path, config=cfg, can_mode=can_mode)
+    load_res = load_can_session(sess_path, config=cfg, can_mode=can_mode, progress_cb=progress_cb)
+
+    if progress_cb is not None:
+        progress_cb({"phase": "align", "total": len(load_res.messages)})
 
     alignment = align_can_timeline(
         load_res,
@@ -76,6 +122,9 @@ def prepare_can_bundle(
         tier2_step_sec=tier2_step_sec,
         tier2_max_search_lag_s=tier2_max_lag_s,
     )
+
+    if progress_cb is not None:
+        progress_cb({"phase": "audit", "total": len(load_res.messages)})
 
     aligned_utc_ns_by_msg: Dict[str, np.ndarray] = {}
     aligned_span_utc_sec: Optional[Tuple[float, float]] = None
@@ -169,6 +218,7 @@ def write_can_bundle_to_mcap(
     bucket_sec: float = 5.0,
     max_lead_sec: Any = _UNSET,
     max_tail_sec: Any = _UNSET,
+    progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> int:
     """
     Write aligned `/can/<MessageName>` topics and `/can/sync_audit` into an open
@@ -200,7 +250,9 @@ def write_can_bundle_to_mcap(
     )
 
     # Precompute clean field lists and Python lists once per topic
-    prepared_topics: List[Tuple[str, str, Any, np.ndarray, np.ndarray, List[Tuple[str, List[Any]]]]] = []
+    if progress_cb is not None:
+        progress_cb({"phase": "prepare_topics", "current": 0, "total": len(load_res.messages)})
+    prepared_topics: List[Tuple[str, Any, np.ndarray, List[int], Tuple[str, ...], List[List[Any]]]] = []
     global_min_ns: Optional[int] = None
     global_max_ns: Optional[int] = None
     trimmed_pre_count = 0
@@ -244,44 +296,112 @@ def write_can_bundle_to_mcap(
         global_max_ns = m1 if global_max_ns is None else max(global_max_ns, m1)
 
         used_fields = {"raw_can_ts_ns", "applied_offset_ms"}
-        col_items: List[Tuple[str, List[Any]]] = []
+        field_names: List[str] = []
+        col_lists: List[List[Any]] = []
         for sig_name, arr in signals_to_emit.items():
             clean_sig = _sanitize_proto_ident(sig_name, fallback_prefix="sig")
             while clean_sig in used_fields:
                 clean_sig = f"{clean_sig}_f"
             used_fields.add(clean_sig)
-            col_items.append((clean_sig, arr.tolist()))
+            field_names.append(clean_sig)
+            col_lists.append(arr.tolist())
 
-        col_items.append(("raw_can_ts_ns", raw_ns_arr.tolist()))
-        col_items.append(("applied_offset_ms", off_ms_arr.tolist()))
+        field_names.append("raw_can_ts_ns")
+        col_lists.append(raw_ns_arr.tolist())
+        field_names.append("applied_offset_ms")
+        col_lists.append(off_ms_arr.tolist())
 
         topic = f"/can/{_sanitize_proto_ident(msg_name, fallback_prefix='CANMsg')}"
-        prepared_topics.append((topic, msg_name, cls_map[msg_name], utc_ns_arr, utc_ns_arr.tolist(), col_items))
+        prepared_topics.append((topic, cls_map[msg_name], utc_ns_arr, utc_ns_arr.tolist(), tuple(field_names), col_lists))
 
-    # Write in time-localized buckets so MCAP chunks stay temporally coherent across all CAN topics
+    # Write in time-localized buckets so MCAP chunks stay temporally coherent across all CAN topics.
+    # Reuse a single Protobuf message per topic and append serialized bytes directly to the channel
+    # once registered, avoiding millions of object allocations and time.time_ns() syscalls.
+    total_to_write = sum(len(item[3]) for item in prepared_topics)
     total_written = 0
-    if global_min_ns is not None and global_max_ns is not None:
+    has_direct_channel_writer = hasattr(writer, "_writer") and hasattr(writer, "_channels")
+    if global_min_ns is not None and global_max_ns is not None and prepared_topics:
         bucket_ns = max(1_000_000_000, int(bucket_sec * 1_000_000_000))
         b_start = global_min_ns
+        n_topics = len(prepared_topics)
+        topic_cursors = [0] * n_topics
+        topic_msgs = [item[1]() for item in prepared_topics]
+        topic_channel_ids: List[Optional[int]] = [None] * n_topics
+
+        t_write_start = time.monotonic()
+        last_report_t = t_write_start
+        if progress_cb is not None:
+            progress_cb({
+                "phase": "write",
+                "current": 0,
+                "total": total_to_write,
+                "rate": 0.0,
+                "eta_s": 0.0,
+            })
+
+        def _maybe_report(force: bool = False) -> None:
+            nonlocal last_report_t
+            if progress_cb is None:
+                return
+            now = time.monotonic()
+            if not force and (now - last_report_t) < 0.4:
+                return
+            last_report_t = now
+            elapsed = max(now - t_write_start, 0.001)
+            rate = total_written / elapsed
+            rem = max(total_to_write - total_written, 0)
+            eta_s = (rem / rate) if rate > 0 else 0.0
+            progress_cb({
+                "phase": "write",
+                "current": total_written,
+                "total": total_to_write,
+                "rate": rate,
+                "eta_s": eta_s,
+            })
+
         while b_start <= global_max_ns:
             b_end = b_start + bucket_ns
-            for topic, _, msg_cls, utc_np, utc_list, col_items in prepared_topics:
-                i0 = int(np.searchsorted(utc_np, b_start, side="left"))
-                i1 = int(np.searchsorted(utc_np, b_end, side="left"))
+            for t_idx, (topic, _, utc_np, utc_list, field_names, col_lists) in enumerate(prepared_topics):
+                i0 = topic_cursors[t_idx]
+                if i0 >= len(utc_np):
+                    continue
+                if utc_list[i0] >= b_end:
+                    continue
+                i1 = i0 + int(np.searchsorted(utc_np[i0:], b_end, side="left"))
                 if i1 <= i0:
                     continue
-                field_names = [fn for fn, _ in col_items]
-                sliced_cols = [vals[i0:i1] for _, vals in col_items]
-                for idx_local in range(i1 - i0):
-                    ts_ns = utc_list[i0 + idx_local]
-                    msg = msg_cls()
-                    for fn, col_slice in zip(field_names, sliced_cols):
-                        setattr(msg, fn, col_slice[idx_local])
-                    writer.write_message(topic, msg, log_time=ts_ns)
+                topic_cursors[t_idx] = i1
+
+                msg = topic_msgs[t_idx]
+                cid = topic_channel_ids[t_idx]
+                row_iter = zip(utc_list[i0:i1], *(c[i0:i1] for c in col_lists))
+                raw_w = writer._writer if has_direct_channel_writer else None
+                ser_fn = msg.SerializeToString
+
+                for row in row_iter:
+                    ts_ns = row[0]
+                    for fn, val in zip(field_names, row[1:]):
+                        setattr(msg, fn, val)
+                    if cid is not None and raw_w is not None:
+                        raw_w.add_message(
+                            channel_id=cid,
+                            log_time=ts_ns,
+                            data=ser_fn(),
+                            publish_time=ts_ns,
+                        )
+                    else:
+                        writer.write_message(topic, msg, log_time=ts_ns, publish_time=ts_ns)
+                        if has_direct_channel_writer:
+                            cid = writer._channels.get(topic)
+                            topic_channel_ids[t_idx] = cid
                     total_written += 1
                     if count_msg is not None:
                         count_msg(topic)
+
+                _maybe_report(force=False)
             b_start = b_end
+
+        _maybe_report(force=True)
 
     # Emit /can/sync_audit summary message + embed JSON attachment
     audit_msg = audit_cls(

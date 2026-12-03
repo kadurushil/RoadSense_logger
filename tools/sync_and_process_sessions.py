@@ -1178,14 +1178,24 @@ def process_session(session_dir, force=False, export_mcap=False, flip_video=Fals
         can_dir = os.path.join(session_dir, "can")
         if not skip_can and os.path.isdir(can_dir):
             try:
-                from tools.CAN_Processing.pipeline import prepare_can_bundle
+                from tools.CAN_Processing.pipeline import format_can_prep_progress, prepare_can_bundle
                 print(f"[+] Pre-processing CANedge2 MF4 logs sequentially for [{session_name}]...")
-                can_bundle = prepare_can_bundle(session_dir, can_mode=can_mode, strict_can=strict_can)
+                print(f"[PROGRESS] {json.dumps({'step': 'can_prepare', 'desc': f'[{session_name}] Loading CANedge2 MF4 logs...', 'pct': 75.0})}", flush=True)
+
+                can_bundle = prepare_can_bundle(
+                    session_dir,
+                    can_mode=can_mode,
+                    strict_can=strict_can,
+                    progress_cb=lambda ev: print(
+                        f"[PROGRESS] {json.dumps(format_can_prep_progress(ev, 75.0, 82.0, prefix=f'[{session_name}] '))}",
+                        flush=True,
+                    ),
+                )
             except Exception as e:
                 if strict_can:
                     raise
                 print(f"    [!] Note: Sequential CAN pre-processing skipped ({e}).")
-        print(f"[PROGRESS] {json.dumps({'step': 'mcap_start', 'desc': f'[{session_name}] Launching Foxglove MCAP export...', 'pct': 75})}", flush=True)
+        print(f"[PROGRESS] {json.dumps({'step': 'mcap_start', 'desc': f'[{session_name}] Launching Foxglove MCAP export...', 'pct': 82.0})}", flush=True)
         script_dir = os.path.dirname(os.path.abspath(__file__))
         if script_dir not in sys.path:
             sys.path.insert(0, script_dir)
@@ -1198,6 +1208,7 @@ def process_session(session_dir, force=False, export_mcap=False, flip_video=Fals
             can_mode=can_mode,
             strict_can=strict_can,
             skip_can=skip_can,
+            pct_range=(82.0, 100.0),
         )
 
     radar_valid = os.path.isfile(radar_bin) and os.path.getsize(radar_bin) > 0

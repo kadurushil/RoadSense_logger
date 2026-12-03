@@ -17,7 +17,12 @@ from mcap_protobuf.writer import Writer as ProtobufWriter
 
 from tools.CAN_Processing.completeness_auditor import CompletenessReport
 from tools.CAN_Processing.mf4_loader import CanLoadResult, DecodedCanMessage
-from tools.CAN_Processing.pipeline import CanSessionBundle, prepare_can_bundle, write_can_bundle_to_mcap
+from tools.CAN_Processing.pipeline import (
+    CanSessionBundle,
+    format_can_prep_progress,
+    prepare_can_bundle,
+    write_can_bundle_to_mcap,
+)
 from tools.CAN_Processing.time_aligner import CanAlignmentResult
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -169,6 +174,54 @@ class TestPipeline(unittest.TestCase):
         lead_before_drive_s = (stats.message_start_time / 1e9) - bundle.completeness.drive_start_utc_sec
         self.assertGreaterEqual(lead_before_drive_s, -10.05)
         self.assertLess(abs(lead_before_drive_s + 10.0), 0.5)
+
+    def test_write_can_bundle_emits_monotonic_progress_and_prep_helper(self) -> None:
+        from tools.CAN_Processing.mf4_loader import ChunkHeaderInfo
+
+        raw_ts = np.array([1000.0, 1002.0, 1006.0, 1012.0], dtype=float)
+        spd = np.array([5.0, 10.0, 15.0, 20.0], dtype=float)
+        lr = CanLoadResult(
+            session_dir="/tmp/sess_prog",
+            dbc_path="tools/VCU.dbc",
+            ingest_mode="whitelist",
+            chunks=[ChunkHeaderInfo("/tmp/0001.MF4", "0001.MF4", 1024, "0001", 1, "MDF     ", True, int(1000e9))],
+            concat_hd_start_sec=1000.0,
+            messages={
+                "VCU_Vehicle_Info1": DecodedCanMessage(
+                    name="VCU_Vehicle_Info1",
+                    can_id=783,
+                    raw_can_sec=raw_ts,
+                    signals={"ETS_VCU_VehSpeed_Act_kmph": spd},
+                    field_types={"ETS_VCU_VehSpeed_Act_kmph": "double"},
+                )
+            },
+        )
+        bundle = CanSessionBundle(
+            session_dir="/tmp/sess_prog",
+            load_result=lr,
+            alignment=CanAlignmentResult("TIER3_METADATA", 45.0, 30.0, np.array([1005.0]), np.array([0.0])),
+            completeness=CompletenessReport("s_prog", "COMPLETE", 1, 1024, 1, len(raw_ts), 1000.0, 1012.0, 12.0, 1000.0, 1012.0, 12.0, 0.0, 0.0, 100.0),
+            aligned_utc_ns_by_msg={"VCU_Vehicle_Info1": np.round(raw_ts * 1e9).astype(np.int64)},
+            audit_dict={},
+        )
+        events = []
+        buf = io.BytesIO()
+        writer = ProtobufWriter(buf, compression=CompressionType.ZSTD)
+        written = write_can_bundle_to_mcap(writer, bundle, progress_cb=events.append)
+        writer.finish()
+
+        self.assertEqual(written, 5)  # 4 CAN msgs + 1 /can/sync_audit
+        write_evs = [e for e in events if e.get("phase") == "write"]
+        self.assertGreaterEqual(len(write_evs), 2)
+        self.assertEqual(write_evs[0]["current"], 0)
+        self.assertEqual(write_evs[-1]["current"], 4)
+        self.assertEqual(write_evs[-1]["total"], 4)
+
+        p1 = format_can_prep_progress({"phase": "continuity", "current": 1, "total": 10}, 58.0, 68.0)
+        p2 = format_can_prep_progress({"phase": "align", "total": 10}, 58.0, 68.0)
+        self.assertLess(p1["pct"], p2["pct"])
+        self.assertGreaterEqual(p1["pct"], 58.0)
+        self.assertLessEqual(p2["pct"], 68.0)
 
 
 if __name__ == "__main__":

@@ -5,9 +5,10 @@ from __future__ import annotations
 import os
 import re
 import struct
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # pyrefly: ignore[missing-import]
 import asammdf
@@ -159,11 +160,14 @@ def _probe_chunk_raw_span(mf4_path: str) -> Tuple[Optional[float], Optional[floa
 def check_chunk_continuity(
     chunks: List[ChunkHeaderInfo],
     max_jump_warn_ms: float = 250.0,
+    progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Tuple[List[ChunkHeaderInfo], List[str]]:
     """Populate raw min/max CAN timestamps per chunk and flag any mid-folder step jumps or sequence gaps."""
     enriched: List[ChunkHeaderInfo] = []
     warnings: List[str] = []
-    for ch in chunks:
+    total_chunks = len(chunks)
+    last_report_t = 0.0
+    for idx, ch in enumerate(chunks, 1):
         try:
             r_min, r_max = _probe_chunk_raw_span(ch.path)
         except Exception as exc:
@@ -183,6 +187,16 @@ def check_chunk_continuity(
                 raw_max_sec=r_max,
             )
         )
+        if progress_cb is not None:
+            now = time.monotonic()
+            if idx == 1 or idx == total_chunks or (now - last_report_t) >= 0.35:
+                last_report_t = now
+                progress_cb({
+                    "phase": "continuity",
+                    "current": idx,
+                    "total": total_chunks,
+                    "filename": ch.filename,
+                })
 
     for prev, curr in zip(enriched, enriched[1:]):
         if prev.folder_id and curr.folder_id and prev.folder_id != curr.folder_id:
@@ -249,6 +263,7 @@ def load_can_session(
     config: Optional[Dict[str, Any]] = None,
     config_path: Optional[str] = None,
     can_mode: Optional[str] = None,
+    progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> CanLoadResult:
     """
     Non-destructively load and DBC-decode all `.MF4` chunks inside `<session_dir>/can/`.
@@ -274,7 +289,11 @@ def load_can_session(
     if not chunks:
         return CanLoadResult(session_dir=str(sess_path), dbc_path=dbc_path, ingest_mode=mode)
 
-    enriched_chunks, warnings = check_chunk_continuity(chunks, max_jump_warn_ms=max_jump_warn_ms)
+    enriched_chunks, warnings = check_chunk_continuity(
+        chunks,
+        max_jump_warn_ms=max_jump_warn_ms,
+        progress_cb=progress_cb,
+    )
     if not enriched_chunks:
         return CanLoadResult(
             session_dir=str(sess_path),
@@ -284,6 +303,8 @@ def load_can_session(
         )
 
     file_paths = [c.path for c in enriched_chunks]
+    if progress_cb is not None:
+        progress_cb({"phase": "concat", "total": len(file_paths)})
     try:
         mdf = asammdf.MDF.concatenate(file_paths, sync=True) if len(file_paths) > 1 else asammdf.MDF(file_paths[0])
     except Exception as exc:
@@ -311,15 +332,29 @@ def load_can_session(
 
     try:
         concat_hd_start_sec = float(mdf.header.start_time.timestamp())
+        if progress_cb is not None:
+            progress_cb({"phase": "dbc_decode", "total": len(file_paths)})
         ext = mdf.extract_bus_logging({"CAN": [(dbc_path, 0)]})
     finally:
         mdf.close()
 
     messages: Dict[str, DecodedCanMessage] = {}
+    total_groups = len(ext.groups)
+    last_grp_report_t = 0.0
     try:
         for gi, grp in enumerate(ext.groups):
             cg = grp.channel_group
             msg_name, can_id = _extract_group_message_info(cg.comment, cg.acq_name, gi)
+            if progress_cb is not None:
+                now = time.monotonic()
+                if gi == 0 or (gi + 1) == total_groups or (now - last_grp_report_t) >= 0.35:
+                    last_grp_report_t = now
+                    progress_cb({
+                        "phase": "extract_groups",
+                        "current": gi + 1,
+                        "total": total_groups,
+                        "msg_name": msg_name,
+                    })
             if msg_name in excludes:
                 continue
             if mode == "whitelist" and msg_name not in whitelist:

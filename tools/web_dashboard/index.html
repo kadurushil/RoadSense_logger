@@ -1377,7 +1377,7 @@
       }
 
       if (p.fps != null && p.fps > 0) {
-        speedEl.textContent = `${p.fps} fps`;
+        speedEl.textContent = `${p.fps.toLocaleString()} ${p.unit || 'fps'}`;
       } else {
         speedEl.textContent = '';
       }

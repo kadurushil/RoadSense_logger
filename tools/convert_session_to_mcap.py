@@ -324,7 +324,7 @@ def extract_video_orientation_degrees(mp4_path):
     return 0
 
 
-def parse_radar_stream(radar_bin_path):
+def parse_radar_stream(radar_bin_path, progress_state=None):
     """
     Generator yielding radar frames parsed from radar_frames.bin with nanosecond timestamps.
     Handles adaptive 12B/10B point clouds, 28B/20B/14B tracks, and TLVs 4-6.
@@ -336,6 +336,9 @@ def parse_radar_stream(radar_bin_path):
         data = f.read()
 
     total_len = len(data)
+    if progress_state is not None:
+        progress_state["total_bytes"] = total_len
+        progress_state["bytes_read"] = 0
     offset = 0
 
     while offset + ROAD_HEADER_SIZE <= total_len:
@@ -355,6 +358,8 @@ def parse_radar_stream(radar_bin_path):
 
         radar_bytes = data[frame_data_offset : frame_data_offset + packet_len]
         offset = frame_data_offset + packet_len
+        if progress_state is not None:
+            progress_state["bytes_read"] = offset
 
         if len(radar_bytes) < TI_HEADER_SIZE or radar_bytes[:8] != TI_MAGIC:
             continue
@@ -682,17 +687,27 @@ def _build_imu_protobuf_classes():
     return classes["roadsense.Imu"], classes["roadsense.ImuVehicle"]
 
 
-def _populate_imu_proto(msg_cls, sample):
+def _populate_imu_proto(msg_cls, sample, out_msg=None):
     """Populates a roadsense.Imu or roadsense.ImuVehicle Protobuf message from sample dict."""
-    msg = msg_cls(
-        mono_ns=sample["mono_ns"],
-        wall_ms=sample["wall_ms"],
-        ax=sample["ax"], ay=sample["ay"], az=sample["az"],
-        gx=sample["gx"], gy=sample["gy"], gz=sample["gz"],
-        lin_ax=sample["lin_ax"], lin_ay=sample["lin_ay"], lin_az=sample["lin_az"],
-        qx=sample["qx"], qy=sample["qy"], qz=sample["qz"], qw=sample["qw"],
-        roll_deg=sample["roll_deg"], pitch_deg=sample["pitch_deg"], yaw_deg=sample["yaw_deg"],
-    )
+    if out_msg is None:
+        msg = msg_cls(
+            mono_ns=sample["mono_ns"],
+            wall_ms=sample["wall_ms"],
+            ax=sample["ax"], ay=sample["ay"], az=sample["az"],
+            gx=sample["gx"], gy=sample["gy"], gz=sample["gz"],
+            lin_ax=sample["lin_ax"], lin_ay=sample["lin_ay"], lin_az=sample["lin_az"],
+            qx=sample["qx"], qy=sample["qy"], qz=sample["qz"], qw=sample["qw"],
+            roll_deg=sample["roll_deg"], pitch_deg=sample["pitch_deg"], yaw_deg=sample["yaw_deg"],
+        )
+    else:
+        msg = out_msg
+        msg.mono_ns = sample["mono_ns"]
+        msg.wall_ms = sample["wall_ms"]
+        msg.ax, msg.ay, msg.az = sample["ax"], sample["ay"], sample["az"]
+        msg.gx, msg.gy, msg.gz = sample["gx"], sample["gy"], sample["gz"]
+        msg.lin_ax, msg.lin_ay, msg.lin_az = sample["lin_ax"], sample["lin_ay"], sample["lin_az"]
+        msg.qx, msg.qy, msg.qz, msg.qw = sample["qx"], sample["qy"], sample["qz"], sample["qw"]
+        msg.roll_deg, msg.pitch_deg, msg.yaw_deg = sample["roll_deg"], sample["pitch_deg"], sample["yaw_deg"]
     acc = sample["acceleration"]
     msg.acceleration.x, msg.acceleration.y, msg.acceleration.z = acc["x"], acc["y"], acc["z"]
     gyr = sample["angular_velocity"]
@@ -702,6 +717,21 @@ def _populate_imu_proto(msg_cls, sample):
     ori = sample["orientation"]
     msg.orientation.x, msg.orientation.y, msg.orientation.z, msg.orientation.w = ori["x"], ori["y"], ori["z"], ori["w"]
     return msg
+
+
+def _count_csv_rows_fast(csv_path):
+    """Fast newline count for large CSV files (excludes header row)."""
+    try:
+        newlines = 0
+        with open(csv_path, "rb") as f:
+            while True:
+                chunk = f.read(1024 * 1024)
+                if not chunk:
+                    break
+                newlines += chunk.count(b"\n")
+        return max(0, newlines - 1)
+    except Exception:
+        return 0
 
 
 def parse_imu_csv(imu_csv_path, gnss_csv_path=None, calib_params=None):
@@ -749,7 +779,7 @@ def parse_gnss_csv(gnss_csv_path):
                 continue
 
 
-def parse_camera_video_frames(video_mp4_path, frames_csv_path, sync_master=None, flip_video=False, hwaccel="auto"):
+def parse_camera_video_frames(video_mp4_path, frames_csv_path, sync_master=None, flip_video=False, hwaccel="auto", pct_start=30.0, pct_end=95.0):
     """
     Generator yielding Annex B H.264 video frame packets from camera_video.mp4,
     synchronized with exact shutter monotonic timestamps from MasterTimelineSynchronizer
@@ -891,7 +921,7 @@ def parse_camera_video_frames(video_mp4_path, frames_csv_path, sync_master=None,
                     fps = frame_idx / elapsed
                     rem_frames = max(total_frames - frame_idx, 0)
                     eta_s = rem_frames / fps if fps > 0 else 0
-                    pct = min(round(30.0 + (frame_idx / total_frames) * 65.0, 1), 95.0)
+                    pct = min(round(pct_start + (frame_idx / total_frames) * max(pct_end - pct_start, 0.1), 1), pct_end)
                     print(f"[PROGRESS] {json.dumps({'step': 'video_reencode', 'desc': f'Rotating 180° Video ({desc_tag})', 'current': frame_idx, 'total': total_frames, 'pct': pct, 'fps': round(fps, 1), 'eta_s': round(eta_s, 1)})}", flush=True)
 
             # Flush encoder
@@ -946,7 +976,7 @@ def parse_camera_video_frames(video_mp4_path, frames_csv_path, sync_master=None,
                     fps = frame_idx / elapsed
                     rem_frames = max(total_frames - frame_idx, 0)
                     eta_s = rem_frames / fps if fps > 0 else 0
-                    pct = min(round(30.0 + (frame_idx / total_frames) * 65.0, 1), 95.0)
+                    pct = min(round(pct_start + (frame_idx / total_frames) * max(pct_end - pct_start, 0.1), 1), pct_end)
                     print(f"[PROGRESS] {json.dumps({'step': 'video_demux', 'desc': 'Demuxing H.264 Video Stream (Zero-Copy Pass-Through)', 'current': frame_idx, 'total': total_frames, 'pct': pct, 'fps': round(fps, 1), 'eta_s': round(eta_s, 1)})}", flush=True)
         container.close()
     except Exception as e:
@@ -1230,7 +1260,8 @@ def convert_session_to_mcap(
     can_config=None,
     can_mode=None,
     strict_can=False,
-    skip_can=False
+    skip_can=False,
+    pct_range=(0.0, 100.0),
 ):
     """
     Main conversion entrypoint. Ingests all session data and compiles a unified Foxglove MCAP.
@@ -1311,6 +1342,14 @@ def convert_session_to_mcap(
     # 4. Open MCAP Writer with Zstandard Compression
     temp_output = output_path + ".tmp"
     message_counts = {}
+    pct_lo, pct_hi = float(pct_range[0]), float(pct_range[1])
+    pct_span = max(pct_hi - pct_lo, 0.1)
+
+    def _mcap_pct(frac):
+        return round(pct_lo + max(0.0, min(1.0, float(frac))) * pct_span, 1)
+
+    has_can_step = (not skip_can) and (can_bundle is not None or os.path.isdir(os.path.join(session_dir, "can")))
+    has_vid_step = include_video and os.path.isfile(video_mp4) and (sync_master is not None or os.path.isfile(frames_csv))
 
     def count_msg(topic):
         message_counts[topic] = message_counts.get(topic, 0) + 1
@@ -1610,17 +1649,23 @@ def convert_session_to_mcap(
             radar_speed_by_abs = {}
             if os.path.isfile(radar_bin):
                 print(f"    - Ingesting Radar Point Clouds & EKF Tracks: {radar_bin}")
-                print(f"[PROGRESS] {json.dumps({'step': 'radar_start', 'desc': 'Ingesting Radar Point Clouds & EKF Tracks', 'pct': 5, 'eta_s': 0})}", flush=True)
+                print(f"[PROGRESS] {json.dumps({'step': 'radar_start', 'desc': 'Ingesting Radar Point Clouds & EKF Tracks', 'pct': _mcap_pct(0.05), 'eta_s': 0})}", flush=True)
                 radar_count = 0
-                t_radar_start = time.time()
-                for r_frame in parse_radar_stream(radar_bin):
+                t_radar_start = time.monotonic()
+                last_radar_report = t_radar_start
+                radar_prog = {"bytes_read": 0, "total_bytes": max(os.path.getsize(radar_bin), 1)}
+                for r_frame in parse_radar_stream(radar_bin, progress_state=radar_prog):
                     radar_count += 1
-                    if radar_count % 500 == 0:
-                        r_elapsed = max(time.time() - t_radar_start, 0.001)
+                    now_r = time.monotonic()
+                    if (now_r - last_radar_report) >= 0.4:
+                        last_radar_report = now_r
+                        r_elapsed = max(now_r - t_radar_start, 0.001)
                         r_fps = radar_count / r_elapsed
-                        pct = min(round(5.0 + (radar_count / 7200.0) * 20.0, 1), 25.0)
+                        frac_b = radar_prog["bytes_read"] / max(radar_prog["total_bytes"], 1)
+                        pct = _mcap_pct(0.05 + frac_b * 0.17)
+                        eta_s = (r_elapsed * (1.0 - frac_b) / frac_b) if frac_b > 0.01 else 0.0
                         hw_fn = r_frame["hw_frame_num"]
-                        print(f"[PROGRESS] {json.dumps({'step': 'radar', 'desc': f'Ingesting Radar Frame #{hw_fn}', 'current': radar_count, 'pct': pct, 'fps': round(r_fps, 1), 'eta_s': 0})}", flush=True)
+                        print(f"[PROGRESS] {json.dumps({'step': 'radar', 'desc': f'Ingesting Radar Frame #{hw_fn}', 'current': radar_count, 'pct': pct, 'fps': round(r_fps, 1), 'eta_s': round(eta_s, 1)})}", flush=True)
                     utc_ns = r_frame["mono_ns"] + time_offset_ns
                     sec = utc_ns // 1_000_000_000
                     nano = utc_ns % 1_000_000_000
@@ -1878,7 +1923,7 @@ def convert_session_to_mcap(
             # Ingest GNSS Fixes (Decouple satellite GPS from cellular/network triangulation)
             if os.path.isfile(gnss_csv):
                 print(f"    - Ingesting GNSS Fixes: {gnss_csv}")
-                print(f"[PROGRESS] {json.dumps({'step': 'gnss', 'desc': 'Ingesting GNSS Satellite Fixes', 'pct': 26})}", flush=True)
+                print(f"[PROGRESS] {json.dumps({'step': 'gnss', 'desc': 'Ingesting GNSS Satellite Fixes', 'pct': _mcap_pct(0.22)})}", flush=True)
                 all_gnss = list(parse_gnss_csv(gnss_csv))
                 has_satellite_gps = any(f["provider"] == "gps" for f in all_gnss)
 
@@ -1914,46 +1959,96 @@ def convert_session_to_mcap(
             # Ingest IMU Telemetry (Full rate Protobuf on /imu/data & /imu/vehicle; 50 Hz PoseInFrame on /imu/pose)
             if os.path.isfile(imu_csv):
                 print(f"    - Ingesting IMU Telemetry (Binary Protobuf): {imu_csv}")
-                print(f"[PROGRESS] {json.dumps({'step': 'imu', 'desc': 'Ingesting IMU Telemetry (Protobuf)', 'pct': 28})}", flush=True)
+                total_imu_rows = _count_csv_rows_fast(imu_csv)
+                print(f"[PROGRESS] {json.dumps({'step': 'imu', 'desc': 'Ingesting IMU Telemetry (Protobuf)', 'current': 0, 'total': total_imu_rows, 'pct': _mcap_pct(0.24), 'unit': 'rows/s'})}", flush=True)
                 last_pose_utc_ns = 0
+                imu_count = 0
+                t_imu_start = time.monotonic()
+                last_imu_report = t_imu_start
+                raw_imu_msg = imu_raw_cls()
+                veh_imu_msg = imu_veh_cls()
+                pose_msg = PoseInFrame()
+                pose_msg.frame_id = "base_link"
+                raw_imu_cid = None
+                veh_imu_cid = None
+                pose_cid = None
+                raw_w = getattr(writer, "_writer", None)
+                w_channels = getattr(writer, "_channels", None)
+
                 for imu_sample, imu_vehicle in parse_imu_csv(imu_csv, gnss_csv_path=gnss_csv, calib_params=calib_params):
                     utc_ns = imu_sample["mono_ns"] + time_offset_ns
-                    writer.write_message(
-                        "/imu/data",
-                        _populate_imu_proto(imu_raw_cls, imu_sample),
-                        log_time=utc_ns
-                    )
+                    _populate_imu_proto(imu_raw_cls, imu_sample, out_msg=raw_imu_msg)
+                    if raw_imu_cid is not None and raw_w is not None:
+                        raw_w.add_message(
+                            channel_id=raw_imu_cid,
+                            log_time=utc_ns,
+                            data=raw_imu_msg.SerializeToString(),
+                            publish_time=utc_ns,
+                        )
+                    else:
+                        writer.write_message("/imu/data", raw_imu_msg, log_time=utc_ns, publish_time=utc_ns)
+                        if w_channels is not None:
+                            raw_imu_cid = w_channels.get("/imu/data")
                     count_msg("/imu/data")
 
-                    writer.write_message(
-                        "/imu/vehicle",
-                        _populate_imu_proto(imu_veh_cls, imu_vehicle),
-                        log_time=utc_ns
-                    )
+                    _populate_imu_proto(imu_veh_cls, imu_vehicle, out_msg=veh_imu_msg)
+                    if veh_imu_cid is not None and raw_w is not None:
+                        raw_w.add_message(
+                            channel_id=veh_imu_cid,
+                            log_time=utc_ns,
+                            data=veh_imu_msg.SerializeToString(),
+                            publish_time=utc_ns,
+                        )
+                    else:
+                        writer.write_message("/imu/vehicle", veh_imu_msg, log_time=utc_ns, publish_time=utc_ns)
+                        if w_channels is not None:
+                            veh_imu_cid = w_channels.get("/imu/vehicle")
                     count_msg("/imu/vehicle")
 
                     # Orientation Pose in base_link capped at ~50 Hz (full 200 Hz quaternion preserved in /imu/vehicle)
                     if last_pose_utc_ns == 0 or (utc_ns - last_pose_utc_ns) >= 19_000_000:
                         last_pose_utc_ns = utc_ns
-                        pose_msg = PoseInFrame()
                         pose_msg.timestamp.seconds = utc_ns // 1_000_000_000
                         pose_msg.timestamp.nanos = utc_ns % 1_000_000_000
-                        pose_msg.frame_id = "base_link"
                         pose_msg.pose.orientation.x = imu_vehicle["qx"]
                         pose_msg.pose.orientation.y = imu_vehicle["qy"]
                         pose_msg.pose.orientation.z = imu_vehicle["qz"]
                         pose_msg.pose.orientation.w = imu_vehicle["qw"]
-                        writer.write_message("/imu/pose", pose_msg, log_time=utc_ns)
+                        if pose_cid is not None and raw_w is not None:
+                            raw_w.add_message(
+                                channel_id=pose_cid,
+                                log_time=utc_ns,
+                                data=pose_msg.SerializeToString(),
+                                publish_time=utc_ns,
+                            )
+                        else:
+                            writer.write_message("/imu/pose", pose_msg, log_time=utc_ns, publish_time=utc_ns)
+                            if w_channels is not None:
+                                pose_cid = w_channels.get("/imu/pose")
                         count_msg("/imu/pose")
 
+                    imu_count += 1
+                    now_i = time.monotonic()
+                    if (now_i - last_imu_report) >= 0.4:
+                        last_imu_report = now_i
+                        i_elapsed = max(now_i - t_imu_start, 0.001)
+                        i_rate = imu_count / i_elapsed
+                        frac_i = min(imu_count / max(total_imu_rows, 1), 1.0)
+                        eta_i = ((max(total_imu_rows - imu_count, 0)) / i_rate) if (total_imu_rows > 0 and i_rate > 0) else 0.0
+                        print(f"[PROGRESS] {json.dumps({'step': 'imu', 'desc': 'Ingesting IMU Telemetry (Protobuf)', 'current': imu_count, 'total': total_imu_rows, 'pct': _mcap_pct(0.24 + frac_i * 0.16), 'fps': round(i_rate, 1), 'unit': 'rows/s', 'eta_s': round(eta_i, 1)})}", flush=True)
+
+                print(f"[PROGRESS] {json.dumps({'step': 'imu', 'desc': 'Ingesting IMU Telemetry (Protobuf)', 'current': imu_count, 'total': max(total_imu_rows, imu_count), 'pct': _mcap_pct(0.40), 'unit': 'rows/s'})}", flush=True)
+
             # Ingest Camera Video Bitstream (H.264 Annex B)
-            if include_video and os.path.isfile(video_mp4) and (sync_master is not None or os.path.isfile(frames_csv)):
+            if has_vid_step:
                 if flip_video:
                     print(f"    - Demuxing & Rotating (180° Inversion) H.264 Video Stream: {video_mp4}")
                 else:
                     print(f"    - Demuxing H.264 Video Stream: {video_mp4}")
                 from foxglove_schemas_protobuf.CompressedVideo_pb2 import CompressedVideo
-                for v_frame in parse_camera_video_frames(video_mp4, frames_csv, sync_master=sync_master, flip_video=flip_video, hwaccel=hwaccel):
+                vid_pct_lo = _mcap_pct(0.40)
+                vid_pct_hi = _mcap_pct(0.58 if has_can_step else 0.94)
+                for v_frame in parse_camera_video_frames(video_mp4, frames_csv, sync_master=sync_master, flip_video=flip_video, hwaccel=hwaccel, pct_start=vid_pct_lo, pct_end=vid_pct_hi):
                     utc_ns = v_frame["mono_ns"] + time_offset_ns
                     vid_msg = CompressedVideo()
                     vid_msg.timestamp.seconds = utc_ns // 1_000_000_000
@@ -2139,19 +2234,48 @@ def convert_session_to_mcap(
 
             # 6.6. Ingest CANedge2 MDF4 Telemetry Topics (Modular tools/CAN_Processing/)
             can_dir = os.path.join(session_dir, "can")
-            if not skip_can and (can_bundle is not None or os.path.isdir(can_dir)):
+            if has_can_step:
                 try:
-                    from tools.CAN_Processing.pipeline import prepare_can_bundle, write_can_bundle_to_mcap
+                    from tools.CAN_Processing.pipeline import (
+                        format_can_prep_progress,
+                        prepare_can_bundle,
+                        write_can_bundle_to_mcap,
+                    )
+
+                    can_frac_lo = 0.58 if has_vid_step else 0.40
+                    can_frac_hi = 0.95
+                    prep_frac_hi = can_frac_lo + (can_frac_hi - can_frac_lo) * 0.25 if can_bundle is None else can_frac_lo
+                    prep_pct_lo, prep_pct_hi = _mcap_pct(can_frac_lo), _mcap_pct(prep_frac_hi)
+
+                    def _emit_can_prep_progress(ev):
+                        payload = format_can_prep_progress(ev, prep_pct_lo, prep_pct_hi)
+                        print(f"[PROGRESS] {json.dumps(payload)}", flush=True)
+
+                    def _emit_can_write_progress(ev):
+                        phase = ev.get("phase", "")
+                        cur = ev.get("current", 0)
+                        tot = ev.get("total", 0)
+                        rate = ev.get("rate", 0.0)
+                        eta_s = ev.get("eta_s", 0.0)
+                        if phase == "prepare_topics":
+                            pct = _mcap_pct(prep_frac_hi)
+                            print(f"[PROGRESS] {json.dumps({'step': 'can_write', 'desc': 'Preparing CAN Protobuf Topics...', 'pct': pct})}", flush=True)
+                            return
+                        frac_w = (cur / max(tot, 1)) if tot > 0 else 0.0
+                        pct = _mcap_pct(prep_frac_hi + frac_w * (can_frac_hi - prep_frac_hi))
+                        print(f"[PROGRESS] {json.dumps({'step': 'can_write', 'desc': 'Ingesting CAN Protobuf Telemetry', 'current': cur, 'total': tot, 'pct': pct, 'fps': round(rate, 1), 'unit': 'msg/s', 'eta_s': round(eta_s, 1)})}", flush=True)
 
                     active_can_bundle = can_bundle
                     if active_can_bundle is None:
                         print(f"    - Processing CANedge2 MF4 Logs (30-60s rolling align): {can_dir}")
+                        print(f"[PROGRESS] {json.dumps({'step': 'can_prepare', 'desc': 'Loading CANedge2 MF4 Logs...', 'pct': _mcap_pct(can_frac_lo)})}", flush=True)
                         active_can_bundle = prepare_can_bundle(
                             session_dir=session_dir,
                             time_offset_ns=time_offset_ns,
                             config_path=can_config,
                             can_mode=can_mode,
                             strict_can=strict_can,
+                            progress_cb=_emit_can_prep_progress,
                         )
 
                     comp = active_can_bundle.completeness
@@ -2169,6 +2293,7 @@ def convert_session_to_mcap(
                         bundle=active_can_bundle,
                         count_msg=count_msg,
                         start_wall_ms=start_wall_ms,
+                        progress_cb=_emit_can_write_progress,
                     )
                     print(f"      [+] Ingested {written_can:,} CAN Protobuf messages into MCAP.")
                 except Exception as e:
@@ -2226,7 +2351,7 @@ def convert_session_to_mcap(
 
             # 8. Flush Summary Indexes & Close
             print("[+] Finalizing chunk indexes, summary statistics, and footer...")
-            print(f"[PROGRESS] {json.dumps({'step': 'finalize', 'desc': 'Finalizing Chunk Indexes & Compressing...', 'pct': 97})}", flush=True)
+            print(f"[PROGRESS] {json.dumps({'step': 'finalize', 'desc': 'Finalizing Chunk Indexes & Compressing...', 'pct': _mcap_pct(0.97)})}", flush=True)
             writer.finish()
     except Exception:
         if os.path.exists(temp_output):
@@ -2249,7 +2374,8 @@ def convert_session_to_mcap(
     for topic, count in sorted(message_counts.items()):
         print(f"      * {topic:<24}: {count:,} messages")
     print(f"    Saved to: {output_path}\n")
-    print(f"[PROGRESS] {json.dumps({'step': 'done', 'desc': f'MCAP Created: {session_name}.mcap ({size_mb:.1f} MB)', 'pct': 100})}", flush=True)
+    done_pct = 100 if abs(pct_hi - 100.0) < 0.5 else round(pct_hi, 1)
+    print(f"[PROGRESS] {json.dumps({'step': 'done', 'desc': f'MCAP Created: {session_name}.mcap ({size_mb:.1f} MB)', 'pct': done_pct})}", flush=True)
     return output_path
 
 
