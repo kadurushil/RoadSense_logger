@@ -115,6 +115,28 @@ class CanedgeIngestionManager(
     @Volatile
     private var localSnapshotDirty: Boolean = true
 
+    @Volatile
+    private var lastObservedSpeedBps: Long = 0L
+
+    private class PassTransferTracker(
+        val orderedScopeCount: Int,
+        val initialSyncedCount: Int,
+        val initialSyncedBytes: Long,
+        val scopeTotalBytes: Long,
+        val queueTotalFiles: Int,
+        val queueTotalBytes: Long,
+        val averageFileBytes: Long,
+        val latestPendingLocalNames: Set<String>,
+        val sessionTargetFiles: Int,
+        var initialSessionSynced: Int,
+        var emaSpeedBps: Long,
+        val passStartedWallMs: Long
+    ) {
+        var completedFiles: Int = 0
+        var completedBytes: Long = 0L
+        var completedSessionFiles: Int = 0
+    }
+
     private val _stats = MutableStateFlow(CanedgeSyncStats())
     val stats: StateFlow<CanedgeSyncStats> = _stats.asStateFlow()
 
@@ -475,9 +497,9 @@ class CanedgeIngestionManager(
             }
 
             val manifestSnapshot = cachedManifest
-            val pendingSessions = manifestSnapshot.sessions.filter {
-                it.status != CanSessionSyncStatus.COMPLETE && it.stopTimeWallMs != null
-            }
+            val pendingSessions = manifestSnapshot.sessions
+                .filter { it.status != CanSessionSyncStatus.COMPLETE && it.stopTimeWallMs != null }
+                .sortedBy { it.startTimeWallMs }
 
             // Fast-path exit when remote directory hasn't changed and there are no pending sessions:
             // skips all local filesystem scans, pruning, explorer rebuilds, and UI invalidations.
@@ -494,6 +516,8 @@ class CanedgeIngestionManager(
             val headerStartByLocalName = poolIndex.entries.associate { it.localName to it.headerStartTimeMs }
             val prioritySessionFiles = mutableListOf<CanedgeFile>()
             var anyWaitingFinalChunk = false
+            val latestPendingDir = pendingSessions.lastOrNull()?.sessionDirName
+            val latestPendingLocalNames = LinkedHashSet<String>()
 
             for (rec in pendingSessions) {
                 val plan = CanedgeSyncPlanner.planSessionChunks(
@@ -509,6 +533,9 @@ class CanedgeIngestionManager(
                     anyWaitingFinalChunk = true
                 }
                 for (rf in plan.matchedRemoteFiles) {
+                    if (rec.sessionDirName == latestPendingDir) {
+                        latestPendingLocalNames.add(rf.localName)
+                    }
                     if (repository.isFileStable(rf, scannedFiles, effectiveOffsetMs, pollNowMs)) {
                         prioritySessionFiles.add(rf)
                     } else {
@@ -517,7 +544,8 @@ class CanedgeIngestionManager(
                 }
             }
 
-            // 4. Add bounded idle pre-sync candidates (max 25 newest closed chunks across top 2 folders)
+            // 4. Add bounded idle pre-sync candidates (max 25 newest closed chunks across top 2 folders),
+            // merged in strict chronological ascending order (`prioritySessionFiles` first, then `idle`).
             val allStableRemote = scannedFiles.filter { rf ->
                 repository.isFileStable(rf, scannedFiles, effectiveOffsetMs, pollNowMs)
             }
@@ -526,38 +554,88 @@ class CanedgeIngestionManager(
                 maxFolders = IDLE_FOLDER_SCOPE,
                 maxFiles = MAX_IDLE_POOL_FILES
             )
-            val orderedCandidates = (prioritySessionFiles + idlePoolCandidates).distinctBy { it.path }
+            val orderedCandidates = CanedgeSyncPlanner.mergeChronologicalQueue(
+                priorityFiles = prioritySessionFiles,
+                idleFiles = idlePoolCandidates
+            )
 
             // 5. Strict idempotent dedup across BOTH canedge_pool/ AND all sessions/session_<id>/can/
+            // using the exact same `orderedCandidates` set for target, synced, and queue counts.
             val poolCount = poolDir.listFiles { _, n -> n.endsWith(".mf4", ignoreCase = true) }?.size ?: 0
             val localSizesByName = collectAllLocalSizesByName()
+            val preSummary = CanedgeSyncPlanner.computeScopeSummary(orderedCandidates, localSizesByName)
             val filesToDownload = CanedgeSyncPlanner.filterFilesNeedingDownload(orderedCandidates, localSizesByName)
+            val totalQueue = filesToDownload.size
+            val queueTotalBytes = filesToDownload.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            val avgFileBytes = if (totalQueue > 0 && queueTotalBytes > 0L) queueTotalBytes / totalQueue else 2_500_000L
+            val initialSessionSynced = if (latestPendingLocalNames.isNotEmpty()) {
+                latestPendingLocalNames.count { name -> localSizesByName.containsKey(name) }
+            } else {
+                _stats.value.currentSessionFiles
+            }
+            val sessionTargetCount = if (latestPendingLocalNames.isNotEmpty()) {
+                latestPendingLocalNames.size
+            } else {
+                _stats.value.sessionTargetFiles
+            }
+            val tracker = PassTransferTracker(
+                orderedScopeCount = preSummary.targetFiles,
+                initialSyncedCount = preSummary.syncedFiles,
+                initialSyncedBytes = preSummary.syncedBytes,
+                scopeTotalBytes = preSummary.totalBytes,
+                queueTotalFiles = totalQueue,
+                queueTotalBytes = queueTotalBytes,
+                averageFileBytes = avgFileBytes,
+                latestPendingLocalNames = latestPendingLocalNames,
+                sessionTargetFiles = sessionTargetCount,
+                initialSessionSynced = initialSessionSynced,
+                emaSpeedBps = lastObservedSpeedBps,
+                passStartedWallMs = System.currentTimeMillis()
+            )
+            val initialEta = CanedgeSyncPlanner.computeRemainingEtaSeconds(
+                remainingBytes = queueTotalBytes,
+                speedBps = tracker.emaSpeedBps,
+                remainingFiles = totalQueue,
+                averageFileBytes = avgFileBytes
+            )
 
             val planSummary =
                 "[CAN_DIAG] SYNC_PLAN remote=${scannedFiles.size} stable=${allStableRemote.size} scanFolders=$scanFolders " +
+                        "scope=${preSummary.targetFiles} synced=${preSummary.syncedFiles} " +
                         "sessionPrio=${prioritySessionFiles.size} idleCap=${idlePoolCandidates.size} " +
-                        "localUnique=${localSizesByName.size} pool=$poolCount toDownload=${filesToDownload.size} offsetMs=${effectiveOffsetMs}"
+                        "localUnique=${localSizesByName.size} pool=$poolCount toDownload=$totalQueue offsetMs=${effectiveOffsetMs}"
             if (filesToDownload.isNotEmpty() || pendingSessions.isNotEmpty()) {
                 AppLogger.i(TAG, planSummary)
                 updateStatsSnapshot(
                     discovery.connectionState.value,
+                    targetScopeFiles = preSummary.targetFiles,
+                    poolSyncedFiles = preSummary.syncedFiles,
+                    currentSessionFiles = initialSessionSynced,
+                    sessionTargetFiles = sessionTargetCount,
                     isSyncing = filesToDownload.isNotEmpty(),
                     isFinalizing = isPostStopTrigger && pendingSessions.isNotEmpty(),
-                    lastError = null
+                    lastError = null,
+                    queueCompleted = 0,
+                    queueTotal = totalQueue,
+                    queueBytesTransferred = 0L,
+                    queueTotalBytes = queueTotalBytes,
+                    scopeSyncedBytes = preSummary.syncedBytes,
+                    scopeTotalBytes = preSummary.totalBytes,
+                    speedBps = tracker.emaSpeedBps,
+                    etaSec = initialEta
                 )
                 if (filesToDownload.isNotEmpty() && DebugToggles.isCanedgeVerboseActive) {
                     val preview = filesToDownload.take(6).joinToString(", ") { it.localName }
                     AppLogger.d(
                         TAG,
-                        "[CAN_DIAG] DOWNLOAD_QUEUE count=${filesToDownload.size} preview=[$preview${if (filesToDownload.size > 6) ", ..." else ""}]"
+                        "[CAN_DIAG] DOWNLOAD_QUEUE count=$totalQueue preview=[$preview${if (totalQueue > 6) ", ..." else ""}]"
                     )
                 }
             } else if (DebugToggles.isCanedgeVerboseActive) {
                 AppLogger.d(TAG, planSummary)
             }
 
-            // 6. Download needed chunks sequentially with zero-cost pause on recording start
-            val totalQueue = filesToDownload.size
+            // 6. Download needed chunks sequentially & chronologically with zero-cost pause on recording start
             var completedQueue = 0
             for (rf in filesToDownload) {
                 if (activeSession != null) {
@@ -567,7 +645,7 @@ class CanedgeIngestionManager(
                 val targetPoolFile = File(poolDir, rf.localName)
                 val tempDownloadFile = File(poolDir, "${rf.localName}.download")
 
-                val ok = downloadFileWithRetry(device, rf, tempDownloadFile, targetPoolFile, completedQueue, totalQueue)
+                val ok = downloadFileWithRetry(device, rf, tempDownloadFile, targetPoolFile, tracker)
                 if (!ok) {
                     val probeAlive = httpClient.verifyDeviceAt(device.ipAddress, timeoutMs = 1500) != null
                     if (!probeAlive) {
@@ -578,13 +656,48 @@ class CanedgeIngestionManager(
                 }
 
                 completedQueue++
+                val fileSizeBytes = targetPoolFile.length().takeIf { it > 0L } ?: rf.sizeBytes.coerceAtLeast(0L)
+                tracker.completedFiles = completedQueue
+                tracker.completedBytes += rf.sizeBytes.coerceAtLeast(0L)
+                if (rf.localName in latestPendingLocalNames) {
+                    tracker.completedSessionFiles++
+                }
+                if (tracker.emaSpeedBps > 0L) {
+                    lastObservedSpeedBps = tracker.emaSpeedBps
+                }
+
+                val syncedNow = (tracker.initialSyncedCount + tracker.completedFiles).coerceAtMost(tracker.orderedScopeCount)
+                val syncedBytesNow = (tracker.initialSyncedBytes + tracker.completedBytes).coerceAtMost(tracker.scopeTotalBytes)
+                val remainingQueueBytes = (tracker.queueTotalBytes - tracker.completedBytes).coerceAtLeast(0L)
+                val remainingQueueFiles = (tracker.queueTotalFiles - tracker.completedFiles).coerceAtLeast(0)
+                val remainingEta = CanedgeSyncPlanner.computeRemainingEtaSeconds(
+                    remainingBytes = remainingQueueBytes,
+                    speedBps = tracker.emaSpeedBps,
+                    remainingFiles = remainingQueueFiles,
+                    averageFileBytes = tracker.averageFileBytes
+                )
+                _stats.value = _stats.value.copy(
+                    targetScopeFiles = tracker.orderedScopeCount,
+                    poolSyncedFiles = syncedNow,
+                    currentSessionFiles = tracker.initialSessionSynced + tracker.completedSessionFiles,
+                    sessionTargetFiles = tracker.sessionTargetFiles,
+                    queueCompletedFiles = tracker.completedFiles,
+                    queueTotalFiles = tracker.queueTotalFiles,
+                    queueBytesTransferred = tracker.completedBytes.coerceAtMost(tracker.queueTotalBytes),
+                    queueTotalBytes = tracker.queueTotalBytes,
+                    scopeSyncedBytes = syncedBytesNow,
+                    scopeTotalBytes = tracker.scopeTotalBytes,
+                    transferSpeedBytesPerSec = tracker.emaSpeedBps,
+                    etaSeconds = remainingEta
+                )
+
                 localSnapshotDirty = true
                 val headerInfo = Mdf4HeaderInspector.inspect(targetPoolFile)
                 val entry = PoolIndexEntry(
                     localName = rf.localName,
                     remotePath = rf.path,
                     folderId = rf.folderName,
-                    sizeBytes = targetPoolFile.length(),
+                    sizeBytes = fileSizeBytes,
                     remoteWrittenEpochSec = rf.lastWrittenEpochSec,
                     headerStartTimeMs = headerInfo?.startTimeMs ?: 0L,
                     downloadedAtMs = System.currentTimeMillis()
@@ -618,21 +731,17 @@ class CanedgeIngestionManager(
 
             val updatedManifest = cachedManifest
             val finalWaiting = anyWaitingFinalChunk || reconciliationResult.waitingFinalChunk
-            val targetScopeClosedCount = allStableRemote.size
             val updatedLocalSizes = if (completedQueue > 0 || pendingSessions.isNotEmpty()) {
                 collectAllLocalSizesByName()
             } else {
                 localSizesByName
             }
-            val syncedScopeCount = scannedFiles.count { rf ->
-                val sz = updatedLocalSizes[rf.localName]
-                sz != null && sz == rf.sizeBytes
-            }
+            val postSummary = CanedgeSyncPlanner.computeScopeSummary(orderedCandidates, updatedLocalSizes)
 
             updateStatsSnapshot(
                 connState = discovery.connectionState.value,
-                targetScopeFiles = targetScopeClosedCount,
-                poolSyncedFiles = syncedScopeCount,
+                targetScopeFiles = postSummary.targetFiles,
+                poolSyncedFiles = postSummary.syncedFiles,
                 isSyncing = false,
                 isFinalizing = false,
                 isPaused = false,
@@ -640,6 +749,10 @@ class CanedgeIngestionManager(
                 lastSyncTimeMs = System.currentTimeMillis(),
                 queueCompleted = completedQueue,
                 queueTotal = totalQueue,
+                queueBytesTransferred = tracker.completedBytes.coerceAtMost(tracker.queueTotalBytes),
+                queueTotalBytes = tracker.queueTotalBytes,
+                scopeSyncedBytes = postSummary.syncedBytes,
+                scopeTotalBytes = postSummary.totalBytes,
                 activeFileName = null,
                 activeBytes = 0L,
                 activeTotal = 0L,
@@ -677,13 +790,11 @@ class CanedgeIngestionManager(
         remoteFile: CanedgeFile,
         tempFile: File,
         destFile: File,
-        completedQueue: Int,
-        totalQueue: Int
+        tracker: PassTransferTracker
     ): Boolean {
         for (attempt in 1..2) {
             if (activeSession != null) throw CancellationException("Paused for recording")
             tempFile.delete()
-            var lastSpeedBps = 0L
             var lastTickAt = System.currentTimeMillis()
             var lastTickBytes = 0L
 
@@ -697,27 +808,62 @@ class CanedgeIngestionManager(
                 if (dt >= 350L || bytesTransferred >= totalBytes) {
                     val dBytes = bytesTransferred - lastTickBytes
                     if (dt > 0L && dBytes > 0L) {
-                        lastSpeedBps = (dBytes * 1000L) / dt
+                        val instBps = (dBytes * 1000L) / dt
+                        tracker.emaSpeedBps = if (tracker.emaSpeedBps <= 0L) {
+                            instBps
+                        } else {
+                            ((0.30 * instBps) + (0.70 * tracker.emaSpeedBps)).toLong()
+                        }
+                        lastObservedSpeedBps = tracker.emaSpeedBps
+                    } else if (tracker.emaSpeedBps <= 0L) {
+                        val passElapsedMs = now - tracker.passStartedWallMs
+                        val totalPassBytes = tracker.completedBytes + bytesTransferred
+                        if (passElapsedMs >= 500L && totalPassBytes > 0L) {
+                            tracker.emaSpeedBps = (totalPassBytes * 1000L) / passElapsedMs
+                        }
                     }
                     lastTickAt = now
                     lastTickBytes = bytesTransferred
+
                     val effectiveTotal = if (totalBytes > 0L) totalBytes else remoteFile.sizeBytes
-                    val remaining = (effectiveTotal - bytesTransferred).coerceAtLeast(0L)
-                    val eta = if (lastSpeedBps > 0L) (remaining / lastSpeedBps).toInt() else 0
+                    val fileRemaining = (effectiveTotal - bytesTransferred).coerceAtLeast(0L)
                     val progress =
                         if (effectiveTotal > 0L) (bytesTransferred.toFloat() / effectiveTotal).coerceIn(0f, 1f) else 0f
+                    val queueDoneBytes = (tracker.completedBytes + bytesTransferred).coerceAtMost(tracker.queueTotalBytes)
+                    val scopeDoneBytes = (tracker.initialSyncedBytes + tracker.completedBytes + bytesTransferred)
+                        .coerceAtMost(tracker.scopeTotalBytes)
+                    val queueRemainingBytes = when {
+                        tracker.queueTotalBytes > 0L -> (tracker.queueTotalBytes - queueDoneBytes).coerceAtLeast(0L)
+                        else -> fileRemaining
+                    }
+                    val remainingFiles = (tracker.queueTotalFiles - tracker.completedFiles).coerceAtLeast(1)
+                    val eta = CanedgeSyncPlanner.computeRemainingEtaSeconds(
+                        remainingBytes = queueRemainingBytes,
+                        speedBps = tracker.emaSpeedBps,
+                        remainingFiles = remainingFiles,
+                        averageFileBytes = tracker.averageFileBytes
+                    )
+                    val syncedNow = (tracker.initialSyncedCount + tracker.completedFiles).coerceAtMost(tracker.orderedScopeCount)
 
                     _stats.value = _stats.value.copy(
                         hudPhase = CanedgeHudPhase.SYNCING,
                         isSyncing = true,
+                        targetScopeFiles = tracker.orderedScopeCount,
+                        poolSyncedFiles = syncedNow,
+                        currentSessionFiles = tracker.initialSessionSynced + tracker.completedSessionFiles,
+                        sessionTargetFiles = tracker.sessionTargetFiles,
                         activeFileName = remoteFile.localName,
                         activeFileBytesTransferred = bytesTransferred,
                         activeFileTotalBytes = effectiveTotal,
                         activeFileProgress = progress,
-                        transferSpeedBytesPerSec = lastSpeedBps,
+                        transferSpeedBytesPerSec = tracker.emaSpeedBps,
                         etaSeconds = eta,
-                        queueCompletedFiles = completedQueue,
-                        queueTotalFiles = totalQueue
+                        queueCompletedFiles = tracker.completedFiles,
+                        queueTotalFiles = tracker.queueTotalFiles,
+                        queueBytesTransferred = queueDoneBytes,
+                        queueTotalBytes = tracker.queueTotalBytes,
+                        scopeSyncedBytes = scopeDoneBytes,
+                        scopeTotalBytes = tracker.scopeTotalBytes
                     )
                 }
             }
@@ -1315,6 +1461,10 @@ class CanedgeIngestionManager(
         lastError: String? = _stats.value.lastError,
         queueCompleted: Int = _stats.value.queueCompletedFiles,
         queueTotal: Int = _stats.value.queueTotalFiles,
+        queueBytesTransferred: Long = _stats.value.queueBytesTransferred,
+        queueTotalBytes: Long = _stats.value.queueTotalBytes,
+        scopeSyncedBytes: Long = _stats.value.scopeSyncedBytes,
+        scopeTotalBytes: Long = _stats.value.scopeTotalBytes,
         activeFileName: String? = _stats.value.activeFileName,
         activeBytes: Long = _stats.value.activeFileBytesTransferred,
         activeTotal: Long = _stats.value.activeFileTotalBytes,
@@ -1374,6 +1524,10 @@ class CanedgeIngestionManager(
             isClockOffsetVerified = clockOffsetVerified,
             queueCompletedFiles = queueCompleted,
             queueTotalFiles = queueTotal,
+            queueBytesTransferred = queueBytesTransferred,
+            queueTotalBytes = queueTotalBytes,
+            scopeSyncedBytes = scopeSyncedBytes,
+            scopeTotalBytes = scopeTotalBytes,
             isPausedDuringRecording = activeSession != null || isPaused,
             isWaitingFinalChunk = waitingAny
         )

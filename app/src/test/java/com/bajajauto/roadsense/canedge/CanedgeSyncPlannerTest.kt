@@ -263,10 +263,15 @@ class CanedgeSyncPlannerTest {
             }
         }
 
-        // Idle pre-sync selects at most 25 newest closed files from newest 2 folders
+        // Idle pre-sync selects at most 25 newest closed files from newest 2 folders,
+        // returned in strict chronological ascending order (`00000117_00000016` .. `00000117_00000040`).
         val idleCandidates = CanedgeSyncPlanner.selectIdlePoolCandidates(remote, maxFolders = 2, maxFiles = 25)
         assertEquals(25, idleCandidates.size)
         assertTrue(idleCandidates.all { it.folderName == "00000117" || it.folderName == "00000116" })
+        assertEquals(
+            (16..40).map { String.format("00000117_%08d.MF4", it) },
+            idleCandidates.map { it.localName }
+        )
 
         // Suppose pool holds 70 older unstaged files + all 25 idleCandidates (= 95 files).
         val poolNames = (remote.take(70) + idleCandidates).map { it.localName }.distinct().sorted()
@@ -491,5 +496,47 @@ class CanedgeSyncPlannerTest {
                 hasVerifiedClockOffset = true
             )
         )
+    }
+
+    @Test
+    fun scopeSummaryMergeAndQueueEtaStayMathematicallyConsistent() {
+        val f1 = chunk("00000144", 1, 1_000_060L, sizeBytes = 2_000_000L)
+        val f2 = chunk("00000144", 2, 1_000_120L, sizeBytes = 2_000_000L)
+        val f3 = chunk("00000144", 3, 1_000_180L, sizeBytes = 2_500_000L)
+        val f4 = chunk("00000144", 4, 1_000_240L, sizeBytes = 2_500_000L)
+
+        val merged = CanedgeSyncPlanner.mergeChronologicalQueue(
+            priorityFiles = listOf(f2, f1),
+            idleFiles = listOf(f4, f2, f3)
+        )
+        assertEquals(
+            listOf("00000144_00000001.MF4", "00000144_00000002.MF4", "00000144_00000003.MF4", "00000144_00000004.MF4"),
+            merged.map { it.localName }
+        )
+
+        val localSizes = mapOf("00000144_00000001.MF4" to 2_000_000L)
+        val summary = CanedgeSyncPlanner.computeScopeSummary(merged, localSizes)
+        val queue = CanedgeSyncPlanner.filterFilesNeedingDownload(merged, localSizes)
+        assertEquals(4, summary.targetFiles)
+        assertEquals(1, summary.syncedFiles)
+        assertEquals(summary.targetFiles, summary.syncedFiles + queue.size)
+        assertEquals(9_000_000L, summary.totalBytes)
+        assertEquals(2_000_000L, summary.syncedBytes)
+
+        // 7_000_000 bytes remaining at 500_000 B/s = 14s
+        val eta14 = CanedgeSyncPlanner.computeRemainingEtaSeconds(
+            remainingBytes = summary.totalBytes - summary.syncedBytes,
+            speedBps = 500_000L,
+            remainingFiles = queue.size
+        )
+        assertEquals(14, eta14)
+        assertEquals("14s", CanedgeSyncPlanner.formatCompactEta(eta14))
+        assertEquals("ETA ~14s", CanedgeSyncPlanner.formatReadableEta(eta14))
+
+        // Multi-minute formatting
+        assertEquals("1m45s", CanedgeSyncPlanner.formatCompactEta(105))
+        assertEquals("ETA ~1m 45s", CanedgeSyncPlanner.formatReadableEta(105))
+        assertEquals("", CanedgeSyncPlanner.formatCompactEta(0))
+        assertEquals("ETA --", CanedgeSyncPlanner.formatReadableEta(0))
     }
 }

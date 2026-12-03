@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bajajauto.roadsense.canedge.ingestion.CanedgeSyncPlanner
 import com.bajajauto.roadsense.canedge.model.CanedgeHudPhase
 import com.bajajauto.roadsense.canedge.model.CanedgeSyncStats
 import com.bajajauto.roadsense.diagnostics.TrackRecomposition
@@ -84,8 +85,14 @@ internal fun resolveCockpitStatusPill(
         isAuditing ->
             CockpitStatusPillSpec("AUDITING…", Color(0xFF0C2D48), Color(0xFF38BDF8))
         canStats?.hudPhase == CanedgeHudPhase.SYNCING -> {
-            val pct = (canStats.activeFileProgress * 100).toInt().coerceIn(0, 99)
-            CockpitStatusPillSpec("CAN SYNC $pct%", Color(0xFF0C2D48), Color(0xFF38BDF8))
+            val pct = (canStats.overallProgress * 100f).toInt().coerceIn(0, 99)
+            val etaTag = CanedgeSyncPlanner.formatCompactEta(canStats.etaSeconds)
+            val label = if (!compactRecordingText && etaTag.isNotEmpty()) {
+                "CAN SYNC $pct% ~$etaTag"
+            } else {
+                "CAN SYNC $pct%"
+            }
+            CockpitStatusPillSpec(label, Color(0xFF0C2D48), Color(0xFF38BDF8))
         }
         canStats?.hudPhase == CanedgeHudPhase.WAITING_FINAL_CHUNK ->
             CockpitStatusPillSpec("CAN WAIT…", Color(0xFF3B2605), Color(0xFFFBBF24))

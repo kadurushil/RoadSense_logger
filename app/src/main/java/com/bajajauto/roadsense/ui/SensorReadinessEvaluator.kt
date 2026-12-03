@@ -3,6 +3,7 @@ package com.bajajauto.roadsense.ui
 import androidx.compose.runtime.Immutable
 import com.bajajauto.roadsense.acquisition.RadarConnectionState
 import com.bajajauto.roadsense.camera.CameraEngineState
+import com.bajajauto.roadsense.canedge.ingestion.CanedgeSyncPlanner
 import com.bajajauto.roadsense.canedge.model.CanedgeHudPhase
 import com.bajajauto.roadsense.canedge.model.CanedgeSyncStats
 import com.bajajauto.roadsense.gnss.GnssLocationManager
@@ -156,13 +157,26 @@ object SensorReadinessEvaluator {
             CanedgeHudPhase.PAUSED_RECORDING -> SensorPillStatus("PAUSE", "PAUSE", SensorHudTone.YELLOW)
             CanedgeHudPhase.WAITING_FINAL_CHUNK -> SensorPillStatus("WAIT", "WAIT", SensorHudTone.YELLOW)
             CanedgeHudPhase.SYNCING -> {
-                val pct = (stats.activeFileProgress * 100).toInt().coerceIn(0, 99)
-                val full = if (stats.queueTotalFiles > 1) {
-                    "$pct% ${stats.queueCompletedFiles + 1}/${stats.queueTotalFiles}"
+                val pct = (stats.overallProgress * 100f).toInt().coerceIn(0, 99)
+                val totalFiles = if (stats.targetScopeFiles > 0) stats.targetScopeFiles else stats.queueTotalFiles
+                val doneFiles = if (stats.targetScopeFiles > 0) {
+                    stats.poolSyncedFiles.coerceIn(0, totalFiles)
                 } else {
-                    "$pct%"
+                    stats.queueCompletedFiles.coerceIn(0, totalFiles)
                 }
-                SensorPillStatus(full, "$pct%", SensorHudTone.CYAN)
+                val etaTag = CanedgeSyncPlanner.formatCompactEta(stats.etaSeconds)
+                val full = when {
+                    totalFiles > 1 && etaTag.isNotEmpty() -> "$pct% $doneFiles/$totalFiles ~$etaTag"
+                    totalFiles > 1 -> "$pct% $doneFiles/$totalFiles"
+                    etaTag.isNotEmpty() -> "$pct% ~$etaTag"
+                    else -> "$pct%"
+                }
+                val compact = when {
+                    totalFiles > 1 && etaTag.isNotEmpty() -> "$doneFiles/$totalFiles ~$etaTag"
+                    etaTag.isNotEmpty() -> "$pct% ~$etaTag"
+                    else -> "$pct%"
+                }
+                SensorPillStatus(full, compact, SensorHudTone.CYAN)
             }
             CanedgeHudPhase.CONNECTED_SYNCED -> SensorPillStatus("OK", "OK", SensorHudTone.GREEN)
         }

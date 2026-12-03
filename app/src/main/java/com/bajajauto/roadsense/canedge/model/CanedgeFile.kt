@@ -102,12 +102,39 @@ data class CanedgeSyncStats(
     val isClockOffsetVerified: Boolean = false,
     val queueCompletedFiles: Int = 0,
     val queueTotalFiles: Int = 0,
+    val queueBytesTransferred: Long = 0L,
+    val queueTotalBytes: Long = 0L,
+    val scopeSyncedBytes: Long = 0L,
+    val scopeTotalBytes: Long = 0L,
     val isPausedDuringRecording: Boolean = false,
     val isWaitingFinalChunk: Boolean = false
 ) {
     // Backwards compatibility accessors
     val totalFilesOnDevice: Int get() = targetScopeFiles
     val totalSyncedFiles: Int get() = poolSyncedFiles
+
+    /**
+     * Unified 0..1 progress across the full planned sync scope (byte-weighted when sizes
+     * are known, falling back cleanly to file counts).
+     */
+    val overallProgress: Float
+        get() = when {
+            scopeTotalBytes > 0L -> (scopeSyncedBytes.toFloat() / scopeTotalBytes.toFloat()).coerceIn(0f, 1f)
+            queueTotalBytes > 0L -> (queueBytesTransferred.toFloat() / queueTotalBytes.toFloat()).coerceIn(0f, 1f)
+            targetScopeFiles > 0 -> ((poolSyncedFiles.toFloat() + activeFileProgress) / targetScopeFiles.toFloat()).coerceIn(0f, 1f)
+            queueTotalFiles > 0 -> ((queueCompletedFiles.toFloat() + activeFileProgress) / queueTotalFiles.toFloat()).coerceIn(0f, 1f)
+            else -> activeFileProgress.coerceIn(0f, 1f)
+        }
+
+    val formattedQueueTransferSize: String
+        get() = when {
+            queueTotalBytes > 0L -> {
+                val transferredMb = queueBytesTransferred.coerceAtMost(queueTotalBytes) / (1024f * 1024f)
+                val totalMb = queueTotalBytes / (1024f * 1024f)
+                String.format(java.util.Locale.US, "%.1f / %.1f MB", transferredMb, totalMb)
+            }
+            else -> formattedTransferSize
+        }
 
     val formattedSpeed: String
         get() = when {

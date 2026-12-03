@@ -44,6 +44,12 @@ data class SessionSyncPlan(
 object CanedgeSyncPlanner {
     private val REMOTE_OR_LOCAL_CHUNK_REGEX = Regex("""^(?:/?([0-9A-Za-z]+)[/_])?([0-9]+)\.MF4$""", RegexOption.IGNORE_CASE)
 
+    private val CHRONOLOGICAL_FILE_COMPARATOR = compareBy<CanedgeFile>(
+        { it.folderName },
+        { parseChunkKey(it.path, it.folderName)?.sequence ?: 0L },
+        { it.name }
+    )
+
     private const val CHUNK_DEFAULT_DURATION_MS = 65_000L
     private const val WINDOW_BOUNDARY_PAD_MS = 10_000L
     private const val TAIL_FINALIZE_GRACE_MS = 90_000L
@@ -314,8 +320,19 @@ object CanedgeSyncPlanner {
     }
 
     /**
+     * Summary of synced vs total files and bytes over a single deterministic scope list.
+     */
+    data class ScopeSyncSummary(
+        val targetFiles: Int,
+        val syncedFiles: Int,
+        val totalBytes: Long,
+        val syncedBytes: Long
+    )
+
+    /**
      * Select at most [maxFiles] newest closed files from the newest [maxFolders] folders
-     * for idle background pre-sync.
+     * for idle background pre-sync, returned in chronological ascending order so pulls progress
+     * cleanly forward (`seq N -> N+1 -> ...`).
      *
      * Keeping `maxFiles < pruneMaxPoolFiles` guarantees an anti-thrash invariant: files evicted
      * from the bottom of `canedge_pool/` by the pool size cap are never in the idle pre-sync
@@ -345,7 +362,93 @@ object CanedgeSyncPlanner {
                     .thenByDescending { it.name }
             )
             .take(maxFiles)
+            .sortedWith(CHRONOLOGICAL_FILE_COMPARATOR)
             .toList()
+    }
+
+    /**
+     * Merge priority session chunks with idle pre-sync candidates while preserving chronological
+     * ascending order (`priorityFiles` sorted ascending first, then remaining `idleFiles` ascending).
+     */
+    fun mergeChronologicalQueue(
+        priorityFiles: List<CanedgeFile>,
+        idleFiles: List<CanedgeFile>
+    ): List<CanedgeFile> {
+        val prioSorted = priorityFiles.sortedWith(CHRONOLOGICAL_FILE_COMPARATOR)
+        val idleSorted = idleFiles.sortedWith(CHRONOLOGICAL_FILE_COMPARATOR)
+        return (prioSorted + idleSorted).distinctBy { it.path }
+    }
+
+    /**
+     * Compute exact `(synced, total)` file and byte counts over one unified [scopeFiles] list
+     * so `syncedFiles + filesToDownload.size == targetFiles` always holds.
+     */
+    fun computeScopeSummary(
+        scopeFiles: List<CanedgeFile>,
+        localSizesByName: Map<String, Long>
+    ): ScopeSyncSummary {
+        var syncedCount = 0
+        var totalBytes = 0L
+        var syncedBytes = 0L
+        val uniqueScope = scopeFiles.distinctBy { it.path }
+        for (rf in uniqueScope) {
+            if (!rf.isMf4 || rf.sizeBytes <= 0L) continue
+            totalBytes += rf.sizeBytes
+            val existing = localSizesByName[rf.localName]
+            if (existing != null && existing == rf.sizeBytes) {
+                syncedCount++
+                syncedBytes += rf.sizeBytes
+            }
+        }
+        return ScopeSyncSummary(
+            targetFiles = uniqueScope.count { it.isMf4 && it.sizeBytes > 0L },
+            syncedFiles = syncedCount,
+            totalBytes = totalBytes,
+            syncedBytes = syncedBytes
+        )
+    }
+
+    /**
+     * Compute queue-wide remaining ETA in seconds using remaining queue bytes and smoothed
+     * transfer speed, falling back to `remainingFiles * averageFileBytes` if byte sizes are absent.
+     */
+    fun computeRemainingEtaSeconds(
+        remainingBytes: Long,
+        speedBps: Long,
+        remainingFiles: Int = 0,
+        averageFileBytes: Long = 2_500_000L
+    ): Int {
+        if (speedBps <= 0L) return 0
+        val effectiveRemainingBytes = when {
+            remainingBytes > 0L -> remainingBytes
+            remainingFiles > 0 && averageFileBytes > 0L -> remainingFiles * averageFileBytes
+            else -> return 0
+        }
+        return kotlin.math.ceil(effectiveRemainingBytes.toDouble() / speedBps.toDouble()).toInt().coerceAtLeast(1)
+    }
+
+    /**
+     * Compact ETA string suitable for `LiveMetricsBar` CAN pill (`42s`, `1m45s`, `1h05m`).
+     */
+    fun formatCompactEta(etaSeconds: Int): String {
+        if (etaSeconds <= 0) return ""
+        return when {
+            etaSeconds < 60 -> "${etaSeconds}s"
+            etaSeconds < 3600 -> "${etaSeconds / 60}m${String.format(java.util.Locale.US, "%02d", etaSeconds % 60)}s"
+            else -> "${etaSeconds / 3600}h${String.format(java.util.Locale.US, "%02d", (etaSeconds % 3600) / 60)}m"
+        }
+    }
+
+    /**
+     * Human-readable ETA label for the CANedge Transfer Console & Sync Status cards.
+     */
+    fun formatReadableEta(etaSeconds: Int): String {
+        if (etaSeconds <= 0) return "ETA --"
+        return when {
+            etaSeconds < 60 -> "ETA ~${etaSeconds}s"
+            etaSeconds < 3600 -> "ETA ~${etaSeconds / 60}m ${etaSeconds % 60}s"
+            else -> "ETA ~${etaSeconds / 3600}h ${(etaSeconds % 3600) / 60}m"
+        }
     }
 
     /**

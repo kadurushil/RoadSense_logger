@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bajajauto.roadsense.acquisition.RadarConnectionState
 import com.bajajauto.roadsense.camera.CameraEngineState
+import com.bajajauto.roadsense.canedge.ingestion.CanedgeSyncPlanner
 import com.bajajauto.roadsense.canedge.model.CanedgeHudPhase
 import com.bajajauto.roadsense.gnss.GnssState
 import com.bajajauto.roadsense.recording.StorageHealth
@@ -186,7 +187,19 @@ fun PreflightChecklistOverlay(
 
                 val canDetail = when (canStats.hudPhase) {
                     CanedgeHudPhase.CONNECTED_SYNCED -> "Online & Synced"
-                    CanedgeHudPhase.SYNCING -> "Syncing (${(canStats.activeFileProgress * 100).toInt()}%)"
+                    CanedgeHudPhase.SYNCING -> {
+                        val pct = (canStats.overallProgress * 100f).toInt().coerceIn(0, 99)
+                        val total = if (canStats.targetScopeFiles > 0) canStats.targetScopeFiles else canStats.queueTotalFiles
+                        val done = if (canStats.targetScopeFiles > 0) {
+                            canStats.poolSyncedFiles.coerceIn(0, total)
+                        } else {
+                            canStats.queueCompletedFiles.coerceIn(0, total)
+                        }
+                        val etaTag = CanedgeSyncPlanner.formatCompactEta(canStats.etaSeconds)
+                        val countPart = if (total > 0) " $done/$total" else ""
+                        val etaPart = if (etaTag.isNotEmpty()) " • ~$etaTag" else ""
+                        "Syncing $pct%$countPart$etaPart"
+                    }
                     CanedgeHudPhase.WAITING_FINAL_CHUNK -> "Waiting final chunk"
                     CanedgeHudPhase.OFFLINE_PENDING -> "Offline • ${canStats.pendingSessionsCount} session(s) queued"
                     CanedgeHudPhase.SCANNING -> "Scanning Wi-Fi AP…"

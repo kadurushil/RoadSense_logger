@@ -156,13 +156,26 @@ class SensorReadinessEvaluatorTest {
             SensorReadinessEvaluator.evaluateCan(CanedgeSyncStats(hudPhase = CanedgeHudPhase.CONNECTED_SYNCED))
         )
         assertEquals(
-            SensorPillStatus("45% 2/3", "45%", SensorHudTone.CYAN),
+            SensorPillStatus("33% 1/3", "33%", SensorHudTone.CYAN),
             SensorReadinessEvaluator.evaluateCan(
                 CanedgeSyncStats(
                     hudPhase = CanedgeHudPhase.SYNCING,
-                    activeFileProgress = 0.45f,
+                    activeFileProgress = 0.0f,
                     queueCompletedFiles = 1,
                     queueTotalFiles = 3
+                )
+            )
+        )
+        assertEquals(
+            SensorPillStatus("53% 25/47 ~1m15s", "25/47 ~1m15s", SensorHudTone.CYAN),
+            SensorReadinessEvaluator.evaluateCan(
+                CanedgeSyncStats(
+                    hudPhase = CanedgeHudPhase.SYNCING,
+                    targetScopeFiles = 47,
+                    poolSyncedFiles = 25,
+                    scopeSyncedBytes = 62_500_000L,
+                    scopeTotalBytes = 117_500_000L,
+                    etaSeconds = 75
                 )
             )
         )

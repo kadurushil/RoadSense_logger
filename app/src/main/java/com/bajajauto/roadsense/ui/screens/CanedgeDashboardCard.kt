@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.bajajauto.roadsense.canedge.ingestion.CanedgeSyncPlanner
 import com.bajajauto.roadsense.canedge.model.CanedgeConnectionState
 import com.bajajauto.roadsense.canedge.model.CanedgeFileStatus
 import com.bajajauto.roadsense.canedge.model.CanedgeSyncStats
@@ -339,6 +340,13 @@ fun CanedgeLiveTransferCard(
     modifier: Modifier = Modifier
 ) {
     val isTransferActive = stats.isSyncing || stats.isFinalizingSession || stats.activeFileName != null
+    val totalFiles = if (stats.targetScopeFiles > 0) stats.targetScopeFiles else stats.queueTotalFiles
+    val syncedFiles = if (stats.targetScopeFiles > 0) {
+        stats.poolSyncedFiles.coerceIn(0, totalFiles)
+    } else {
+        stats.queueCompletedFiles.coerceIn(0, totalFiles)
+    }
+    val overallPct = (stats.overallProgress * 100f).toInt().coerceIn(0, 100)
 
     Card(
         colors = CardDefaults.cardColors(
@@ -361,10 +369,11 @@ fun CanedgeLiveTransferCard(
             // Header Row: Status Title and Mode Badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -379,6 +388,8 @@ fun CanedgeLiveTransferCard(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         color = if (isTransferActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                     )
                 }
@@ -388,75 +399,90 @@ fun CanedgeLiveTransferCard(
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
                         shape = MaterialTheme.shapes.extraSmall
                     ) {
+                        val badgeLabel = when {
+                            stats.isFinalizingSession && totalFiles > 0 -> "STAGING $syncedFiles/$totalFiles"
+                            stats.isFinalizingSession -> "STAGING"
+                            totalFiles > 0 -> "SYNCING $syncedFiles/$totalFiles"
+                            else -> "SYNCING"
+                        }
                         Text(
-                            text = if (stats.isFinalizingSession) "STAGING" else "SYNCING",
+                            text = badgeLabel,
                             color = MaterialTheme.colorScheme.primary,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
             }
 
-            // File Name & Percentage
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stats.activeFileName ?: if (isTransferActive) "Preparing transfer..." else "Idle / Ready",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace,
-                    color = if (isTransferActive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.weight(1f)
-                )
-
-                if (isTransferActive && stats.activeFileProgress > 0f) {
+            if (isTransferActive) {
+                // Primary Overall Queue / Scope Progress Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val queueHeading = when {
+                        totalFiles > 0 -> "Overall Queue: $syncedFiles / $totalFiles files"
+                        else -> "Overall Sync Progress"
+                    }
                     Text(
-                        text = "${(stats.activeFileProgress * 100).toInt()}%",
+                        text = queueHeading,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "$overallPct%",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        softWrap = false,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
-            }
 
-            // Linear Progress Bar
-            if (isTransferActive) {
-                if (stats.activeFileTotalBytes > 0L) {
+                // Overall Queue Progress Bar
+                if (totalFiles > 0 || stats.queueTotalBytes > 0L) {
                     LinearProgressIndicator(
-                        progress = { stats.activeFileProgress },
+                        progress = { stats.overallProgress },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp),
+                            .height(7.dp),
                         color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        trackColor = MaterialTheme.colorScheme.surface
                     )
                 } else {
                     LinearProgressIndicator(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp),
+                            .height(7.dp),
                         color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        trackColor = MaterialTheme.colorScheme.surface
                     )
                 }
 
-                // Telemetry Stats Row: Transferred Size, Live Speed, ETA
+                // Overall Queue Telemetry: Transferred Batch MB, Smoothed Speed, Remaining Queue ETA
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = stats.formattedTransferSize.ifEmpty { "-- / --" },
+                        text = stats.formattedQueueTransferSize.ifEmpty { "-- / --" },
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        softWrap = false,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
@@ -475,6 +501,8 @@ fun CanedgeLiveTransferCard(
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            softWrap = false,
                             color = MaterialTheme.colorScheme.tertiary
                         )
                     }
@@ -487,13 +515,59 @@ fun CanedgeLiveTransferCard(
                             imageVector = Icons.Default.Timer,
                             contentDescription = null,
                             modifier = Modifier.size(12.dp),
-                            tint = MaterialTheme.colorScheme.outline
+                            tint = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = if (stats.etaSeconds > 0) "ETA ~${stats.etaSeconds}s" else "ETA --",
+                            text = CanedgeSyncPlanner.formatReadableEta(stats.etaSeconds),
                             fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
                             fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.outline
+                            maxLines = 1,
+                            softWrap = false,
+                            color = if (stats.etaSeconds > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                        )
+                    }
+                }
+
+                // Sub-Row: Active MF4 File Transfer
+                if (stats.activeFileName != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Chunk: ${stats.activeFileName}",
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            val chunkSizeLabel = stats.formattedTransferSize.takeIf { it.isNotEmpty() }?.let { "$it • " } ?: ""
+                            Text(
+                                text = "$chunkSizeLabel${(stats.activeFileProgress * 100).toInt().coerceIn(0, 100)}%",
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                softWrap = false,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { stats.activeFileProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp),
+                            color = MaterialTheme.colorScheme.secondary,
+                            trackColor = MaterialTheme.colorScheme.surface
                         )
                     }
                 }
@@ -502,7 +576,7 @@ fun CanedgeLiveTransferCard(
                     text = if (syncStatsLastSyncText(stats).isNotEmpty()) {
                         syncStatsLastSyncText(stats)
                     } else {
-                        "Tap 'Sync Scope' to pull latest 1-min MF4 files from the 2 recent folders."
+                        "Tap 'Sync Scope' to pull 1-min MF4 files in chronological order."
                     },
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.outline
@@ -558,8 +632,10 @@ private fun CanedgeMetricsRow(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "2 recent folders",
+                    text = if (syncStats.pendingSessionsCount > 0) "session + recent" else "2 recent folders",
                     fontSize = 9.sp,
+                    maxLines = 1,
+                    softWrap = false,
                     color = MaterialTheme.colorScheme.outline
                 )
             }
@@ -596,6 +672,8 @@ private fun CanedgeMetricsRow(
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    softWrap = false,
                     color = if (syncStats.targetScopeFiles > 0 && safeSynced >= syncStats.targetScopeFiles) {
                         Color(0xFF4CAF50)
                     } else {
@@ -604,25 +682,28 @@ private fun CanedgeMetricsRow(
                 )
 
                 if (syncStats.targetScopeFiles > 0) {
-                    val progress = (safeSynced.toFloat() / syncStats.targetScopeFiles.toFloat()).coerceIn(0f, 1f)
+                    val progress = syncStats.overallProgress
                     LinearProgressIndicator(
                         progress = { progress },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(4.dp),
-                        color = if (progress >= 1f) Color(0xFF4CAF50) else MaterialTheme.colorScheme.secondary
+                        color = if (safeSynced >= syncStats.targetScopeFiles) Color(0xFF4CAF50) else MaterialTheme.colorScheme.secondary
                     )
                 }
 
                 Text(
                     text = when {
                         syncStats.targetScopeFiles > 0 && safeSynced >= syncStats.targetScopeFiles -> "All up to date"
-                        syncStats.isSyncing -> "Syncing to pool..."
+                        syncStats.isSyncing && syncStats.etaSeconds > 0 -> CanedgeSyncPlanner.formatReadableEta(syncStats.etaSeconds)
+                        syncStats.isSyncing -> "Syncing..."
                         syncStats.targetScopeFiles > 0 -> "${syncStats.targetScopeFiles - safeSynced} pending"
                         syncStats.poolFilesCount > 0 -> "cached in pool"
                         else -> "idle / ready"
                     },
                     fontSize = 9.sp,
+                    maxLines = 1,
+                    softWrap = false,
                     color = MaterialTheme.colorScheme.outline
                 )
             }
