@@ -38,7 +38,6 @@ class RadarConnectionManager(private val context: Context) {
 
     companion object {
         private const val TAG = "RadarConnectionManager"
-        private const val ACTION_USB_PERMISSION = "com.bajajauto.roadsense.USB_PERMISSION"
         const val CONFIG_BAUD_RATE = 115200
         const val DATA_BAUD_RATE = 3125000
         const val DATA_BAUD_RATE_2M = 2000000
@@ -80,6 +79,7 @@ class RadarConnectionManager(private val context: Context) {
     }
 
     private val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+    private val usbPermissionAction = "${context.packageName}.USB_PERMISSION"
     private val executor = Executors.newSingleThreadExecutor()
     private val dataListeners = java.util.concurrent.CopyOnWriteArrayList<RawDataListener>()
 
@@ -114,7 +114,7 @@ class RadarConnectionManager(private val context: Context) {
             }
 
             when (action) {
-                ACTION_USB_PERMISSION -> {
+                usbPermissionAction -> {
                     synchronized(this) {
                         val isHotPlugReconnect = pendingUsbReconnect
                         pendingUsbReconnect = false
@@ -141,7 +141,7 @@ class RadarConnectionManager(private val context: Context) {
     }
 
     init {
-        val filter = IntentFilter(ACTION_USB_PERMISSION).apply {
+        val filter = IntentFilter(usbPermissionAction).apply {
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
         }
@@ -182,7 +182,12 @@ class RadarConnectionManager(private val context: Context) {
             } else {
                 pendingUsbReconnect = true
                 val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-                val permissionIntent = PendingIntent.getBroadcast(context, 0, Intent(ACTION_USB_PERMISSION), flags)
+                val permissionIntent = PendingIntent.getBroadcast(
+                    context,
+                    0,
+                    Intent(usbPermissionAction).setPackage(context.packageName),
+                    flags
+                )
                 usbManager.requestPermission(driver.device, permissionIntent)
             }
         }
@@ -208,7 +213,12 @@ class RadarConnectionManager(private val context: Context) {
             } else {
                 0
             }
-            val permissionIntent = PendingIntent.getBroadcast(context, 0, Intent(ACTION_USB_PERMISSION), flags)
+            val permissionIntent = PendingIntent.getBroadcast(
+                context,
+                0,
+                Intent(usbPermissionAction).setPackage(context.packageName),
+                flags
+            )
             usbManager.requestPermission(device, permissionIntent)
         } else {
             connectToDevice(device, isReconnect = false)

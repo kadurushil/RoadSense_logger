@@ -19,6 +19,10 @@ class ExampleInstrumentedTest {
     fun useAppContext() {
         // Context of the app under test.
         val appContext = InstrumentationRegistry.getInstrumentation().targetContext
-        assertEquals("com.bajajauto.roadsense", appContext.packageName)
+        assertTrue(
+            "Unexpected package name: ${appContext.packageName}",
+            appContext.packageName == "com.bajajauto.roadsense" ||
+                appContext.packageName.startsWith("com.bajajauto.roadsense.")
+        )
     }
 }

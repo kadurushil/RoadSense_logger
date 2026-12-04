@@ -1,5 +1,6 @@
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -78,13 +79,41 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            resValue("string", "app_name", "RoadSense Debug")
+        }
         release {
+            val keystorePropsFile = rootProject.file("keystore.properties")
+            val releaseConfig = if (keystorePropsFile.isFile) {
+                val props = Properties().apply {
+                    keystorePropsFile.inputStream().use { load(it) }
+                }
+                val storePath = props.getProperty("storeFile")
+                if (!storePath.isNullOrBlank() && rootProject.file(storePath).isFile) {
+                    signingConfigs.findByName("release") ?: signingConfigs.create("release") {
+                        storeFile = rootProject.file(storePath)
+                        storePassword = props.getProperty("storePassword")
+                        keyAlias = props.getProperty("keyAlias")
+                        keyPassword = props.getProperty("keyPassword")
+                    }
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+            signingConfig = releaseConfig ?: signingConfigs.getByName("debug")
             optimization {
                 enable = false
             }
         }
         create("staging") {
             initWith(getByName("release"))
+            applicationIdSuffix = ".staging"
+            versionNameSuffix = "-staging"
+            resValue("string", "app_name", "RoadSense Staging")
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release", "debug")
         }
@@ -96,6 +125,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        resValues = true
     }
     testOptions {
         unitTests.isReturnDefaultValues = true

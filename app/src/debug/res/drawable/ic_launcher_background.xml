@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#1A1625"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- Amber diagonal corner accents to visually distinguish Debug from Release V1.0 -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M0,0h34l-34,34z" />
+    <path
+        android:fillColor="#B45309"
+        android:pathData="M108,108h-34l34,-34z" />
+</vector>

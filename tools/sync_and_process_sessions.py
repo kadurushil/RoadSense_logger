@@ -40,9 +40,24 @@ from datetime import datetime
 DEFAULT_LOGS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
 DEFAULT_ARCHIVE_DIRS = [r"D:\Work\Android_logs"]
 SYNC_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".sync_state.json")
+KNOWN_DEVICE_PACKAGES = [
+    "com.bajajauto.roadsense",
+    "com.bajajauto.roadsense.debug",
+    "com.bajajauto.roadsense.staging",
+]
 DEVICE_SESSION_DIR = "/sdcard/Android/data/com.bajajauto.roadsense/files/sessions/"
 DEVICE_APP_LOGS_DIR = "/sdcard/Android/data/com.bajajauto.roadsense/files/app_logs/"
 DEVICE_CALIB_DIR = "/sdcard/Android/data/com.bajajauto.roadsense/files/calibration/"
+
+
+def get_package_device_dirs(package_name="com.bajajauto.roadsense"):
+    base = f"/sdcard/Android/data/{package_name}/files"
+    return {
+        "base": f"{base}/",
+        "sessions": f"{base}/sessions/",
+        "app_logs": f"{base}/app_logs/",
+        "calibration": f"{base}/calibration/",
+    }
 
 # RoadSense binary framing constants
 ROAD_MAGIC = b"ROAD"
@@ -361,19 +376,40 @@ def record_synced_sessions(session_ids, state_file=SYNC_STATE_FILE):
     save_sync_state({"high_watermark": hwm, "synced_sessions": sorted_known}, state_file)
 
 
-def list_remote_sessions(adb_path, device_id=None):
-    """Lists session_* folders on the connected Android device, sorted newest-first."""
+def discover_remote_sessions(adb_path, device_id=None, package_name=None):
+    """
+    Lists session_* folders across all installed RoadSense packages (release, debug, staging)
+    or a single [package_name], sorted newest-first.
+    Returns (device_id, sorted_session_ids, session_path_map, active_packages).
+    """
     if not device_id:
         res = subprocess.run([adb_path, "devices"], capture_output=True, text=True, timeout=5)
         devices = [line.split()[0] for line in res.stdout.strip().splitlines()[1:] if "\tdevice" in line]
         if not devices:
-            return None, []
+            return None, [], {}, []
         device_id = devices[0]
-    list_cmd = [adb_path, "-s", device_id, "shell", f"ls -1 {DEVICE_SESSION_DIR}"]
-    list_res = subprocess.run(list_cmd, capture_output=True, text=True, timeout=8)
-    remote_sessions = sorted(
-        [s.strip() for s in list_res.stdout.splitlines() if s.strip().startswith("session_")],
-        reverse=True,
+
+    packages = [package_name] if package_name else KNOWN_DEVICE_PACKAGES
+    session_path_map = {}
+    active_packages = []
+    for pkg in packages:
+        pkg_sessions_dir = get_package_device_dirs(pkg)["sessions"]
+        list_cmd = [adb_path, "-s", device_id, "shell", f"ls -1 {pkg_sessions_dir} 2>/dev/null"]
+        list_res = subprocess.run(list_cmd, capture_output=True, text=True, timeout=8)
+        pkg_found = [s.strip() for s in list_res.stdout.splitlines() if s.strip().startswith("session_")]
+        if pkg_found:
+            active_packages.append(pkg)
+            for s in pkg_found:
+                session_path_map.setdefault(s, f"{pkg_sessions_dir}{s}")
+
+    remote_sessions = sorted(session_path_map.keys(), reverse=True)
+    return device_id, remote_sessions, session_path_map, active_packages
+
+
+def list_remote_sessions(adb_path, device_id=None, package_name=None):
+    """Lists session_* folders on the connected Android device, sorted newest-first."""
+    device_id, remote_sessions, _, _ = discover_remote_sessions(
+        adb_path, device_id=device_id, package_name=package_name
     )
     return device_id, remote_sessions
 
@@ -388,10 +424,11 @@ def sync_sessions_from_device(
     new_only=False,
     archive_dirs=None,
     ignore_archive=False,
+    package_name=None,
 ):
     """
     Pulls session folders from Android device via ADB with dual progress tracking.
-    Supports single-session, multi-session, latest-N, and new-only (watermark + archive-aware) filtering.
+    Supports single-session, multi-session, latest-N, new-only, and release+debug packages.
     Returns (success: bool, selected_or_synced_sessions: list[str]).
     """
     os.makedirs(local_logs_dir, exist_ok=True)
@@ -405,12 +442,17 @@ def sync_sessions_from_device(
         device_id = devices[0]
         print(f"[+] Found device: {device_id}")
 
-        # List session folders on device (newest first)
-        _, remote_sessions = list_remote_sessions(adb_path, device_id=device_id)
+        # List session folders across release/debug packages on device (newest first)
+        _, remote_sessions, session_path_map, active_packages = discover_remote_sessions(
+            adb_path, device_id=device_id, package_name=package_name
+        )
 
         if not remote_sessions:
-            print(f"[-] No sessions found at {DEVICE_SESSION_DIR}")
+            checked = package_name or ", ".join(KNOWN_DEVICE_PACKAGES)
+            print(f"[-] No sessions found on device (checked: {checked})")
             return False, []
+        if active_packages:
+            print(f"[+] Active device package(s) with sessions: {', '.join(active_packages)}")
 
         # Index archive directories (e.g. D:\Work\Android_logs) + persistent sync history
         archived_map = {} if ignore_archive else index_archived_sessions(archive_dirs)
@@ -490,7 +532,7 @@ def sync_sessions_from_device(
             total_sync_files = 0
 
             for s_name in sessions_to_sync:
-                remote_path = f"{DEVICE_SESSION_DIR}{s_name}"
+                remote_path = session_path_map.get(s_name, f"{DEVICE_SESSION_DIR}{s_name}")
                 s_files = get_remote_session_files(adb_path, device_id, remote_path)
                 session_file_map[s_name] = s_files
                 for f in s_files:
@@ -535,25 +577,24 @@ def sync_sessions_from_device(
                     if ok:
                         overall_bytes_done += bytes_pulled
 
-        # 4. Pull continuous app-wide diagnostics logs (app_logs/)
-        try:
-            local_app_logs_dir = os.path.join(local_logs_dir, "app_logs")
-            os.makedirs(local_app_logs_dir, exist_ok=True)
-            print(f"\n[+] Syncing continuous diagnostics logs from {DEVICE_APP_LOGS_DIR}...")
-            pull_app_logs_cmd = [adb_path, "-s", device_id, "pull", DEVICE_APP_LOGS_DIR, local_logs_dir]
-            subprocess.run(pull_app_logs_cmd, capture_output=True, text=True)
-        except Exception as e:
-            print(f"[-] Note: could not pull app_logs: {e}")
-
-        # 5. Pull global active camera-radar calibration profile (calibration/)
+        # 4. Pull continuous app-wide diagnostics logs (app_logs/) & active calibration (calibration/)
+        aux_packages = active_packages if active_packages else ([package_name] if package_name else KNOWN_DEVICE_PACKAGES)
+        local_app_logs_dir = os.path.join(local_logs_dir, "app_logs")
+        os.makedirs(local_app_logs_dir, exist_ok=True)
         local_calib_dir = os.path.join(local_logs_dir, "calibration")
         os.makedirs(local_calib_dir, exist_ok=True)
-        try:
-            print(f"[+] Syncing active device calibration profile from {DEVICE_CALIB_DIR}...")
-            pull_calib_cmd = [adb_path, "-s", device_id, "pull", DEVICE_CALIB_DIR, local_logs_dir]
-            subprocess.run(pull_calib_cmd, capture_output=True, text=True)
-        except Exception as e:
-            print(f"[-] Note: could not pull calibration: {e}")
+        for pkg in aux_packages:
+            dirs = get_package_device_dirs(pkg)
+            try:
+                pull_app_logs_cmd = [adb_path, "-s", device_id, "pull", dirs["app_logs"], local_logs_dir]
+                subprocess.run(pull_app_logs_cmd, capture_output=True, text=True)
+            except Exception as e:
+                print(f"[-] Note: could not pull app_logs ({pkg}): {e}")
+            try:
+                pull_calib_cmd = [adb_path, "-s", device_id, "pull", dirs["calibration"], local_logs_dir]
+                subprocess.run(pull_calib_cmd, capture_output=True, text=True)
+            except Exception as e:
+                print(f"[-] Note: could not pull calibration ({pkg}): {e}")
 
         # 6. Ensure every synced session has a calibration JSON: If missing, backfill from global device backup
         global_calib_file = os.path.join(local_calib_dir, "radar_camera_calib.json")
@@ -1739,6 +1780,7 @@ def main():
     parser.add_argument("--new-only", action="store_true", help="Sync and/or process only new sessions not already in logs/, archive dirs, or sync history")
     parser.add_argument("--archive-dir", action="append", default=None, help="Additional archive root(s) to check for already-moved sessions (default: D:\\Work\\Android_logs)")
     parser.add_argument("--no-archive-check", action="store_true", help="Do not skip sessions already present in archive directories")
+    parser.add_argument("--package", default=None, help="Android applicationId to sync from (default: auto-detect release & debug packages)")
     parser.add_argument("--force", action="store_true", help="Force re-processing even if session is already up-to-date")
     parser.add_argument("--force-all", action="store_true", help="Force re-processing and re-generating visualizer files for ALL sessions")
     parser.add_argument("--mcap", action="store_true", help="Automatically generate Foxglove .mcap file alongside visualizer JSON")
@@ -1773,6 +1815,7 @@ def main():
                 new_only=args.new_only,
                 archive_dirs=archive_dirs,
                 ignore_archive=args.no_archive_check,
+                package_name=args.package,
             )
         else:
             print("[-] adb executable not found on path or Android SDK. Skipping auto-sync.")

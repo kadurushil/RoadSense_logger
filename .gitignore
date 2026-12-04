@@ -35,3 +35,6 @@ APK versions/
 .vscode/
 tools/.sync_state.json
 tools/.sync_state.json.tmp
+*.jks
+*.keystore
+keystore.properties
