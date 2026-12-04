@@ -94,8 +94,8 @@ fun FullscreenCalibrationStudio(
             if (isLiveImuHorizonEnabled) {
                 val imu = imuTelemetryState.value
                 calibrationParams.copy(
-                    pitchDeg = imu.pitchDeg,
-                    rollDeg = imu.rollDeg,
+                    pitchDeg = (imu.pitchDeg * 10f).roundToInt() / 10f,
+                    rollDeg = (imu.rollDeg * 10f).roundToInt() / 10f,
                     nudgePitchDeg = 0f
                 )
             } else {

@@ -92,3 +92,17 @@ python tools/sync_and_process_sessions.py --sync-only
 - **`isDisplayPacerVerboseActive`:** Emits `[ENQUEUE]`, `[EMIT]`, and `[VSYNC_RATE_ADAPT]` (`20 Hz` / `30 Hz` hysteresis) events from `RadarDisplayPacer`.
 - **`isDiskWriterPriorityLogsActive`:** Verifies all 7 buffered disk-writer threads start at `Process.THREAD_PRIORITY_BACKGROUND` (`OS=10, Java=5`) so they never preempt UI/RenderThread or UART capture.
 - **`[SURFACE_VIEWPORT]`:** Logs persistent `AutoFitSurfaceView` slot transitions (`CameraLandscape`, `CameraPortrait`, `Sbs`, `FullscreenCamera`, `FullscreenCalibration`, or `parked 1x1`).
+
+---
+
+## 7. UI Frame Timing & Slow-Frame Diagnostics (`UiFrameMetricsProfiler`)
+
+`UiFrameMetricsProfiler.kt` attaches `Window.OnFrameMetricsAvailableListener` on a background `HandlerThread` (`THREAD_PRIORITY_BACKGROUND`, adding `0 µs` to the UI main thread):
+- **`[WINDOW_5S]` Summary:** Emitted every 5 seconds to `AppLogger.d` (`session_debug.log`), reporting `frames`, `jank` (`> 16.67 ms` / 60 FPS), `slow33` (`> 33.33 ms` / 30 FPS), and `p50` / `p95` / `max` phase breakdowns (`anim`, `draw`, `layout`, `sync`, `gpu`, `unk`, `swap`).
+- **Always-On `[SLOW_FRAME_33MS]` Alerts:** Any frame exceeding `33.33 ms` (missing the 30 FPS camera / 20 Hz radar budget) is logged immediately via `AppLogger.w` with full per-phase durations (`total`, `anim`, `layout`, `draw`, `sync`, `gpu`, `unk`, `swap`, `input`, `drops`) and a `500 ms` rate-limit cooldown (`| suppressed=N`) to prevent log flooding.
+- **24–33.33 ms `[JANK_FRAME]`:** Remains gated behind `DebugToggles.uiPerfProfilingLogs` (Logcat) and `uiPerfFrameJankToFileLogs` (`session_debug.log`), both `false` by default for drive sessions.
+- **UI Recomposition & Allocation Guards:**
+  - `ViewfinderRadarOverlay.kt` reuses `projectionCache.cachedArcsBitmap` with `BlendMode.Clear` instead of allocating a new `ImageBitmap` on calibration/resize changes.
+  - `FullscreenCalibrationStudio.kt` quantizes live IMU `pitchDeg`/`rollDeg` to `0.1°` to avoid 50 Hz Compose invalidation.
+  - `CanedgeDashboardCard.kt` replaces 60 FPS indeterminate spinners with static `SCAN XX%` badges, determinate progress bars, and static icons.
+  - `FullscreenCameraPreview.kt`, `FullscreenSbsPreview.kt`, and `FullscreenRadarBevPreview.kt` isolate 1 Hz `sessionRecordingState` updates via `.distinctUntilChanged()` phase/boolean selectors and a monospace `FullscreenRecordTimerText` leaf.

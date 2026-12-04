@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,6 +38,8 @@ import com.bajajauto.roadsense.fusion.model.CalibrationParameters
 import com.bajajauto.roadsense.recording.SessionRecordingState
 import com.bajajauto.roadsense.ui.RadarViewModel
 import com.bajajauto.roadsense.ui.screens.TapFocusReticleOverlay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.util.Locale
 
 /**
@@ -448,10 +451,15 @@ private fun FullscreenCameraBookmarkDock(
     viewModel: RadarViewModel,
     modifier: Modifier = Modifier
 ) {
-    val sessionRecordingState by viewModel.sessionRecordingState.collectAsState()
+    val isRecording by remember(viewModel) {
+        viewModel.sessionRecordingState
+            .map { it is SessionRecordingState.Recording }
+            .distinctUntilChanged()
+    }.collectAsState(
+        initial = viewModel.sessionRecordingState.value is SessionRecordingState.Recording
+    )
     val bookmarkCount by viewModel.sessionBookmarkCount.collectAsState()
     val hapticsEnabled by viewModel.bookmarkHapticsEnabled.collectAsState()
-    val isRecording = sessionRecordingState is SessionRecordingState.Recording
 
     EventBookmarkButton(
         isRecording = isRecording,
@@ -463,23 +471,50 @@ private fun FullscreenCameraBookmarkDock(
     )
 }
 
+private enum class FullscreenRecordPhase {
+    IDLE, WARMING, RECORDING, FINALIZING
+}
+
+private fun SessionRecordingState.toRecordPhase(): FullscreenRecordPhase = when (this) {
+    is SessionRecordingState.WarmingUp -> FullscreenRecordPhase.WARMING
+    is SessionRecordingState.Finalizing -> FullscreenRecordPhase.FINALIZING
+    is SessionRecordingState.Recording -> FullscreenRecordPhase.RECORDING
+    else -> FullscreenRecordPhase.IDLE
+}
+
 /**
- * Isolated record button that consumes 1 Hz session recording duration updates
- * without recomposing the Fullscreen top action pill.
+ * Isolated record button that only recomposes the button chrome on phase transitions,
+ * delegating 1 Hz duration updates to [FullscreenRecordTimerText] with monospace digits
+ * so the parent top action pill never re-measures or redraws every second.
  */
 @Composable
 internal fun FullscreenRecordButton(
     viewModel: RadarViewModel
 ) {
-    val sessionRecordingState by viewModel.sessionRecordingState.collectAsState()
-    val cameraEngineState by viewModel.cameraEngineState.collectAsState()
+    val sessionPhase by remember(viewModel) {
+        viewModel.sessionRecordingState
+            .map { it.toRecordPhase() }
+            .distinctUntilChanged()
+    }.collectAsState(
+        initial = viewModel.sessionRecordingState.value.toRecordPhase()
+    )
+    val isCameraRecording by remember(viewModel) {
+        viewModel.cameraEngineState
+            .map { it is CameraEngineState.Recording }
+            .distinctUntilChanged()
+    }.collectAsState(
+        initial = viewModel.cameraEngineState.value is CameraEngineState.Recording
+    )
 
-    val isWarming = sessionRecordingState is SessionRecordingState.WarmingUp
-    val isFinalizing = sessionRecordingState is SessionRecordingState.Finalizing
-    val isRecording = !isFinalizing && (sessionRecordingState is SessionRecordingState.Recording || cameraEngineState is CameraEngineState.Recording)
+    val effectivePhase = when {
+        sessionPhase == FullscreenRecordPhase.FINALIZING -> FullscreenRecordPhase.FINALIZING
+        sessionPhase == FullscreenRecordPhase.WARMING -> FullscreenRecordPhase.WARMING
+        sessionPhase == FullscreenRecordPhase.RECORDING || isCameraRecording -> FullscreenRecordPhase.RECORDING
+        else -> FullscreenRecordPhase.IDLE
+    }
 
-    when {
-        isFinalizing -> {
+    when (effectivePhase) {
+        FullscreenRecordPhase.FINALIZING -> {
             Button(
                 onClick = {},
                 enabled = false,
@@ -497,7 +532,7 @@ internal fun FullscreenRecordButton(
                 )
             }
         }
-        isWarming -> {
+        FullscreenRecordPhase.WARMING -> {
             Button(
                 onClick = { viewModel.cancelWarmup() },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB45309)),
@@ -515,7 +550,7 @@ internal fun FullscreenRecordButton(
                 )
             }
         }
-        isRecording -> {
+        FullscreenRecordPhase.RECORDING -> {
             Button(
                 onClick = { viewModel.stopSessionRecording() },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
@@ -529,20 +564,10 @@ internal fun FullscreenRecordButton(
                         .background(Color.White, CircleShape)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
-                val durationSec = (sessionRecordingState as? SessionRecordingState.Recording)?.durationMs?.div(1000) ?: 0L
-                val mins = durationSec / 60
-                val secs = durationSec % 60
-                Text(
-                    text = "STOP ${String.format(Locale.US, "%02d:%02d", mins, secs)}",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                FullscreenRecordTimerText(viewModel = viewModel)
             }
         }
-        else -> {
+        FullscreenRecordPhase.IDLE -> {
             Button(
                 onClick = { viewModel.startSessionRecording() },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F)),
@@ -567,4 +592,28 @@ internal fun FullscreenRecordButton(
             }
         }
     }
+}
+
+@Composable
+private fun FullscreenRecordTimerText(
+    viewModel: RadarViewModel
+) {
+    val durationSec by remember(viewModel) {
+        viewModel.sessionRecordingState
+            .map { (it as? SessionRecordingState.Recording)?.durationMs?.div(1000) ?: 0L }
+            .distinctUntilChanged()
+    }.collectAsState(
+        initial = (viewModel.sessionRecordingState.value as? SessionRecordingState.Recording)?.durationMs?.div(1000) ?: 0L
+    )
+    val mins = durationSec / 60
+    val secs = durationSec % 60
+    Text(
+        text = "STOP ${String.format(Locale.US, "%02d:%02d", mins, secs)}",
+        fontSize = 10.sp,
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Bold,
+        color = Color.White,
+        maxLines = 1,
+        softWrap = false
+    )
 }

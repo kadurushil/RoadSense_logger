@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bajajauto.roadsense.models.RadarFrame
 import com.bajajauto.roadsense.ui.RadarViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * Immersive Side-by-Side (SBS) Fullscreen Mode:
@@ -509,10 +511,15 @@ private fun FullscreenSbsCameraPane(
 private fun FullscreenSbsBookmarkAction(
     viewModel: RadarViewModel
 ) {
-    val sessionRecordingState by viewModel.sessionRecordingState.collectAsState()
+    val isRecording by remember(viewModel) {
+        viewModel.sessionRecordingState
+            .map { it is com.bajajauto.roadsense.recording.SessionRecordingState.Recording }
+            .distinctUntilChanged()
+    }.collectAsState(
+        initial = viewModel.sessionRecordingState.value is com.bajajauto.roadsense.recording.SessionRecordingState.Recording
+    )
     val bookmarkCount by viewModel.sessionBookmarkCount.collectAsState()
     val hapticsEnabled by viewModel.bookmarkHapticsEnabled.collectAsState()
-    val isRecording = sessionRecordingState is com.bajajauto.roadsense.recording.SessionRecordingState.Recording
 
     EventBookmarkButton(
         isRecording = isRecording,

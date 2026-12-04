@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
@@ -153,7 +154,10 @@ fun ViewfinderRadarOverlay(
         // 1. Static Radar Range Arcs, Boresight & FOV Rays (cached into offscreen ImageBitmap)
         if (showRangeArcs) {
             android.os.Trace.beginSection("RS_UI_DrawArcs")
-            if (geomChanged || projectionCache.cachedArcsBitmap == null) {
+            if (geomChanged || projectionCache.cachedArcsBitmap == null ||
+                projectionCache.cachedArcsBitmap?.width != w ||
+                projectionCache.cachedArcsBitmap?.height != h
+            ) {
                 val rangeOverlay = SpatialProjectionEngine.calculateRadarRangeOverlay(
                     params = calib,
                     intrinsics = intrinsics,
@@ -163,13 +167,16 @@ fun ViewfinderRadarOverlay(
                 ).also {
                     projectionCache.cachedRangeOverlay = it
                 }
-                val bmp = ImageBitmap(w, h)
+                val bmp = projectionCache.cachedArcsBitmap?.takeIf {
+                    it.width == w && it.height == h
+                } ?: ImageBitmap(w, h)
                 projectionCache.arcsDrawScope.draw(
                     density = this,
                     layoutDirection = layoutDirection,
                     canvas = androidx.compose.ui.graphics.Canvas(bmp),
                     size = size
                 ) {
+                    drawRect(Color.Transparent, blendMode = BlendMode.Clear)
                     if (rangeOverlay.leftFovRay.size >= 2) {
                         reusablePath.reset()
                         reusablePath.moveTo(rangeOverlay.leftFovRay[0].xPx, rangeOverlay.leftFovRay[0].yPx)

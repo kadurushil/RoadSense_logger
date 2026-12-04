@@ -32,6 +32,8 @@ internal class FrameWindowStats(private val capacity: Int = 1024) {
         private set
     var jankCount: Int = 0
         private set
+    var slow33Count: Int = 0
+        private set
 
     fun record(
         totalMs: Float,
@@ -42,7 +44,8 @@ internal class FrameWindowStats(private val capacity: Int = 1024) {
         unkMs: Float = 0f,
         swapMs: Float = 0f,
         jankThresholdMs: Double = 16.67,
-        animMs: Float = 0f
+        animMs: Float = 0f,
+        slowThresholdMs: Double = 33.33
     ) {
         if (frameCount < capacity) {
             totalDurationsMs[frameCount] = totalMs
@@ -57,6 +60,9 @@ internal class FrameWindowStats(private val capacity: Int = 1024) {
         frameCount++
         if (totalMs > jankThresholdMs) {
             jankCount++
+        }
+        if (totalMs > slowThresholdMs) {
+            slow33Count++
         }
     }
 
@@ -84,15 +90,17 @@ internal class FrameWindowStats(private val capacity: Int = 1024) {
         val swapP95 = percentile(swapDurationsMs, sampleLen, p95Idx)
 
         val jankPct = (jankCount * 100.0) / frameCount
+        val slow33Pct = (slow33Count * 100.0) / frameCount
         val summary = String.format(
             Locale.US,
-            "[WINDOW_5S] frames=%d | jank=%d (%.1f%%) | p50=%.2fms | p95=%.2fms | max=%.2fms | animP50=%.2fms | animP95=%.2fms | drawP50=%.2fms | drawP95=%.2fms | layoutP95=%.2fms | syncP95=%.2fms | gpuP95=%.2fms | unkP95=%.2fms | swapP95=%.2fms",
-            frameCount, jankCount, jankPct, totalP50, totalP95, totalMax,
+            "[WINDOW_5S] frames=%d | jank=%d (%.1f%%) | slow33=%d (%.1f%%) | p50=%.2fms | p95=%.2fms | max=%.2fms | animP50=%.2fms | animP95=%.2fms | drawP50=%.2fms | drawP95=%.2fms | layoutP95=%.2fms | syncP95=%.2fms | gpuP95=%.2fms | unkP95=%.2fms | swapP95=%.2fms",
+            frameCount, jankCount, jankPct, slow33Count, slow33Pct, totalP50, totalP95, totalMax,
             animP50, animP95, drawP50, drawP95, layoutP95, syncP95, gpuP95, unkP95, swapP95
         )
 
         frameCount = 0
         jankCount = 0
+        slow33Count = 0
         return summary
     }
 
@@ -114,6 +122,8 @@ class UiFrameMetricsProfiler {
     companion object {
         private const val TAG = "UiPerf"
         private const val JANK_THRESHOLD_MS = 16.67
+        private const val SLOW_FRAME_33MS_THRESHOLD_MS = 33.33
+        private const val SLOW_FRAME_LOG_COOLDOWN_MS = 500L
         private const val SUMMARY_INTERVAL_MS = 5000L
     }
 
@@ -121,6 +131,8 @@ class UiFrameMetricsProfiler {
     private var listener: Window.OnFrameMetricsAvailableListener? = null
     private val windowStats = FrameWindowStats()
     private var windowStartMs = 0L
+    private var lastSlow33LogMs = 0L
+    private var suppressedSlow33Count = 0
 
     fun attach(window: Window) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
@@ -132,6 +144,8 @@ class UiFrameMetricsProfiler {
         handlerThread = thread
         val handler = Handler(thread.looper)
         windowStartMs = SystemClock.elapsedRealtime()
+        lastSlow33LogMs = 0L
+        suppressedSlow33Count = 0
 
         val metricsListener = Window.OnFrameMetricsAvailableListener { _, frameMetrics, dropCountSinceLastInvocation ->
             val totalNs = frameMetrics.getMetric(FrameMetrics.TOTAL_DURATION)
@@ -156,10 +170,27 @@ class UiFrameMetricsProfiler {
                 unkMs = unkDelayMs.toFloat(),
                 swapMs = swapMs.toFloat(),
                 jankThresholdMs = JANK_THRESHOLD_MS,
-                animMs = animMs.toFloat()
+                animMs = animMs.toFloat(),
+                slowThresholdMs = SLOW_FRAME_33MS_THRESHOLD_MS
             )
 
-            if (totalMs > 24.0 && DebugToggles.isUiPerfProfilingActive) {
+            val nowMs = SystemClock.elapsedRealtime()
+            if (totalMs > SLOW_FRAME_33MS_THRESHOLD_MS) {
+                if (nowMs - lastSlow33LogMs >= SLOW_FRAME_LOG_COOLDOWN_MS) {
+                    val suppressedSuffix = if (suppressedSlow33Count > 0) " | suppressed=$suppressedSlow33Count" else ""
+                    val msg = String.format(
+                        Locale.US,
+                        "[SLOW_FRAME_33MS] total=%.2fms | anim=%.2fms | layout=%.2fms | draw=%.2fms | sync=%.2fms | gpu=%.2fms | unk=%.2fms | swap=%.2fms | input=%.2fms | drops=%d%s",
+                        totalMs, animMs, layoutMs, drawMs, syncMs, gpuIssueMs, unkDelayMs, swapMs, inputMs, dropCountSinceLastInvocation, suppressedSuffix
+                    )
+                    Log.w(TAG, msg)
+                    AppLogger.w(TAG, msg)
+                    lastSlow33LogMs = nowMs
+                    suppressedSlow33Count = 0
+                } else {
+                    suppressedSlow33Count++
+                }
+            } else if (totalMs > 24.0 && DebugToggles.isUiPerfProfilingActive) {
                 val msg = String.format(
                     Locale.US,
                     "[JANK_FRAME] total=%.2fms | anim=%.2fms | layout=%.2fms | draw=%.2fms | sync=%.2fms | gpu=%.2fms | unk=%.2fms | swap=%.2fms | input=%.2fms | drops=%d",
@@ -171,7 +202,6 @@ class UiFrameMetricsProfiler {
                 }
             }
 
-            val nowMs = SystemClock.elapsedRealtime()
             if (nowMs - windowStartMs >= SUMMARY_INTERVAL_MS && windowStats.frameCount > 0) {
                 val summary = windowStats.buildWindowSummaryAndReset()
                 if (summary != null) {

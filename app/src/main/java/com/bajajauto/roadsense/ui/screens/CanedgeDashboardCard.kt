@@ -279,10 +279,21 @@ private fun CanedgeConnectionStatusCard(
                 }
 
                 if (connectionState is CanedgeConnectionState.Scanning) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        strokeWidth = 2.dp
-                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(4.dp)
+                    ) {
+                        Text(
+                            text = "SCAN ${(connectionState.progress * 100f).toInt().coerceIn(0, 100)}%",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
                 } else if (connectionState is CanedgeConnectionState.Connected) {
                     val isRtcOk = syncStats.isClockOffsetVerified
                     val badgeBg = if (isRtcOk) Color(0xFF00E676).copy(alpha = 0.18f) else Color(0xFFFFB300).copy(alpha = 0.22f)
@@ -451,25 +462,15 @@ fun CanedgeLiveTransferCard(
                     )
                 }
 
-                // Overall Queue Progress Bar
-                if (totalFiles > 0 || stats.queueTotalBytes > 0L) {
-                    LinearProgressIndicator(
-                        progress = { stats.overallProgress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surface
-                    )
-                } else {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surface
-                    )
-                }
+                // Overall Queue Progress Bar (determinate to avoid 60 FPS idle spinner churn)
+                LinearProgressIndicator(
+                    progress = { if (totalFiles > 0 || stats.queueTotalBytes > 0L) stats.overallProgress else 0f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(7.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surface
+                )
 
                 // Overall Queue Telemetry: Transferred Batch MB, Smoothed Speed, Remaining Queue ETA
                 Row(
@@ -825,15 +826,7 @@ private fun CanedgeControlActions(
                 modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
             ) {
-                if (syncStats.isSyncing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        color = MaterialTheme.colorScheme.onSecondary,
-                        strokeWidth = 2.dp
-                    )
-                } else {
-                    Icon(imageVector = Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
+                Icon(imageVector = Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = when {

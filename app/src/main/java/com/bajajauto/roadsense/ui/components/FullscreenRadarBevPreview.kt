@@ -25,6 +25,8 @@ import com.bajajauto.roadsense.recording.SessionRecordingState
 import com.bajajauto.roadsense.ui.RadarViewModel
 import com.bajajauto.roadsense.ui.components.gl.BevCameraPreset
 import com.bajajauto.roadsense.ui.components.gl.BevPointColorMode
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * Dedicated edge-to-edge Fullscreen Radar BEV Scope mode launched from [RadarDashboardCard].
@@ -354,10 +356,15 @@ fun FullscreenRadarBevPreview(
 private fun FullscreenRadarBookmarkAction(
     viewModel: RadarViewModel
 ) {
-    val sessionRecordingState by viewModel.sessionRecordingState.collectAsState()
+    val isRecording by remember(viewModel) {
+        viewModel.sessionRecordingState
+            .map { it is SessionRecordingState.Recording }
+            .distinctUntilChanged()
+    }.collectAsState(
+        initial = viewModel.sessionRecordingState.value is SessionRecordingState.Recording
+    )
     val bookmarkCount by viewModel.sessionBookmarkCount.collectAsState()
     val hapticsEnabled by viewModel.bookmarkHapticsEnabled.collectAsState()
-    val isRecording = sessionRecordingState is SessionRecordingState.Recording
 
     EventBookmarkButton(
         isRecording = isRecording,

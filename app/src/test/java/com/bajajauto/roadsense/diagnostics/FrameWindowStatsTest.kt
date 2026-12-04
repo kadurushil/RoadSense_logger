@@ -29,6 +29,7 @@ class FrameWindowStatsTest {
 
         assertEquals(20, stats.frameCount)
         assertEquals(12, stats.jankCount)
+        assertEquals(4, stats.slow33Count)
 
         val summary = stats.buildWindowSummaryAndReset()
         assertNotNull(summary)
@@ -36,6 +37,7 @@ class FrameWindowStatsTest {
 
         assertTrue(summary.contains("frames=20"))
         assertTrue(summary.contains("jank=12 (60.0%)"))
+        assertTrue(summary.contains("slow33=4 (20.0%)"))
         assertTrue(summary.contains("p50=22.00ms"))
         assertTrue(summary.contains("max=40.00ms"))
         assertTrue(summary.contains("animP50=3.85ms"))
@@ -51,6 +53,7 @@ class FrameWindowStatsTest {
         // State resets cleanly
         assertEquals(0, stats.frameCount)
         assertEquals(0, stats.jankCount)
+        assertEquals(0, stats.slow33Count)
         assertNull(stats.buildWindowSummaryAndReset())
     }
 }
