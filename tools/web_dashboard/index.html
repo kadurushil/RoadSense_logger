@@ -628,10 +628,50 @@
         </div>
 
         <div class="form-group">
-          <label>Session Scope</label>
-          <select id="syncSessionScope">
-            <option value="all">All Sessions (Process new/unprocessed)</option>
-          </select>
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
+            <label style="margin: 0;">Session Scope</label>
+            <button type="button" class="btn-secondary" id="refreshDeviceSessionsBtn"
+              style="padding: 4px 10px; font-size: 11.5px;" onclick="refreshDeviceSessions()"
+              title="Query session_* folders on phone & cross-check D:\Work\Android_logs">
+              🔄 Refresh Device
+            </button>
+          </div>
+          <div style="display: flex; gap: 6px; align-items: center;">
+            <select id="syncSessionScope" onchange="onSyncScopeChanged()" style="flex: 1;">
+              <option value="new_only">⚡ All New Since Last Sync (Auto)</option>
+              <option value="latest">⚡ Most Recent Only (Top 1)</option>
+              <option value="latest_n">📦 Latest N Sessions on Device</option>
+              <option value="custom">☑️ Pick Specific Sessions (Multi-Select)</option>
+              <option value="all">All Missing Sessions (Skip D: Archive)</option>
+            </select>
+            <input type="number" id="syncLatestN" value="3" min="1" max="50"
+              style="width: 64px; display: none; padding: 7px 8px;" title="Number of newest sessions to pull">
+          </div>
+          <div id="deviceSessionsHint" style="font-size: 11px; color: #94a3b8; margin-top: 4px;">
+            Click "Refresh Device" to inspect phone sessions vs. logs/ and D:\Work\Android_logs.
+          </div>
+        </div>
+
+        <div class="form-group" id="deviceChecklistGroup" style="display: none;">
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
+            <label style="margin: 0;">Device Sessions (<span id="deviceChecklistCount">0</span>)</label>
+            <div style="display: flex; gap: 4px;">
+              <button type="button" class="btn-secondary" style="padding: 2px 7px; font-size: 11px;" onclick="selectDeviceChecklistPreset('new')">Select New</button>
+              <button type="button" class="btn-secondary" style="padding: 2px 7px; font-size: 11px;" onclick="selectDeviceChecklistPreset('top3')">Top 3</button>
+              <button type="button" class="btn-secondary" style="padding: 2px 7px; font-size: 11px;" onclick="selectDeviceChecklistPreset('clear')">Clear</button>
+            </div>
+          </div>
+          <div id="deviceSessionChecklist"
+            style="max-height: 170px; overflow-y: auto; background: #10131a; border: 1px solid var(--border-color); border-radius: 6px; padding: 6px; display: flex; flex-direction: column; gap: 4px;">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Archive Check Path (D: Drive)</label>
+          <input type="text" id="syncArchiveDir" value="D:\Work\Android_logs"
+            placeholder="D:\Work\Android_logs"
+            onchange="localStorage.setItem('roadsense_archive_dir', this.value)"
+            title="Recursively checked for already-moved session_* folders">
         </div>
 
         <div class="form-group">
@@ -665,6 +705,11 @@
 
         <div class="action-row">
           <button class="btn-primary" onclick="runSyncPipeline()">▶ Run Pipeline</button>
+          <button class="btn-secondary" style="border-color: rgba(6, 182, 212, 0.5); color: #67e8f9;"
+            onclick="pullAllNewSessions()"
+            title="Pull & process only new sessions not in logs/, D:\Work\Android_logs, or sync history">
+            ⚡ Pull All New
+          </button>
         </div>
       </div>
 
@@ -1243,6 +1288,8 @@
 
   <script>
     let activeSessions = [];
+    let deviceSessions = [];
+    let deviceSessionsMeta = { connected: false, device: null, error: null };
     let isRunning = false;
     let timerInterval = null;
     let startTime = 0;
@@ -1887,7 +1934,7 @@
       const visionBaselineSelect = document.getElementById('visionBaselineSessionSelect');
 
       // Preserve currently selected values
-      const prevSync = syncScope.value;
+      const prevSync = syncScope.value || 'new_only';
       const prevMcap = mcapSelect.value;
       const prevDiag = diagSelect.value;
       const prevSearch = searchSelect.value;
@@ -1897,7 +1944,38 @@
       const prevVisionInject = visionInjectSelect ? visionInjectSelect.value : '';
       const prevVisionBaseline = visionBaselineSelect ? visionBaselineSelect.value : '';
 
-      syncScope.innerHTML = '<option value="all">All Sessions (Process new/unprocessed)</option>';
+      const newCount = deviceSessions.filter(d => d.is_new).length;
+      const newLabel = deviceSessions.length > 0
+        ? `⚡ All New Since Last Sync (${newCount} new)`
+        : '⚡ All New Since Last Sync (Auto)';
+      const latestDeviceLabel = deviceSessions.length > 0
+        ? `⚡ Most Recent Only (${deviceSessions[0].id})`
+        : '⚡ Most Recent Only (Top 1)';
+      syncScope.innerHTML = '';
+      syncScope.appendChild(new Option(newLabel, 'new_only'));
+      syncScope.appendChild(new Option(latestDeviceLabel, 'latest'));
+      syncScope.appendChild(new Option('📦 Latest N Sessions on Device', 'latest_n'));
+      syncScope.appendChild(new Option('☑️ Pick Specific Sessions (Multi-Select)', 'custom'));
+      syncScope.appendChild(new Option('All Missing Sessions (Skip D: Archive)', 'all'));
+
+      if (deviceSessions.length > 0) {
+        const devGroup = document.createElement('optgroup');
+        devGroup.label = `Single Session on Device (${deviceSessions.length})`;
+        deviceSessions.forEach(item => {
+          const tag = item.local ? ' [Local]' : (item.archived ? ' [Archived D:]' : (item.seen ? ' [Seen]' : ' [NEW]'));
+          devGroup.appendChild(new Option(`${item.id}${tag}`, item.id));
+        });
+        syncScope.appendChild(devGroup);
+      }
+
+      const deviceIdSet = new Set(deviceSessions.map(d => d.id));
+      const localOnly = activeSessions.filter(s => !deviceIdSet.has(s));
+      if (localOnly.length > 0) {
+        const localGroup = document.createElement('optgroup');
+        localGroup.label = `Local Only in logs/ (${localOnly.length})`;
+        localOnly.forEach(s => localGroup.appendChild(new Option(`${s} [Local Only]`, s)));
+        syncScope.appendChild(localGroup);
+      }
       mcapSelect.innerHTML = '<option value="">Select a local session...</option>';
       diagSelect.innerHTML = '<option value="">Select a local session...</option>';
       searchSelect.innerHTML = '<option value="">All Sessions & App Runs</option>';
@@ -1908,7 +1986,6 @@
       if (visionBaselineSelect) visionBaselineSelect.innerHTML = '<option value="">Select a local session...</option>';
 
       activeSessions.forEach(s => {
-        syncScope.appendChild(new Option(s, s));
         mcapSelect.appendChild(new Option(s, s));
         diagSelect.appendChild(new Option(s, s));
         searchSelect.appendChild(new Option(s, s));
@@ -1919,7 +1996,12 @@
         if (visionBaselineSelect) visionBaselineSelect.appendChild(new Option(s, s));
       });
 
-      if (prevSync) syncScope.value = prevSync;
+      if (prevSync && Array.from(syncScope.options).some(o => o.value === prevSync)) {
+        syncScope.value = prevSync;
+      } else {
+        syncScope.value = 'new_only';
+      }
+      onSyncScopeChanged();
       if (prevMcap) mcapSelect.value = prevMcap;
       if (prevDiag) diagSelect.value = prevDiag;
       if (prevSearch) searchSelect.value = prevSearch;
@@ -1968,6 +2050,133 @@
       }
     }
 
+    function onSyncScopeChanged() {
+      const scope = document.getElementById('syncSessionScope').value;
+      const nInput = document.getElementById('syncLatestN');
+      const checklistGroup = document.getElementById('deviceChecklistGroup');
+      if (nInput) nInput.style.display = (scope === 'latest_n') ? 'block' : 'none';
+      if (checklistGroup) {
+        checklistGroup.style.display = (scope === 'custom' || (deviceSessions.length > 0 && scope === 'new_only')) ? 'flex' : 'none';
+        checklistGroup.style.flexDirection = 'column';
+      }
+    }
+
+    function renderDeviceChecklist() {
+      const box = document.getElementById('deviceSessionChecklist');
+      const countEl = document.getElementById('deviceChecklistCount');
+      if (!box) return;
+      if (countEl) countEl.innerText = deviceSessions.length;
+      box.innerHTML = '';
+
+      deviceSessions.forEach(item => {
+        const row = document.createElement('label');
+        row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px; padding:3px 6px; border-radius:4px; cursor:pointer; font-size:12px; background:rgba(255,255,255,0.02);';
+
+        const left = document.createElement('span');
+        left.style.cssText = 'display:flex; align-items:center; gap:6px; font-family:var(--font-mono);';
+
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.className = 'device-session-cb';
+        cb.value = item.id;
+        cb.checked = !!item.is_new;
+        cb.onchange = () => {
+          document.getElementById('syncSessionScope').value = 'custom';
+          onSyncScopeChanged();
+        };
+
+        const nameSpan = document.createElement('span');
+        nameSpan.innerText = item.id;
+        left.appendChild(cb);
+        left.appendChild(nameSpan);
+
+        const badge = document.createElement('span');
+        badge.style.cssText = 'font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; white-space:nowrap;';
+        if (item.is_new) {
+          badge.innerText = 'NEW';
+          badge.style.background = 'rgba(16,185,129,0.18)';
+          badge.style.color = '#34d399';
+        } else if (item.local) {
+          badge.innerText = 'LOCAL';
+          badge.style.background = 'rgba(59,130,246,0.18)';
+          badge.style.color = '#60a5fa';
+        } else if (item.archived) {
+          badge.innerText = 'ARCHIVED (D:)';
+          badge.style.background = 'rgba(168,85,247,0.18)';
+          badge.style.color = '#c084fc';
+          if (item.archive_path) badge.title = item.archive_path;
+        } else {
+          badge.innerText = 'SEEN';
+          badge.style.background = 'rgba(148,163,184,0.18)';
+          badge.style.color = '#94a3b8';
+        }
+
+        row.appendChild(left);
+        row.appendChild(badge);
+        box.appendChild(row);
+      });
+    }
+
+    function selectDeviceChecklistPreset(kind) {
+      const cbs = Array.from(document.querySelectorAll('.device-session-cb'));
+      const newSet = new Set(deviceSessions.filter(d => d.is_new).map(d => d.id));
+      cbs.forEach((cb, idx) => {
+        if (kind === 'new') cb.checked = newSet.has(cb.value);
+        else if (kind === 'top3') cb.checked = idx < 3;
+        else cb.checked = false;
+      });
+      document.getElementById('syncSessionScope').value = 'custom';
+      onSyncScopeChanged();
+    }
+
+    async function refreshDeviceSessions() {
+      const btn = document.getElementById('refreshDeviceSessionsBtn');
+      const hint = document.getElementById('deviceSessionsHint');
+      const archiveInput = document.getElementById('syncArchiveDir');
+      const archiveDir = archiveInput ? archiveInput.value.trim() : '';
+      if (btn) {
+        btn.disabled = true;
+        btn.innerText = '⏳ Checking...';
+      }
+      try {
+        const qs = archiveDir ? `?archive_dir=${encodeURIComponent(archiveDir)}` : '';
+        const res = await fetch(`/api/device_sessions${qs}`);
+        const data = await res.json();
+        deviceSessionsMeta = data;
+        deviceSessions = data.sessions || [];
+        renderDeviceChecklist();
+        populateSessionDropdowns();
+        if (hint) {
+          if (data.connected && deviceSessions.length > 0) {
+            hint.style.color = data.new_count > 0 ? '#10b981' : '#94a3b8';
+            hint.innerText = `Device ${data.device}: ${deviceSessions.length} on phone · ${data.new_count} NEW · ${data.archived_count || 0} archived on D:.`;
+          } else if (data.connected) {
+            hint.style.color = '#f59e0b';
+            hint.innerText = `Device ${data.device} connected, but no session_* folders found.`;
+          } else {
+            hint.style.color = '#f87171';
+            hint.innerText = data.error || 'No ADB device connected.';
+          }
+        }
+      } catch (err) {
+        if (hint) {
+          hint.style.color = '#f87171';
+          hint.innerText = `Failed to query device sessions: ${err}`;
+        }
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerText = '🔄 Refresh Device';
+        }
+      }
+    }
+
+    function pullAllNewSessions() {
+      document.getElementById('syncSessionScope').value = 'new_only';
+      onSyncScopeChanged();
+      runSyncPipeline();
+    }
+
     // --- Script Action Handlers ---
     function runSyncPipeline() {
       const mode = document.querySelector('input[name="syncMode"]:checked').value;
@@ -1976,18 +2185,38 @@
       const optForce = document.getElementById('syncOptForce').checked;
       const optFlip = document.getElementById('syncOptFlip').checked;
       const hwAccel = document.getElementById('syncHwAccel').value;
+      const archiveDir = (document.getElementById('syncArchiveDir')?.value || '').trim();
 
       const args = [];
       if (mode === 'sync-only') args.push('--sync-only');
       if (mode === 'process-only') args.push('--process-only');
 
-      if (scope !== 'all') {
+      if (scope === 'new_only') {
+        args.push('--new-only');
+        if (optForce) args.push('--force');
+      } else if (scope === 'latest') {
+        args.push('--latest');
+        if (optForce) args.push('--force');
+      } else if (scope === 'latest_n') {
+        const nVal = parseInt(document.getElementById('syncLatestN')?.value || '3', 10) || 3;
+        args.push('--latest-n', String(Math.max(1, nVal)));
+        if (optForce) args.push('--force');
+      } else if (scope === 'custom') {
+        const checked = Array.from(document.querySelectorAll('.device-session-cb:checked')).map(cb => cb.value);
+        if (checked.length === 0) {
+          alert('Please select at least one session in the Device Sessions checklist (or click Refresh Device).');
+          return;
+        }
+        args.push('--sessions', ...checked);
+        if (optForce) args.push('--force');
+      } else if (scope !== 'all') {
         args.push('--session', scope);
         if (optForce) args.push('--force');
       } else {
         if (optForce) args.push('--force-all');
       }
 
+      if (archiveDir) args.push('--archive-dir', archiveDir);
       if (optMcap) args.push('--mcap');
       if (optFlip) args.push('--flip-video');
       if (hwAccel) args.push('--hwaccel', hwAccel);
@@ -2243,6 +2472,11 @@
 
     // Startup
     window.addEventListener('load', () => {
+      const savedArchive = localStorage.getItem('roadsense_archive_dir');
+      const archiveInput = document.getElementById('syncArchiveDir');
+      if (savedArchive && archiveInput) {
+        archiveInput.value = savedArchive;
+      }
       initEventStream();
       refreshStatus();
       onDiagToolChanged();

@@ -33,4 +33,5 @@ scratch/
 APK versions/
 *.apk
 .vscode/
-.vscode/
+tools/.sync_state.json
+tools/.sync_state.json.tmp

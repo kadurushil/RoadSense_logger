@@ -38,6 +38,8 @@ from datetime import datetime
 
 # Default paths
 DEFAULT_LOGS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
+DEFAULT_ARCHIVE_DIRS = [r"D:\Work\Android_logs"]
+SYNC_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".sync_state.json")
 DEVICE_SESSION_DIR = "/sdcard/Android/data/com.bajajauto.roadsense/files/sessions/"
 DEVICE_APP_LOGS_DIR = "/sdcard/Android/data/com.bajajauto.roadsense/files/app_logs/"
 DEVICE_CALIB_DIR = "/sdcard/Android/data/com.bajajauto.roadsense/files/calibration/"
@@ -282,8 +284,116 @@ def pull_file_with_progress(
         return False, 0
 
 
-def sync_sessions_from_device(adb_path, local_logs_dir):
-    """Pulls all session folders from Android device via ADB with dual progress tracking."""
+def is_local_session_complete(session_dir):
+    """Returns True if a local/archived session folder contains valid metadata and video (if present)."""
+    meta_file = os.path.join(session_dir, "session_metadata.json")
+    if not (os.path.isdir(session_dir) and os.path.isfile(meta_file)):
+        return False
+    v_file = os.path.join(session_dir, "camera", "camera_video.mp4")
+    if os.path.isfile(v_file) and os.path.getsize(v_file) <= 1024:
+        return False
+    return True
+
+
+def index_archived_sessions(archive_dirs=None):
+    """
+    Recursively scans archive root directories (e.g. D:\\Work\\Android_logs and its subfolders)
+    for session_* folders. Prunes traversal inside session_* folders for sub-20ms speed.
+    Returns dict: {session_id: full_path}.
+    """
+    archived = {}
+    dirs_to_scan = archive_dirs if archive_dirs is not None else DEFAULT_ARCHIVE_DIRS
+    for root_dir in dirs_to_scan:
+        if not root_dir or not os.path.isdir(root_dir):
+            continue
+        for current_root, dirnames, _ in os.walk(root_dir):
+            session_dirs_here = [d for d in dirnames if d.startswith("session_")]
+            for s_name in session_dirs_here:
+                full_p = os.path.join(current_root, s_name)
+                if s_name not in archived and is_local_session_complete(full_p):
+                    archived[s_name] = full_p
+            # Do not descend into session_* subdirectories (radar/, camera/, etc.)
+            dirnames[:] = [d for d in dirnames if not d.startswith("session_")]
+    return archived
+
+
+def load_sync_state(state_file=SYNC_STATE_FILE):
+    """Loads persistent sync history (high_watermark + synced_sessions) from disk."""
+    default_state = {"high_watermark": None, "synced_sessions": []}
+    if not os.path.isfile(state_file):
+        return default_state
+    try:
+        with open(state_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return default_state
+        return {
+            "high_watermark": data.get("high_watermark"),
+            "synced_sessions": list(dict.fromkeys(data.get("synced_sessions", []))),
+        }
+    except Exception:
+        return default_state
+
+
+def save_sync_state(state, state_file=SYNC_STATE_FILE):
+    """Atomically persists sync history to disk."""
+    try:
+        tmp_path = f"{state_file}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+        os.replace(tmp_path, state_file)
+    except Exception as e:
+        print(f"[-] Warning: could not save sync state: {e}")
+
+
+def record_synced_sessions(session_ids, state_file=SYNC_STATE_FILE):
+    """Records synced/verified session IDs and advances the high_watermark."""
+    if not session_ids:
+        return
+    state = load_sync_state(state_file)
+    known = set(state.get("synced_sessions", []))
+    known.update(session_ids)
+    sorted_known = sorted(known)
+    hwm = state.get("high_watermark")
+    max_new = max(session_ids)
+    if not hwm or max_new > hwm:
+        hwm = max_new
+    save_sync_state({"high_watermark": hwm, "synced_sessions": sorted_known}, state_file)
+
+
+def list_remote_sessions(adb_path, device_id=None):
+    """Lists session_* folders on the connected Android device, sorted newest-first."""
+    if not device_id:
+        res = subprocess.run([adb_path, "devices"], capture_output=True, text=True, timeout=5)
+        devices = [line.split()[0] for line in res.stdout.strip().splitlines()[1:] if "\tdevice" in line]
+        if not devices:
+            return None, []
+        device_id = devices[0]
+    list_cmd = [adb_path, "-s", device_id, "shell", f"ls -1 {DEVICE_SESSION_DIR}"]
+    list_res = subprocess.run(list_cmd, capture_output=True, text=True, timeout=8)
+    remote_sessions = sorted(
+        [s.strip() for s in list_res.stdout.splitlines() if s.strip().startswith("session_")],
+        reverse=True,
+    )
+    return device_id, remote_sessions
+
+
+def sync_sessions_from_device(
+    adb_path,
+    local_logs_dir,
+    target_session=None,
+    target_sessions=None,
+    latest_only=False,
+    latest_n=None,
+    new_only=False,
+    archive_dirs=None,
+    ignore_archive=False,
+):
+    """
+    Pulls session folders from Android device via ADB with dual progress tracking.
+    Supports single-session, multi-session, latest-N, and new-only (watermark + archive-aware) filtering.
+    Returns (success: bool, selected_or_synced_sessions: list[str]).
+    """
     os.makedirs(local_logs_dir, exist_ok=True)
     print(f"\n[+] Checking ADB connection...")
     try:
@@ -291,36 +401,87 @@ def sync_sessions_from_device(adb_path, local_logs_dir):
         devices = [line.split()[0] for line in res.stdout.strip().splitlines()[1:] if "\tdevice" in line]
         if not devices:
             print("[-] No authorized Android device detected. Skipping device sync.")
-            return False
+            return False, []
         device_id = devices[0]
         print(f"[+] Found device: {device_id}")
 
-        # List session folders on device
-        list_cmd = [adb_path, "-s", device_id, "shell", f"ls -1 {DEVICE_SESSION_DIR}"]
-        list_res = subprocess.run(list_cmd, capture_output=True, text=True)
-        remote_sessions = [s.strip() for s in list_res.stdout.splitlines() if s.strip().startswith("session_")]
+        # List session folders on device (newest first)
+        _, remote_sessions = list_remote_sessions(adb_path, device_id=device_id)
 
         if not remote_sessions:
             print(f"[-] No sessions found at {DEVICE_SESSION_DIR}")
-            return False
+            return False, []
+
+        # Index archive directories (e.g. D:\Work\Android_logs) + persistent sync history
+        archived_map = {} if ignore_archive else index_archived_sessions(archive_dirs)
+        sync_state = load_sync_state()
+        seen_set = set(sync_state.get("synced_sessions", []))
+        high_watermark = sync_state.get("high_watermark")
+
+        if archived_map:
+            print(f"[+] Indexed {len(archived_map)} archived session(s) across: {', '.join(archive_dirs or DEFAULT_ARCHIVE_DIRS)}")
+
+        explicit_targets = []
+        if target_session:
+            explicit_targets.append(target_session)
+        if target_sessions:
+            for s in target_sessions:
+                if s and s not in explicit_targets:
+                    explicit_targets.append(s)
+
+        if explicit_targets:
+            missing = [s for s in explicit_targets if s not in remote_sessions]
+            if missing:
+                print(f"[-] Requested session(s) not found on device: {', '.join(missing)}")
+            scoped_sessions = [s for s in explicit_targets if s in remote_sessions]
+            if not scoped_sessions:
+                return False, []
+            print(f"[+] Explicit scope ({len(scoped_sessions)} session(s)): {', '.join(scoped_sessions)}")
+        elif latest_only:
+            scoped_sessions = [remote_sessions[0]]
+            print(f"[+] Latest session on device ({len(remote_sessions)} total): {scoped_sessions[0]}")
+        elif latest_n and latest_n > 0:
+            scoped_sessions = remote_sessions[:latest_n]
+            print(f"[+] Latest {len(scoped_sessions)} session(s) on device: {', '.join(scoped_sessions)}")
+        elif new_only:
+            scoped_sessions = []
+            for s_name in remote_sessions:
+                local_path = os.path.join(local_logs_dir, s_name)
+                if is_local_session_complete(local_path):
+                    continue
+                if s_name in archived_map:
+                    continue
+                if s_name in seen_set:
+                    continue
+                scoped_sessions.append(s_name)
+            scoped_sessions.sort()  # Pull oldest-new first, newest last
+            if not scoped_sessions:
+                print(f"[+] All {len(remote_sessions)} device session(s) are already synced/archived on PC.")
+                return True, []
+            print(f"[+] Found {len(scoped_sessions)} NEW session(s) since last sync: {', '.join(scoped_sessions)}")
+        else:
+            scoped_sessions = remote_sessions
 
         # 1. Identify which sessions need syncing
         sessions_to_sync = []
-        for s_name in remote_sessions:
+        skipped_archived = 0
+        for s_name in scoped_sessions:
             local_path = os.path.join(local_logs_dir, s_name)
-            meta_file = os.path.join(local_path, "session_metadata.json")
-            if os.path.isdir(local_path) and os.path.isfile(meta_file):
-                # Verify video file is present and non-zero
-                v_file = os.path.join(local_path, "camera", "camera_video.mp4")
-                if not os.path.isfile(v_file) or os.path.getsize(v_file) > 1024:
-                    # Session exists and has video or no video required
-                    continue
+            if is_local_session_complete(local_path):
+                continue
+            # In non-explicit modes, skip sessions already archived on D: drive
+            if not explicit_targets and not latest_only and not latest_n and s_name in archived_map:
+                skipped_archived += 1
+                continue
             sessions_to_sync.append(s_name)
 
+        if skipped_archived > 0:
+            print(f"[+] Skipped {skipped_archived} session(s) already archived in D: drive.")
+
         if not sessions_to_sync:
-            print(f"[+] All {len(remote_sessions)} sessions are already synced locally.")
+            print(f"[+] Selected {len(scoped_sessions)} session(s) already synced locally.")
         else:
-            print(f"[+] Found {len(sessions_to_sync)} session(s) to sync out of {len(remote_sessions)} on device.")
+            print(f"[+] Found {len(sessions_to_sync)} session(s) to sync (out of {len(remote_sessions)} on device).")
 
             # 2. Query file lists and sizes for all sessions to sync
             print("[+] Querying remote file manifests and byte counts...")
@@ -394,9 +555,9 @@ def sync_sessions_from_device(adb_path, local_logs_dir):
         except Exception as e:
             print(f"[-] Note: could not pull calibration: {e}")
 
-        # 6. Ensure every session has a calibration JSON: If missing, backfill from global device backup
+        # 6. Ensure every synced session has a calibration JSON: If missing, backfill from global device backup
         global_calib_file = os.path.join(local_calib_dir, "radar_camera_calib.json")
-        for s_name in remote_sessions:
+        for s_name in scoped_sessions:
             s_dir = os.path.join(local_logs_dir, s_name)
             s_calib = os.path.join(s_dir, "radar_camera_calib.json")
             if os.path.isdir(s_dir) and not os.path.isfile(s_calib) and os.path.isfile(global_calib_file):
@@ -405,6 +566,14 @@ def sync_sessions_from_device(adb_path, local_logs_dir):
                     print(f"    - [{s_name}] Backfilled missing calibration from phone local storage backup.")
                 except Exception as e:
                     print(f"[-] Could not backfill calibration for {s_name}: {e}")
+
+        # Record successfully present/synced sessions in persistent watermark history
+        completed_ids = [
+            s_name for s_name in scoped_sessions
+            if is_local_session_complete(os.path.join(local_logs_dir, s_name))
+        ]
+        if completed_ids:
+            record_synced_sessions(completed_ids)
 
         # 7. Broadcast completion progress
         done_payload = {
@@ -418,10 +587,10 @@ def sync_sessions_from_device(adb_path, local_logs_dir):
         print(f"[PROGRESS] {json.dumps(done_payload)}", flush=True)
 
         print("[+] Device sync complete!")
-        return True
+        return True, scoped_sessions
     except Exception as e:
         print(f"[-] ADB sync error: {e}")
-        return False
+        return False, []
 
 def load_camera_frames_csv(csv_path):
     """Parses camera_frames.csv (or falls back to session_timeline.csv) returning list of frames with nanosecond monotonic timestamps."""
@@ -1563,7 +1732,13 @@ def main():
     parser.add_argument("--logs-dir", default=DEFAULT_LOGS_DIR, help="Local directory where sessions are stored")
     parser.add_argument("--sync-only", action="store_true", help="Only sync from device, do not process")
     parser.add_argument("--process-only", action="store_true", help="Only process existing local sessions")
-    parser.add_argument("--session", default=None, help="Process a single specific session ID (e.g. session_20260910_093816)")
+    parser.add_argument("--session", default=None, help="Sync and/or process a single specific session ID (e.g. session_20260910_093816)")
+    parser.add_argument("--sessions", nargs="+", default=None, help="Sync and/or process multiple specific session IDs")
+    parser.add_argument("--latest", action="store_true", help="Sync and/or process only the single most recent session")
+    parser.add_argument("--latest-n", type=int, default=None, help="Sync and/or process only the N most recent sessions on device/local")
+    parser.add_argument("--new-only", action="store_true", help="Sync and/or process only new sessions not already in logs/, archive dirs, or sync history")
+    parser.add_argument("--archive-dir", action="append", default=None, help="Additional archive root(s) to check for already-moved sessions (default: D:\\Work\\Android_logs)")
+    parser.add_argument("--no-archive-check", action="store_true", help="Do not skip sessions already present in archive directories")
     parser.add_argument("--force", action="store_true", help="Force re-processing even if session is already up-to-date")
     parser.add_argument("--force-all", action="store_true", help="Force re-processing and re-generating visualizer files for ALL sessions")
     parser.add_argument("--mcap", action="store_true", help="Automatically generate Foxglove .mcap file alongside visualizer JSON")
@@ -1581,11 +1756,24 @@ def main():
     print(" RoadSense - Automated Session Sync & Visualizer Processing Pipeline")
     print("=" * 80)
 
+    archive_dirs = args.archive_dir if args.archive_dir else DEFAULT_ARCHIVE_DIRS
+
     # Step 1: Sync from device
+    synced_sessions = []
     if not args.process_only:
         adb = find_adb()
         if adb:
-            sync_sessions_from_device(adb, args.logs_dir)
+            _, synced_sessions = sync_sessions_from_device(
+                adb,
+                args.logs_dir,
+                target_session=args.session,
+                target_sessions=args.sessions,
+                latest_only=args.latest,
+                latest_n=args.latest_n,
+                new_only=args.new_only,
+                archive_dirs=archive_dirs,
+                ignore_archive=args.no_archive_check,
+            )
         else:
             print("[-] adb executable not found on path or Android SDK. Skipping auto-sync.")
 
@@ -1595,13 +1783,41 @@ def main():
 
     # Step 2: Discover and process sessions
     session_dirs = []
+    explicit_list = []
     if args.session:
-        target = os.path.join(args.logs_dir, args.session)
-        if os.path.isdir(target):
-            session_dirs.append(target)
-        else:
-            print(f"[-] Specified session directory not found: {target}")
+        explicit_list.append(args.session)
+    if args.sessions:
+        for s in args.sessions:
+            if s not in explicit_list:
+                explicit_list.append(s)
+
+    if explicit_list:
+        for s_id in explicit_list:
+            target = os.path.join(args.logs_dir, s_id)
+            if os.path.isdir(target):
+                session_dirs.append(target)
+            else:
+                print(f"[-] Specified session directory not found: {target}")
+        if not session_dirs:
             sys.exit(1)
+    elif args.latest or args.latest_n or args.new_only:
+        if not args.process_only:
+            for s_id in synced_sessions:
+                target = os.path.join(args.logs_dir, s_id)
+                if os.path.isdir(target):
+                    session_dirs.append(target)
+            if not session_dirs and args.new_only:
+                print("\n[+] No new sessions to process.")
+                return
+        elif os.path.isdir(args.logs_dir):
+            local_sessions = sorted(
+                [item for item in os.listdir(args.logs_dir)
+                 if item.startswith("session_") and os.path.isdir(os.path.join(args.logs_dir, item))],
+                reverse=True,
+            )
+            limit = 1 if args.latest else (args.latest_n or len(local_sessions))
+            for s_id in local_sessions[:limit]:
+                session_dirs.append(os.path.join(args.logs_dir, s_id))
     else:
         for item in sorted(os.listdir(args.logs_dir)):
             full_p = os.path.join(args.logs_dir, item)

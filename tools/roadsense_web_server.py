@@ -297,6 +297,67 @@ def get_local_sessions():
     return sessions
 
 
+def get_device_sessions(archive_dir=None):
+    """
+    Queries session_* directories on the connected Android device and cross-references
+    local logs/, archive directories (e.g. D:\\Work\\Android_logs), and .sync_state.json.
+    """
+    adb = find_adb()
+    if not adb:
+        return {"connected": False, "device": None, "sessions": [], "new_count": 0, "error": "adb executable not found"}
+    try:
+        tools_dir = os.path.dirname(os.path.abspath(__file__))
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        from sync_and_process_sessions import (
+            DEFAULT_ARCHIVE_DIRS,
+            index_archived_sessions,
+            list_remote_sessions,
+            load_sync_state,
+        )
+
+        device_id, remote_sessions = list_remote_sessions(adb)
+        if not device_id:
+            return {"connected": False, "device": None, "sessions": [], "new_count": 0, "error": "No authorized ADB device connected"}
+
+        local_set = set(get_local_sessions())
+        archive_dirs = [archive_dir] if archive_dir else DEFAULT_ARCHIVE_DIRS
+        archived_map = index_archived_sessions(archive_dirs)
+        sync_state = load_sync_state()
+        seen_set = set(sync_state.get("synced_sessions", []))
+        high_watermark = sync_state.get("high_watermark")
+
+        items = []
+        new_count = 0
+        for s in remote_sessions:
+            is_local = s in local_set
+            is_archived = s in archived_map
+            is_seen = s in seen_set
+            is_new = not is_local and not is_archived and not is_seen
+            if is_new:
+                new_count += 1
+            items.append({
+                "id": s,
+                "local": is_local,
+                "archived": is_archived,
+                "seen": is_seen,
+                "is_new": is_new,
+                "archive_path": archived_map.get(s),
+            })
+        return {
+            "connected": True,
+            "device": device_id,
+            "sessions": items,
+            "new_count": new_count,
+            "archived_count": len(archived_map),
+            "high_watermark": high_watermark,
+            "archive_dirs": archive_dirs,
+            "error": None,
+        }
+    except Exception as e:
+        return {"connected": False, "device": None, "sessions": [], "new_count": 0, "error": str(e)}
+
+
 def get_gpu_status():
     """Detects GPU acceleration status via convert_session_to_mcap."""
     try:
@@ -345,6 +406,10 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             })
         elif path == "/api/sessions":
             self.serve_json(get_local_sessions())
+        elif path == "/api/device_sessions":
+            qs = parse_qs(parsed.query)
+            archive_dir = qs.get("archive_dir", [""])[0].strip() or None
+            self.serve_json(get_device_sessions(archive_dir=archive_dir))
         elif path == "/api/stream":
             self.serve_sse_stream()
         elif path == "/api/open_folder":
