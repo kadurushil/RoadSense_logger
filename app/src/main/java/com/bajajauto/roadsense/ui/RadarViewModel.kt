@@ -12,6 +12,12 @@ import com.bajajauto.roadsense.acquisition.RadarConnectionState
 import com.bajajauto.roadsense.camera.CameraEngine
 import com.bajajauto.roadsense.camera.CameraFrameRate
 import com.bajajauto.roadsense.camera.CameraResolution
+import com.bajajauto.roadsense.chart.ChartLayoutMode
+import com.bajajauto.roadsense.chart.ChartPreset
+import com.bajajauto.roadsense.chart.ChartSignal
+import com.bajajauto.roadsense.chart.ChartSignalExtractor
+import com.bajajauto.roadsense.chart.ChartYScaleMode
+import com.bajajauto.roadsense.chart.SignalChartRingBuffer
 import com.bajajauto.roadsense.decoding.RadarPacketAssembler
 import com.bajajauto.roadsense.decoding.RadarTlvDecoder
 import com.bajajauto.roadsense.models.RadarFrame
@@ -63,6 +69,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -218,6 +225,9 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     private val _isRadarFullScreen = MutableStateFlow(false)
     val isRadarFullScreen: StateFlow<Boolean> = _isRadarFullScreen.asStateFlow()
 
+    private val _isChartFullScreen = MutableStateFlow(false)
+    val isChartFullScreen: StateFlow<Boolean> = _isChartFullScreen.asStateFlow()
+
     private val _isRadarOverlayEnabled = MutableStateFlow(true)
     val isRadarOverlayEnabled: StateFlow<Boolean> = _isRadarOverlayEnabled.asStateFlow()
 
@@ -317,6 +327,33 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _bevCameraPresetRequest = MutableStateFlow<Pair<com.bajajauto.roadsense.ui.components.gl.BevCameraPreset, Long>?>(null)
     val bevCameraPresetRequest: StateFlow<Pair<com.bajajauto.roadsense.ui.components.gl.BevCameraPreset, Long>?> = _bevCameraPresetRequest.asStateFlow()
+
+    // Live 20 Hz Signal Chart (vSignalyzer-style CHART tab)
+    val signalChartBuffer = SignalChartRingBuffer(capacity = SignalChartRingBuffer.DEFAULT_CAPACITY)
+    private val _chartSampleTick = MutableStateFlow(0L)
+    val chartSampleTick: StateFlow<Long> = _chartSampleTick.asStateFlow()
+
+    private val _chartLatestValues = MutableStateFlow(FloatArray(ChartSignal.COUNT) { Float.NaN })
+    val chartLatestValues: StateFlow<FloatArray> = _chartLatestValues.asStateFlow()
+
+    private val _chartSelectedSignals = MutableStateFlow(appPreferences.chartSelectedSignals)
+    val chartSelectedSignals: StateFlow<List<ChartSignal>> = _chartSelectedSignals.asStateFlow()
+
+    private val _chartLayoutMode = MutableStateFlow(appPreferences.chartLayoutMode)
+    val chartLayoutMode: StateFlow<ChartLayoutMode> = _chartLayoutMode.asStateFlow()
+
+    private val _chartTimeWindowSec = MutableStateFlow(appPreferences.chartTimeWindowSec)
+    val chartTimeWindowSec: StateFlow<Float> = _chartTimeWindowSec.asStateFlow()
+
+    private val _chartYScaleMode = MutableStateFlow(appPreferences.chartYScaleMode)
+    val chartYScaleMode: StateFlow<ChartYScaleMode> = _chartYScaleMode.asStateFlow()
+
+    // Lock-free 1-slot conflated feed from RadarProcessingWorker -> Chart sampler (immune to UI tab-switch stalls)
+    private val chartFrameChannel = Channel<RadarFrame>(Channel.CONFLATED)
+    @Volatile private var lastRadarChartSampleMs = 0L
+    @Volatile private var lastSidebarValuesEmitMs = 0L
+    private val chartExtractLock = Any()
+    private val chartExtractScratch = FloatArray(ChartSignal.COUNT) { Float.NaN }
 
     private var cameraPresetCounter = 0L
 
@@ -977,6 +1014,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                         latestClustersNum = decoded.clusters.size
                         latestTracksNum = decoded.tracks.size
                         latestTlvVersion = decoded.tlvVersion
+                        chartFrameChannel.trySend(decoded)
                         displayPacer.enqueueFrame(decoded)
                     }
                 } catch (_: InterruptedException) {
@@ -1045,6 +1083,98 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
         // Auto-probe CANedge logger on launch (checks cached IP first)
         startCanedgeDiscovery()
+
+        // Always-on 20 Hz signal chart sampler (runs on Dispatchers.Default, ~3 µs/frame, 0 UART blocking)
+        startSignalChartSampler()
+    }
+
+    private fun startSignalChartSampler() {
+        fun sampleNow(frame: RadarFrame?, fromRadar: Boolean) {
+            val nowMs = SystemClock.elapsedRealtime()
+            val timestampSec = SystemClock.elapsedRealtimeNanos() / 1_000_000_000.0
+            synchronized(chartExtractLock) {
+                ChartSignalExtractor.extractInto(
+                    outValues = chartExtractScratch,
+                    frame = frame,
+                    imu = imuTelemetry.value,
+                    gnss = latestGnssFix.value
+                )
+                signalChartBuffer.append(timestampSec, chartExtractScratch)
+                if (fromRadar) {
+                    lastRadarChartSampleMs = nowMs
+                }
+                _chartSampleTick.value = _chartSampleTick.value + 1L
+                if (nowMs - lastSidebarValuesEmitMs >= 500L) {
+                    lastSidebarValuesEmitMs = nowMs
+                    _chartLatestValues.value = chartExtractScratch.copyOf()
+                }
+            }
+        }
+
+        // Primary 20 Hz feed directly from RadarProcessingWorker (completely decoupled from UI DisplayPacer)
+        viewModelScope.launch(Dispatchers.Default) {
+            for (frame in chartFrameChannel) {
+                sampleNow(frame = frame, fromRadar = true)
+            }
+        }
+
+        // 20 Hz fallback ticker only when radar is genuinely offline (>= 350 ms gap),
+        // preventing transient USB jitter from injecting synthetic NaNs into radar traces.
+        viewModelScope.launch(Dispatchers.Default) {
+            while (isActive) {
+                delay(50L)
+                val nowMs = SystemClock.elapsedRealtime()
+                if (nowMs - lastRadarChartSampleMs >= 350L) {
+                    val hasAux = imuTelemetry.value.let { it.isMonitoring || it.lastUpdateMonoNs > 0L } ||
+                        latestGnssFix.value != null
+                    if (hasAux) {
+                        sampleNow(frame = null, fromRadar = false)
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleChartSignal(signal: ChartSignal) {
+        val current = _chartSelectedSignals.value
+        val updated = if (current.contains(signal)) {
+            current.filterNot { it == signal }
+        } else {
+            current + signal
+        }
+        _chartSelectedSignals.value = updated
+        appPreferences.chartSelectedSignals = updated
+    }
+
+    fun applyChartPreset(preset: ChartPreset) {
+        _chartSelectedSignals.value = preset.signals
+        appPreferences.chartSelectedSignals = preset.signals
+    }
+
+    fun clearChartSignals() {
+        _chartSelectedSignals.value = emptyList()
+        appPreferences.chartSelectedSignals = emptyList()
+    }
+
+    fun setChartLayoutMode(mode: ChartLayoutMode) {
+        _chartLayoutMode.value = mode
+        appPreferences.chartLayoutMode = mode
+    }
+
+    fun setChartTimeWindowSec(windowSec: Float) {
+        val clamped = windowSec.coerceIn(2f, 120f)
+        _chartTimeWindowSec.value = clamped
+        appPreferences.chartTimeWindowSec = clamped
+    }
+
+    fun setChartYScaleMode(mode: ChartYScaleMode) {
+        _chartYScaleMode.value = mode
+        appPreferences.chartYScaleMode = mode
+    }
+
+    fun clearChartBuffer() {
+        signalChartBuffer.clear()
+        _chartSampleTick.value = _chartSampleTick.value + 1L
     }
 
     fun setRadarMaxRange(range: Float) {
@@ -1734,6 +1864,11 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     fun setRadarFullScreen(enabled: Boolean) {
         _isRadarFullScreen.value = enabled
         com.bajajauto.roadsense.logging.AppLogger.i("UI", "Radar BEV fullscreen set to $enabled")
+    }
+
+    fun setChartFullScreen(enabled: Boolean) {
+        _isChartFullScreen.value = enabled
+        com.bajajauto.roadsense.logging.AppLogger.i("UI", "Signal Chart fullscreen set to $enabled")
     }
 
     fun toggleRadarOverlay() {

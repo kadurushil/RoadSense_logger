@@ -34,7 +34,13 @@ class BevGlyphAtlasMetrics(
         const val LAST_CHAR = 126
         const val BULLET_CHAR = '\u2022'
         const val BULLET_INDEX = 95
-        const val GLYPH_COUNT = 96
+        const val SQUARED_CHAR = '\u00B2'
+        const val SQUARED_INDEX = 96
+        const val DEGREE_CHAR = '\u00B0'
+        const val DEGREE_INDEX = 97
+        const val MIDDOT_CHAR = '\u00B7'
+        const val MIDDOT_INDEX = 98
+        const val GLYPH_COUNT = 99
         const val BASE_TEXT_SIZE_PX = 22f
         const val BASELINE_IN_CELL_PX = 24f
         const val DEFAULT_ADVANCE_PX = 13.5f
@@ -42,12 +48,18 @@ class BevGlyphAtlasMetrics(
         fun charForIndex(index: Int): Char = when {
             index in 0..(LAST_CHAR - FIRST_CHAR) -> (FIRST_CHAR + index).toChar()
             index == BULLET_INDEX -> BULLET_CHAR
+            index == SQUARED_INDEX -> SQUARED_CHAR
+            index == DEGREE_INDEX -> DEGREE_CHAR
+            index == MIDDOT_INDEX -> MIDDOT_CHAR
             else -> '?'
         }
 
         fun indexForChar(ch: Char): Int = when {
             ch.code in FIRST_CHAR..LAST_CHAR -> ch.code - FIRST_CHAR
             ch == BULLET_CHAR -> BULLET_INDEX
+            ch == SQUARED_CHAR -> SQUARED_INDEX
+            ch == DEGREE_CHAR -> DEGREE_INDEX
+            ch == MIDDOT_CHAR -> MIDDOT_INDEX
             else -> '?'.code - FIRST_CHAR
         }
 

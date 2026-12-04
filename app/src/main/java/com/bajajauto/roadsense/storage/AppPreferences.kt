@@ -5,6 +5,10 @@ import android.content.SharedPreferences
 import com.bajajauto.roadsense.HudOverlayMode
 import com.bajajauto.roadsense.camera.CameraFrameRate
 import com.bajajauto.roadsense.camera.CameraResolution
+import com.bajajauto.roadsense.chart.ChartLayoutMode
+import com.bajajauto.roadsense.chart.ChartPreset
+import com.bajajauto.roadsense.chart.ChartSignal
+import com.bajajauto.roadsense.chart.ChartYScaleMode
 import com.bajajauto.roadsense.ui.components.gl.BevColorMap
 import com.bajajauto.roadsense.ui.components.gl.BevDecayPreset
 import com.bajajauto.roadsense.ui.components.gl.BevPointColorMode
@@ -56,6 +60,11 @@ class AppPreferences(context: Context) {
         private const val KEY_SESSION_LIGHTING = "session_lighting_condition"
         private const val KEY_BOOKMARK_HAPTICS = "bookmark_haptics_enabled"
         private const val KEY_PROMPT_PREFLIGHT = "prompt_preflight_before_rec"
+
+        private const val KEY_CHART_SELECTED_SIGNALS = "chart_selected_signals"
+        private const val KEY_CHART_LAYOUT_MODE = "chart_layout_mode"
+        private const val KEY_CHART_TIME_WINDOW_SEC = "chart_time_window_sec"
+        private const val KEY_CHART_Y_SCALE_MODE = "chart_y_scale_mode"
     }
 
     var canedgeLastIp: String
@@ -238,4 +247,48 @@ class AppPreferences(context: Context) {
     var promptPreflightBeforeRec: Boolean
         get() = prefs.getBoolean(KEY_PROMPT_PREFLIGHT, false)
         set(value) = prefs.edit().putBoolean(KEY_PROMPT_PREFLIGHT, value).apply()
+
+    var chartSelectedSignals: List<ChartSignal>
+        get() {
+            val raw = prefs.getString(KEY_CHART_SELECTED_SIGNALS, null)
+                ?: return ChartPreset.ACC.signals
+            if (raw.isEmpty()) return emptyList()
+            return raw.split(',')
+                .mapNotNull { ChartSignal.fromNameOrNull(it.trim()) }
+                .distinct()
+        }
+        set(value) {
+            val serialized = value.joinToString(",") { it.name }
+            prefs.edit().putString(KEY_CHART_SELECTED_SIGNALS, serialized).apply()
+        }
+
+    var chartLayoutMode: ChartLayoutMode
+        get() {
+            val name = prefs.getString(KEY_CHART_LAYOUT_MODE, ChartLayoutMode.GROUPED_BY_UNIT.name)
+            return try {
+                ChartLayoutMode.valueOf(name ?: ChartLayoutMode.GROUPED_BY_UNIT.name)
+            } catch (_: Exception) {
+                ChartLayoutMode.GROUPED_BY_UNIT
+            }
+        }
+        set(value) = prefs.edit().putString(KEY_CHART_LAYOUT_MODE, value.name).apply()
+
+    var chartTimeWindowSec: Float
+        get() = prefs.getFloat(KEY_CHART_TIME_WINDOW_SEC, 15f).coerceIn(2f, 120f)
+        set(value) = prefs.edit().putFloat(KEY_CHART_TIME_WINDOW_SEC, value.coerceIn(2f, 120f)).apply()
+
+    var chartYScaleMode: ChartYScaleMode
+        get() {
+            val name = prefs.getString(KEY_CHART_Y_SCALE_MODE, ChartYScaleMode.AUTO.name)
+            return try {
+                val parsed = ChartYScaleMode.valueOf(name ?: ChartYScaleMode.AUTO.name)
+                if (parsed == ChartYScaleMode.MANUAL) ChartYScaleMode.AUTO else parsed
+            } catch (_: Exception) {
+                ChartYScaleMode.AUTO
+            }
+        }
+        set(value) {
+            val persisted = if (value == ChartYScaleMode.MANUAL) ChartYScaleMode.AUTO else value
+            prefs.edit().putString(KEY_CHART_Y_SCALE_MODE, persisted.name).apply()
+        }
 }

@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Folder
@@ -87,6 +88,7 @@ import com.bajajauto.roadsense.ui.components.rememberTransientSavedFlag
 import com.bajajauto.roadsense.ui.components.resolveCockpitStatusPill
 import com.bajajauto.roadsense.ui.screens.CameraDashboardCard
 import com.bajajauto.roadsense.ui.screens.CanedgeDashboardCard
+import com.bajajauto.roadsense.ui.screens.ChartDashboardCard
 import com.bajajauto.roadsense.ui.screens.GnssDashboardCard
 import com.bajajauto.roadsense.ui.screens.ImuDashboardCard
 import com.bajajauto.roadsense.ui.screens.RadarDashboardCard
@@ -225,6 +227,7 @@ enum class CockpitTab(val title: String, val icon: ImageVector) {
     CAMERA("Camera", Icons.Default.Videocam),
     CANEDGE("CANedge", Icons.Default.DirectionsCar),
     SBS("SBS", Icons.Default.Splitscreen),
+    CHART("Chart", Icons.AutoMirrored.Filled.ShowChart),
     SESSION("Storage", Icons.Default.Folder)
 }
 
@@ -238,6 +241,7 @@ fun RoadSenseCockpitScreen(
     val isCameraFullScreen by viewModel.isCameraFullScreen.collectAsState()
     val isSbsFullScreen by viewModel.isSbsFullScreen.collectAsState()
     val isRadarFullScreen by viewModel.isRadarFullScreen.collectAsState()
+    val isChartFullScreen by viewModel.isChartFullScreen.collectAsState()
     val postDriveSummary by viewModel.postDriveSummary.collectAsState()
     val lastBookmarkToast by viewModel.lastBookmarkToast.collectAsState()
     var showSyncDialog by remember { mutableStateOf(false) }
@@ -395,6 +399,13 @@ fun RoadSenseCockpitScreen(
                 onExit = { viewModel.setRadarFullScreen(false) },
                 modifier = Modifier.fillMaxSize()
             )
+        } else if (isChartFullScreen) {
+            ChartDashboardCard(
+                viewModel = viewModel,
+                isFullscreen = true,
+                onToggleFullscreen = { viewModel.setChartFullScreen(false) },
+                modifier = Modifier.fillMaxSize()
+            )
         } else {
             Column(
                 modifier = Modifier
@@ -485,6 +496,11 @@ fun RoadSenseCockpitScreen(
                             viewModel = viewModel,
                             isCurrentTabProvider = { currentTabIndex == CockpitTab.SBS.ordinal }
                         )
+                        CockpitTab.CHART -> ChartDashboardCard(
+                            viewModel = viewModel,
+                            isFullscreen = false,
+                            onToggleFullscreen = { viewModel.setChartFullScreen(true) }
+                        )
                         CockpitTab.SESSION -> SessionDeckCard(viewModel = viewModel)
                     }
                 }
@@ -532,6 +548,7 @@ fun RoadSenseCockpitScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CockpitTabNavigationBar(
     tabs: Array<CockpitTab>,
@@ -611,8 +628,9 @@ private fun CockpitTabNavigationBar(
             )
         }
 
-        PrimaryTabRow(
+        PrimaryScrollableTabRow(
             selectedTabIndex = currentTabIndex,
+            edgePadding = 4.dp,
             containerColor = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.primary,
             modifier = Modifier
