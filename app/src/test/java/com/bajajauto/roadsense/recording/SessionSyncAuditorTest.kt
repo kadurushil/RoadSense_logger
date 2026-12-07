@@ -138,13 +138,110 @@ class SessionSyncAuditorTest {
                 }
             }
 
-            val result = SessionSyncAuditor.auditSession(sessionInfo)
+            val validMp4 = SessionSyncAuditor.Mp4IntegrityStats(
+                exists = true,
+                isValid = true,
+                fileSizeBytes = 256_000L,
+                durationSec = 1.0f,
+                width = 1280,
+                height = 720,
+                detail = "PASS (1280x720, 1.0s)"
+            )
+            val result = SessionSyncAuditor.auditSession(sessionInfo) { _, _ -> validMp4 }
             val radCam = result.radarCameraProximity
             assertNotNull(radCam)
             assertEquals(25.0f, radCam!!.complianceThresholdMs, 0.2f)
             assertEquals(100.0f, radCam.pctCompliant, 0.1f)
             assertTrue(radCam.status.startsWith("PASS"))
             assertEquals("GOLD", result.certificationGrade)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun auditDowngradesGoldWhenMp4CorruptOrCriticalDropsPresent() {
+        val tempDir = Files.createTempDirectory("auditor_gate_test_").toFile()
+        try {
+            val radarDir = File(tempDir, "radar").apply { mkdirs() }
+            val gnssDir = File(tempDir, "gnss").apply { mkdirs() }
+            val cameraDir = File(tempDir, "camera").apply { mkdirs() }
+            val imuDir = File(tempDir, "imu").apply { mkdirs() }
+            val syncDir = File(tempDir, "sync").apply { mkdirs() }
+
+            File(imuDir, "imu_frames.csv").bufferedWriter().use { w ->
+                w.write("elapsed_realtime_ns,ax,ay,az\n")
+                var t = 1_000_000_000L
+                repeat(100) {
+                    w.write("$t,0,0,9.81\n")
+                    t += 5_000_000L
+                }
+            }
+            File(gnssDir, "gnss_fixes.csv").bufferedWriter().use { w ->
+                w.write("elapsed_realtime_ns,utc_time_ms,utc_iso,latitude,longitude,altitude_m,speed_mps,speed_kmh,bearing_deg,accuracy_m,provider,satellites\n")
+                w.write("1000000000,1700000000000,2026-01-01T00:00:00Z,18.5,73.8,560.0,0.0,0.0,0.0,3.2,gps,10/14\n")
+                w.write("2000000000,1700000001000,2026-01-01T00:00:01Z,18.5,73.8,560.0,0.0,0.0,0.0,3.0,gps,10/14\n")
+            }
+            File(tempDir, "session_timeline.csv").bufferedWriter().use { w ->
+                w.write("elapsed_realtime_ns,sensor,event,sequence_id,relative_path,summary\n")
+                var camT = 1_000_000_000L
+                repeat(30) { i ->
+                    w.write("$camT,CAMERA,FRAME,$i,camera/camera_video.mp4,\n")
+                    camT += 33_333_333L
+                }
+            }
+            File(syncDir, "sync_keyframes.csv").bufferedWriter().use { w ->
+                w.write((0 until 34).joinToString(",") { "c$it" } + "\n")
+                repeat(10) {
+                    val cols = Array(34) { "0" }
+                    cols[11] = "1.0"
+                    cols[28] = "DISCONNECTED"
+                    w.write(cols.joinToString(",") + "\n")
+                }
+            }
+
+            // 1. Corrupt/missing MP4 blocks GOLD even when sync proximity is sub-4ms
+            val corruptInfo = SessionInfo(
+                sessionId = "session_corrupt_mp4",
+                sessionDir = tempDir,
+                radarDir = radarDir,
+                gnssDir = gnssDir,
+                cameraDir = cameraDir,
+                imuDir = imuDir,
+                syncDir = syncDir,
+                startTimeWallMs = 1_700_000_000_000L,
+                startTimeMonotonicNs = 1_000_000_000L
+            )
+            val corruptMp4 = SessionSyncAuditor.Mp4IntegrityStats(
+                exists = true,
+                isValid = false,
+                fileSizeBytes = 0L,
+                durationSec = 0f,
+                width = 0,
+                height = 0,
+                detail = "Empty or truncated MP4 (0 B)"
+            )
+            val resCorrupt = SessionSyncAuditor.auditSession(corruptInfo) { _, _ -> corruptMp4 }
+            assertEquals("WARN", resCorrupt.certificationGrade)
+            assertEquals(false, corruptInfo.mp4IntegrityValid)
+            assertTrue(resCorrupt.summaryNote.contains("MP4 INVALID"))
+            assertNotNull(resCorrupt.gnssQuality)
+            assertEquals(2L, resCorrupt.gnssQuality?.gpsFixes)
+
+            // 2. IMU ring drops block GOLD -> SILVER
+            val imuDropInfo = corruptInfo.copy(totalImuDroppedFrames = 4L)
+            val validMp4 = SessionSyncAuditor.Mp4IntegrityStats(
+                exists = true,
+                isValid = true,
+                fileSizeBytes = 500_000L,
+                durationSec = 1.0f,
+                width = 1280,
+                height = 720,
+                detail = "PASS (1280x720, 1.0s)"
+            )
+            val resImuDrop = SessionSyncAuditor.auditSession(imuDropInfo) { _, _ -> validMp4 }
+            assertEquals("SILVER", resImuDrop.certificationGrade)
+            assertTrue(resImuDrop.summaryNote.contains("IMU Ring Drops"))
         } finally {
             tempDir.deleteRecursively()
         }

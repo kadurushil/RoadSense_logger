@@ -42,7 +42,8 @@ fun PostDriveSummaryOverlay(
     modifier: Modifier = Modifier
 ) {
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    var isPaused by remember(summary.sessionId) { mutableStateOf(false) }
+    val requiresAck = summary.audit?.certificationGrade != "GOLD" || summary.warnings.isNotEmpty()
+    var isPaused by remember(summary.sessionId) { mutableStateOf(requiresAck) }
     var elapsedMs by remember(summary.sessionId) { mutableLongStateOf(0L) }
 
     LaunchedEffect(summary.sessionId, isPaused) {
@@ -182,12 +183,16 @@ fun PostDriveSummaryOverlay(
                     ) {
                         Text(
                             text = if (isPaused) {
-                                "Paused • tap Done when ready"
+                                if (requiresAck) {
+                                    "⚠ Review warnings / grade • tap Done to close"
+                                } else {
+                                    "Paused • tap Done when ready"
+                                }
                             } else {
                                 val remSec = ((SUMMARY_AUTO_DISMISS_MS - elapsedMs + 999L) / 1000L).coerceAtLeast(1L)
                                 "Auto-closing in ${remSec}s (tap card to hold)"
                             },
-                            color = Color(0xFF64748B),
+                            color = if (isPaused && requiresAck) Color(0xFFFBBF24) else Color(0xFF64748B),
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                             maxLines = 1,
@@ -246,7 +251,10 @@ private fun SummaryStreamsColumn(
         )
 
         val camStat = audit?.cameraStats
+        val mp4Stat = audit?.mp4Integrity
+        val mp4Invalid = mp4Stat != null && !mp4Stat.isValid
         val camColor = when {
+            mp4Invalid -> Color(0xFFF87171)
             camStat == null -> Color(0xFF94A3B8)
             camStat.anomalyCount == 0 -> Color(0xFF3FB950)
             camStat.anomalyCount <= 1 -> Color(0xFF69F0AE)  // Light Green for 1 startup pause (matches Storage scorecard)
@@ -255,16 +263,16 @@ private fun SummaryStreamsColumn(
         }
         SummaryMetricRow(
             label = "Camera",
-            value = if (camStat != null) {
-                "${
+            value = when {
+                mp4Invalid -> "${mp4Stat!!.detail} (${summary.cameraFrames}f)"
+                camStat != null -> "${
                     String.format(
                         Locale.US,
                         "%.1f",
                         camStat.effectiveRateHz
                     )
                 } fps • ${summary.cameraFrames}f (${camStat.anomalyCount} drops)"
-            } else {
-                "${summary.cameraFrames} frames"
+                else -> "${summary.cameraFrames} frames"
             },
             valueColor = camColor
         )
@@ -313,10 +321,21 @@ private fun SummaryStreamsColumn(
             valueColor = if (imuStat != null && imuStat.anomalyCount == 0) Color(0xFF4ADE80) else Color(0xFFFBBF24)
         )
 
+        val gnssQual = audit?.gnssQuality
+        val gnssValue = if (gnssQual != null && gnssQual.totalFixes > 0L) {
+            "${summary.gnssFixes} fixes (${gnssQual.gpsFixes} GPS / ${gnssQual.networkFixes} NET)"
+        } else {
+            "${summary.gnssFixes} fixes logged"
+        }
+        val gnssColor = when {
+            gnssQual != null && gnssQual.status.startsWith("WARN") -> Color(0xFFFBBF24)
+            summary.gnssFixes > 0L -> Color(0xFF4ADE80)
+            else -> Color(0xFF94A3B8)
+        }
         SummaryMetricRow(
             label = "GNSS",
-            value = "${summary.gnssFixes} fixes logged",
-            valueColor = if (summary.gnssFixes > 0L) Color(0xFF4ADE80) else Color(0xFF94A3B8)
+            value = gnssValue,
+            valueColor = gnssColor
         )
 
         if (audit != null) {

@@ -64,6 +64,9 @@ data class SessionInfo(
     var canClockOffsetMs: Long? = null,
     var totalRadarSalvagedFrames: Long = 0L,
     var totalRadarSequenceDrops: Long = 0L,
+    var totalImuDroppedFrames: Long = 0L,
+    var totalRadarQueueDrops: Long = 0L,
+    var mp4IntegrityValid: Boolean? = null,
     var peakThermalSeverity: String = "NOMINAL",
     var peakBatteryTempC: Float = 0f,
     var terminatedByCrash: Boolean = false,
@@ -102,6 +105,7 @@ data class SessionInfo(
         radarObj.put("totalBytes", totalRadarBytes)
         radarObj.put("salvagedFrames", totalRadarSalvagedFrames)
         radarObj.put("sequenceDrops", totalRadarSequenceDrops)
+        radarObj.put("queueDrops", totalRadarQueueDrops)
         json.put("radar", radarObj)
 
         val healthObj = JSONObject()
@@ -127,11 +131,13 @@ data class SessionInfo(
         val cameraObj = JSONObject()
         cameraObj.put("sensor", "Android Camera Video Encoder (H.264)")
         cameraObj.put("totalFrames", totalCameraFrames)
+        mp4IntegrityValid?.let { cameraObj.put("mp4Valid", it) }
         json.put("camera", cameraObj)
 
         val imuObj = JSONObject()
         imuObj.put("sensor", "STMicroelectronics LSM6DSL + Android Fusion")
         imuObj.put("totalFrames", totalImuFrames)
+        imuObj.put("droppedFrames", totalImuDroppedFrames)
         json.put("imu", imuObj)
 
         val streamsArray = JSONArray()

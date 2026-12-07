@@ -13,6 +13,7 @@ import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -33,8 +34,14 @@ import com.bajajauto.roadsense.ui.MainActivity
 class RecordingForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var adbStopReceiver: BroadcastReceiver? = null
+    private val canSyncIdleTimeoutRunnable = Runnable {
+        AppLogger.w(TAG, "CANedge post-drive sync idle timeout reached — stopping CAN sync FGS")
+        stopForegroundSafely()
+        stopSelf()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -76,6 +83,7 @@ class RecordingForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_RECORDING) {
             AppLogger.i(TAG, "Stop action tapped from persistent recording notification")
+            mainHandler.removeCallbacks(canSyncIdleTimeoutRunnable)
             mainHandler.post {
                 onStopRequested?.invoke()
             }
@@ -84,6 +92,40 @@ class RecordingForegroundService : Service() {
             return START_NOT_STICKY
         }
 
+        if (intent?.action == ACTION_STOP_CAN_SYNC) {
+            AppLogger.i(TAG, "Stop CAN sync action tapped from notification")
+            mainHandler.removeCallbacks(canSyncIdleTimeoutRunnable)
+            stopForegroundSafely()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (intent?.action == ACTION_SWITCH_TO_CAN_SYNC) {
+            val pendingCount = intent.getIntExtra(EXTRA_PENDING_COUNT, 0)
+            acquireWakeLock()
+            acquireWifiLock()
+            mainHandler.removeCallbacks(canSyncIdleTimeoutRunnable)
+            mainHandler.postDelayed(canSyncIdleTimeoutRunnable, CAN_SYNC_MAX_TIMEOUT_MS)
+            val notification = buildCanSyncNotification(pendingCount)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    )
+                } catch (e: Exception) {
+                    AppLogger.w(TAG, "Could not transition FGS to CAN_SYNC DATA_SYNC type: ${e.message}")
+                }
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            AppLogger.i(TAG, "RecordingForegroundService switched to CAN_SYNC mode (pending=$pendingCount)")
+            return START_NOT_STICKY
+        }
+
+        mainHandler.removeCallbacks(canSyncIdleTimeoutRunnable)
+        releaseWifiLock()
         val sessionId = intent?.getStringExtra(EXTRA_SESSION_ID) ?: "active_session"
         val hasRadarUsb = intent?.getBooleanExtra(EXTRA_HAS_RADAR_USB, false) ?: false
 
@@ -95,6 +137,7 @@ class RecordingForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(canSyncIdleTimeoutRunnable)
         adbStopReceiver?.let { receiver ->
             try {
                 unregisterReceiver(receiver)
@@ -102,6 +145,7 @@ class RecordingForegroundService : Service() {
             }
             adbStopReceiver = null
         }
+        releaseWifiLock()
         releaseWakeLock()
         stopForegroundSafely()
         AppLogger.i(TAG, "RecordingForegroundService stopped and WakeLock released")
@@ -187,6 +231,36 @@ class RecordingForegroundService : Service() {
         }
     }
 
+    private fun acquireWifiLock() {
+        try {
+            if (wifiLock?.isHeld == true) return
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            @Suppress("DEPRECATION")
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm.createWifiLock(mode, WIFILOCK_TAG).apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (e: Exception) {
+            AppLogger.w(TAG, "Could not acquire WifiLock for CAN sync: ${e.message}")
+        }
+    }
+
+    private fun releaseWifiLock() {
+        try {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        } catch (_: Exception) {
+        } finally {
+            wifiLock = null
+        }
+    }
+
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -203,6 +277,43 @@ class RecordingForegroundService : Service() {
                 nm.createNotificationChannel(channel)
             }
         }
+    }
+
+    private fun buildCanSyncNotification(pendingCount: Int): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopCanIntent = Intent(this, RecordingForegroundService::class.java).apply {
+            action = ACTION_STOP_CAN_SYNC
+        }
+        val stopCanPending = PendingIntent.getService(
+            this,
+            2,
+            stopCanIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val text = if (pendingCount > 0) {
+            "Syncing $pendingCount pending CANedge2 session(s)..."
+        } else {
+            "Finalizing CANedge2 post-drive chunk..."
+        }
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("RoadSense CANedge2 Sync")
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(openPending)
+            .addAction(0, "Stop Sync Service", stopCanPending)
+            .build()
     }
 
     private fun buildNotification(sessionId: String): Notification {
@@ -244,10 +355,15 @@ class RecordingForegroundService : Service() {
         private const val CHANNEL_ID = "roadsense_recording"
         private const val NOTIFICATION_ID = 4101
         private const val WAKELOCK_TAG = "RoadSense:RecordingWakeLock"
+        private const val WIFILOCK_TAG = "RoadSense:CanSyncWifiLock"
         private const val MAX_WAKELOCK_TIMEOUT_MS = 4L * 60L * 60L * 1000L // 4 hours max guard
+        private const val CAN_SYNC_MAX_TIMEOUT_MS = 5L * 60L * 1000L // 5 min post-drive CAN sync guard
         private const val EXTRA_SESSION_ID = "extra_session_id"
         private const val EXTRA_HAS_RADAR_USB = "extra_has_radar_usb"
+        private const val EXTRA_PENDING_COUNT = "extra_pending_count"
         private const val ACTION_STOP_RECORDING = "com.bajajauto.roadsense.action.STOP_RECORDING"
+        private const val ACTION_SWITCH_TO_CAN_SYNC = "com.bajajauto.roadsense.action.SWITCH_TO_CAN_SYNC"
+        private const val ACTION_STOP_CAN_SYNC = "com.bajajauto.roadsense.action.STOP_CAN_SYNC"
 
         @Volatile
         var onStopRequested: (() -> Unit)? = null
@@ -261,6 +377,18 @@ class RecordingForegroundService : Service() {
                 ContextCompat.startForegroundService(context, intent)
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Failed to start RecordingForegroundService: ${e.message}", e)
+            }
+        }
+
+        fun switchToCanSync(context: Context, pendingCount: Int) {
+            val intent = Intent(context, RecordingForegroundService::class.java).apply {
+                action = ACTION_SWITCH_TO_CAN_SYNC
+                putExtra(EXTRA_PENDING_COUNT, pendingCount)
+            }
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (e: Exception) {
+                AppLogger.w(TAG, "Failed to switch RecordingForegroundService to CAN_SYNC: ${e.message}")
             }
         }
 

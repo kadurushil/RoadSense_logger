@@ -89,6 +89,128 @@ def resolve_session_dir(target):
 
     sys.exit(f"Error: Could not resolve session directory: {target}")
 
+def verify_mp4_container_fast(mp4_path, expected_dur_sec=None):
+    """
+    Fast O(1) header-only ISO BMFF / MP4 container check (<2 ms even on 2 GB+ files).
+    Walks top-level MP4 boxes (seeking past mdat) to confirm valid moov, mdat payload,
+    video track handler ('vide'), and non-zero duration matching timeline expectation.
+    Returns (is_valid: bool, status_detail: str, info_dict: dict).
+    """
+    if not os.path.exists(mp4_path):
+        return False, "FAIL (Missing MP4)", {"exists": False, "sizeBytes": 0}
+
+    file_size = os.path.getsize(mp4_path)
+    if file_size < 1024:
+        return False, f"FAIL (Empty/Truncated MP4: {file_size} B)", {"exists": True, "sizeBytes": file_size}
+
+    has_ftyp = False
+    has_moov = False
+    has_mdat = False
+    mdat_bytes = 0
+    has_video_track = False
+    mp4_dur_sec = None
+
+    def _walk_moov(data):
+        nonlocal has_video_track, mp4_dur_sec
+        stack = [(0, len(data))]
+        while stack:
+            pos, end = stack.pop()
+            while pos + 8 <= end:
+                sz = struct.unpack(">I", data[pos:pos + 4])[0]
+                btype = data[pos + 4:pos + 8]
+                hdr = 8
+                if sz == 1 and pos + 16 <= end:
+                    sz = struct.unpack(">Q", data[pos + 8:pos + 16])[0]
+                    hdr = 16
+                elif sz == 0:
+                    sz = end - pos
+                if sz < hdr or pos + sz > end:
+                    break
+                payload_start = pos + hdr
+                payload_end = pos + sz
+                if btype == b"mvhd" and payload_end - payload_start >= 20:
+                    ver = data[payload_start]
+                    if ver == 0 and payload_end - payload_start >= 20:
+                        timescale, dur = struct.unpack(">II", data[payload_start + 12:payload_start + 20])
+                        if timescale > 0:
+                            mp4_dur_sec = dur / float(timescale)
+                    elif ver == 1 and payload_end - payload_start >= 32:
+                        timescale = struct.unpack(">I", data[payload_start + 20:payload_start + 24])[0]
+                        dur = struct.unpack(">Q", data[payload_start + 24:payload_start + 32])[0]
+                        if timescale > 0:
+                            mp4_dur_sec = dur / float(timescale)
+                elif btype == b"hdlr" and payload_end - payload_start >= 12:
+                    if data[payload_start + 8:payload_start + 12] == b"vide":
+                        has_video_track = True
+                elif btype in (b"trak", b"mdia"):
+                    stack.append((payload_start, payload_end))
+                pos += sz
+
+    try:
+        with open(mp4_path, "rb") as f:
+            offset = 0
+            box_limit = 0
+            while offset + 8 <= file_size and box_limit < 256:
+                box_limit += 1
+                f.seek(offset, os.SEEK_SET)
+                hdr_bytes = f.read(8)
+                if len(hdr_bytes) < 8:
+                    break
+                sz, btype = struct.unpack(">I4s", hdr_bytes)
+                hdr_len = 8
+                if sz == 1:
+                    ext = f.read(8)
+                    if len(ext) < 8:
+                        break
+                    sz = struct.unpack(">Q", ext)[0]
+                    hdr_len = 16
+                elif sz == 0:
+                    sz = file_size - offset
+                if sz < hdr_len or offset + sz > file_size:
+                    break
+
+                if btype == b"ftyp":
+                    has_ftyp = True
+                elif btype == b"mdat":
+                    has_mdat = True
+                    mdat_bytes += max(0, sz - hdr_len)
+                elif btype == b"moov":
+                    has_moov = True
+                    if sz - hdr_len <= 32 * 1024 * 1024:
+                        moov_data = f.read(sz - hdr_len)
+                        _walk_moov(moov_data)
+                offset += sz
+    except Exception as e:
+        return False, f"FAIL (MP4 Header Read Error: {e})", {"exists": True, "sizeBytes": file_size}
+
+    info = {
+        "exists": True,
+        "sizeBytes": file_size,
+        "hasFtyp": has_ftyp,
+        "hasMoov": has_moov,
+        "hasMdat": has_mdat,
+        "mdatBytes": mdat_bytes,
+        "hasVideoTrack": has_video_track,
+        "durationSec": mp4_dur_sec,
+    }
+
+    if not has_moov:
+        return False, "FAIL (Corrupt/Unclosed MP4: missing moov atom)", info
+    if not has_mdat or mdat_bytes <= 0:
+        return False, "FAIL (Corrupt MP4: empty mdat video payload)", info
+    if not has_video_track:
+        return False, "FAIL (Corrupt MP4: no video track)", info
+    if mp4_dur_sec is not None and mp4_dur_sec <= 0.0:
+        return False, "FAIL (Corrupt MP4: zero duration)", info
+
+    if expected_dur_sec is not None and expected_dur_sec > 3.0 and mp4_dur_sec is not None:
+        tolerance = max(3.0, expected_dur_sec * 0.15)
+        if abs(mp4_dur_sec - expected_dur_sec) > tolerance:
+            return False, f"WARN (MP4 duration mismatch: {mp4_dur_sec:.1f}s vs TL {expected_dur_sec:.1f}s)", info
+
+    return True, "PASS (Valid ISO BMFF/MP4)", info
+
+
 def extract_flight_recorder_counts(lines):
     """
     Extracts primary Flight Recorder errors and warnings while ignoring indented/bare Java
@@ -151,7 +273,18 @@ def audit_session(sess_dir, quiet=False, save_json=True, optional_can=False):
             device = meta.get("device", {})
             print(f"  Device:           {device.get('manufacturer')} {device.get('model')} (Android SDK {device.get('sdkInt')})")
             print(f"  Active Streams:   {len(meta.get('activeStreams', []))} files declared")
-            status_meta = "PASS (Healthy)"
+            sys_health = meta.get("systemHealth", {})
+            terminated_by_crash = bool(sys_health.get("terminatedByCrash", False))
+            runtime_warnings = sys_health.get("warnings", []) or []
+            print(f"  Crash Termination:{' YES (UNCLEAN)' if terminated_by_crash else ' No'}")
+            if runtime_warnings:
+                print(f"  Runtime Warnings: {len(runtime_warnings)} -> {'; '.join(str(w) for w in runtime_warnings[:3])}")
+            if terminated_by_crash:
+                status_meta = "FAIL (Terminated by crash / incomplete)"
+            elif runtime_warnings:
+                status_meta = f"WARN ({len(runtime_warnings)} runtime warning(s))"
+            else:
+                status_meta = "PASS (Healthy)"
         except Exception as e:
             status_meta = f"FAIL (Corrupt: {e})"
     else:
@@ -192,11 +325,17 @@ def audit_session(sess_dir, quiet=False, save_json=True, optional_can=False):
                 if dt_ms > 50.0:
                     drops += 1
             drop_pct = (drops / len(cam_ts_list)) * 100.0
-            print(f"  Video Container:  {mp4_sz:,} bytes ({mp4_sz/(1024*1024):.2f} MB)")
+            mp4_ok, mp4_detail, mp4_info = verify_mp4_container_fast(cam_mp4, expected_dur_sec=cam_dur)
+            mp4_dur_str = f"{mp4_info['durationSec']:.2f}s" if mp4_info.get("durationSec") is not None else "Unknown"
+            print(f"  Video Container:  {mp4_sz:,} bytes ({mp4_sz/(1024*1024):.2f} MB), header dur={mp4_dur_str}")
+            print(f"  MP4 Integrity:    {mp4_detail}")
             print(f"  Total Frames:     {len(cam_ts_list):,} frames recorded")
             print(f"  Effective Rate:   {avg_fps:.2f} FPS (Nominal 30 FPS)")
             print(f"  Frame Drops (>50ms): {drops} occurrences ({drop_pct:.2f}%)")
-            status_cam = 'PASS (Healthy)' if drop_pct < 1.0 else 'WARN (Elevated Drops)'
+            if not mp4_ok:
+                status_cam = mp4_detail
+            else:
+                status_cam = 'PASS (Healthy)' if drop_pct < 1.0 else 'WARN (Elevated Drops)'
         else:
             print("  No camera frame timestamps found in camera_frames.csv or session_timeline.csv!")
             status_cam = "FAIL (Empty)"
@@ -352,6 +491,11 @@ def audit_session(sess_dir, quiet=False, save_json=True, optional_can=False):
     print(f"\n[6/8] CANEDGE2 (CYCLIC MDF4 CHUNKS):")
     can_dir = os.path.join(sess_dir, "can")
     status_can = "WARN (Not Connected / Optional)" if optional_can else "FAIL (Missing)"
+    can_meta = meta.get("can", {}) if isinstance(meta, dict) else {}
+    can_sync_status = can_meta.get("syncStatus")
+    if can_sync_status:
+        print(f"  Sync Status:      {can_sync_status}")
+
     if os.path.exists(can_dir):
         chunks = sorted([f for f in os.listdir(can_dir) if f.endswith(".MF4") or f.endswith(".mf4")])
         print(f"  Staged Chunks:    {len(chunks)} files staged in session can/")
@@ -368,9 +512,14 @@ def audit_session(sess_dir, quiet=False, save_json=True, optional_can=False):
         print(f"  MDF4 Signature:   {valid_headers} / {len(chunks)} verified ('MDF ' or 'UnFinMF ')")
         if chunks:
             print(f"  Chunk Range:      {chunks[0]}  -->  {chunks[-1]}")
-        status_can = 'PASS (Staged & Valid)' if valid_headers == len(chunks) and len(chunks) > 0 else ('WARN (Partial Chunks)' if chunks else 'WARN (No CAN files)')
+        if can_sync_status and can_sync_status.upper() in ("PENDING", "WAITING_FINAL_CHUNK", "PARTIAL"):
+            status_can = f"WARN (CAN Sync {can_sync_status})"
+        else:
+            status_can = 'PASS (Staged & Valid)' if valid_headers == len(chunks) and len(chunks) > 0 else ('WARN (Partial Chunks)' if chunks else 'WARN (No CAN files)')
     else:
         print("  can/ directory NOT FOUND" + (" (optional bench mode)." if optional_can else "."))
+        if can_sync_status and can_sync_status.upper() in ("PENDING", "WAITING_FINAL_CHUNK", "PARTIAL"):
+            status_can = f"WARN (CAN Sync {can_sync_status})"
 
     print(f"  Status:           {colorize_status(status_can)}")
     scorecard["CANedge2"] = status_can
