@@ -358,6 +358,74 @@ def get_device_sessions(archive_dir=None):
         return {"connected": False, "device": None, "sessions": [], "new_count": 0, "error": str(e)}
 
 
+def get_archive_sessions(archive_dir=None):
+    """
+    Lists session_* directories indexed across archive_dirs (e.g. D:\\Work\\Android_logs),
+    sorted newest-first with full paths and relative display labels.
+    """
+    try:
+        tools_dir = os.path.dirname(os.path.abspath(__file__))
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        from sync_and_process_sessions import DEFAULT_ARCHIVE_DIRS, index_archived_sessions
+
+        archive_dirs = [archive_dir] if archive_dir else DEFAULT_ARCHIVE_DIRS
+        archived_map = index_archived_sessions(archive_dirs)
+        items = []
+        for s_id in sorted(archived_map.keys(), reverse=True):
+            full_p = archived_map[s_id]
+            rel_label = full_p
+            for root_d in archive_dirs:
+                if root_d and os.path.isdir(root_d):
+                    try:
+                        rel_cand = os.path.relpath(full_p, root_d)
+                        if not rel_cand.startswith(".."):
+                            rel_label = rel_cand
+                            break
+                    except ValueError:
+                        pass
+            items.append({"id": s_id, "path": full_p, "rel": rel_label})
+        return {"sessions": items, "archive_dirs": archive_dirs, "error": None}
+    except Exception as e:
+        return {"sessions": [], "archive_dirs": [], "error": str(e)}
+
+
+def browse_folder_dialog(initial_dir=None):
+    """
+    Opens a native OS folder picker dialog in an isolated Python subprocess (avoiding Tkinter
+    main-thread affinity issues inside BaseHTTPRequestHandler worker threads).
+    """
+    start_dir = initial_dir if (initial_dir and os.path.isdir(initial_dir)) else ""
+    if not start_dir and os.path.isdir(r"D:\Work\Android_logs"):
+        start_dir = r"D:\Work\Android_logs"
+    elif not start_dir:
+        start_dir = LOGS_DIR if os.path.isdir(LOGS_DIR) else REPO_DIR
+
+    helper_code = (
+        "import sys, tkinter as tk; "
+        "from tkinter import filedialog; "
+        "root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True); "
+        "sel = filedialog.askdirectory(parent=root, initialdir=sys.argv[1], title='Select RoadSense Session Folder'); "
+        "root.destroy(); "
+        "print(sel or '', end='')"
+    )
+    try:
+        res = subprocess.run(
+            [sys.executable, "-c", helper_code, start_dir],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        picked = res.stdout.strip()
+        if picked:
+            return {"selected": True, "path": os.path.normpath(picked), "error": None}
+        if res.returncode != 0 and res.stderr.strip():
+            return {"selected": False, "path": "", "error": res.stderr.strip()}
+        return {"selected": False, "path": "", "error": None}
+    except Exception as e:
+        return {"selected": False, "path": "", "error": str(e)}
+
+
 def get_gpu_status():
     """Detects GPU acceleration status via convert_session_to_mcap."""
     try:
@@ -368,6 +436,71 @@ def get_gpu_status():
         return detect_hardware_video_acceleration()
     except Exception as e:
         return {"available": False, "gpu_name": "", "error": str(e)}
+
+
+def _is_path_within_roots(target_path, roots):
+    norm_target = os.path.normcase(os.path.abspath(target_path))
+    for r in roots:
+        if not r:
+            continue
+        norm_root = os.path.normcase(os.path.abspath(r))
+        if norm_target == norm_root or norm_target.startswith(norm_root + os.sep):
+            return True
+    return False
+
+
+def resolve_allowed_folder(folder):
+    """
+    Resolves a local repo folder, session ID, or archived D: drive folder path into
+    an existing directory allowed under REPO_DIR or DEFAULT_ARCHIVE_DIRS.
+    """
+    if not folder:
+        return None
+    tools_dir = os.path.dirname(os.path.abspath(__file__))
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    from sync_and_process_sessions import DEFAULT_ARCHIVE_DIRS, index_archived_sessions
+
+    allowed_roots = [REPO_DIR] + list(DEFAULT_ARCHIVE_DIRS)
+    cleaned = str(folder).strip().strip('"').strip("'")
+    if os.path.isabs(cleaned):
+        candidate = os.path.normpath(cleaned)
+    elif cleaned.startswith("tools") or cleaned.startswith("scripts") or cleaned.startswith("logs"):
+        candidate = os.path.normpath(os.path.join(REPO_DIR, cleaned))
+    else:
+        candidate = os.path.normpath(os.path.join(LOGS_DIR, cleaned))
+
+    if os.path.isdir(candidate) and _is_path_within_roots(candidate, allowed_roots):
+        return candidate
+
+    # Fallback: resolve archived session ID (or relocated folder) under D:\Work\Android_logs
+    sess_key = os.path.basename(cleaned.rstrip("\\/"))
+    if sess_key.startswith("session_"):
+        archived_map = index_archived_sessions(DEFAULT_ARCHIVE_DIRS)
+        arch_path = archived_map.get(sess_key)
+        if arch_path and os.path.isdir(arch_path) and _is_path_within_roots(arch_path, allowed_roots):
+            return arch_path
+    return None
+
+
+def resolve_log_artifact_file(rel_path):
+    """
+    Resolves a /logs/<rel_path> request under LOGS_DIR first, falling back to an
+    archived session under DEFAULT_ARCHIVE_DIRS when rel_path starts with session_*/.
+    """
+    cleaned_rel = rel_path.lstrip("\\/")
+    target = os.path.normpath(os.path.join(LOGS_DIR, cleaned_rel))
+    if _is_path_within_roots(target, [LOGS_DIR]) and os.path.isfile(target):
+        return target
+
+    parts = cleaned_rel.replace("\\", "/").split("/", 1)
+    if len(parts) == 2 and parts[0].startswith("session_"):
+        sess_dir = resolve_allowed_folder(parts[0])
+        if sess_dir:
+            arch_target = os.path.normpath(os.path.join(sess_dir, parts[1]))
+            if _is_path_within_roots(arch_target, [sess_dir]) and os.path.isfile(arch_target):
+                return arch_target
+    return None
 
 
 class DashboardRequestHandler(BaseHTTPRequestHandler):
@@ -393,11 +526,15 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
         elif path == "/api/status":
+            qs = parse_qs(parsed.query)
+            archive_dir = qs.get("archive_dir", [""])[0].strip() or None
+            archive_res = get_archive_sessions(archive_dir=archive_dir)
             self.serve_json({
                 "adb": get_adb_status(),
                 "gpu": get_gpu_status(),
                 "vision": get_vision_status(),
                 "sessions": get_local_sessions(),
+                "archive_sessions": archive_res.get("sessions", []),
                 "process": {
                     "running": SUPERVISOR.is_running(),
                     "script": SUPERVISOR.active_script,
@@ -410,38 +547,25 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             qs = parse_qs(parsed.query)
             archive_dir = qs.get("archive_dir", [""])[0].strip() or None
             self.serve_json(get_device_sessions(archive_dir=archive_dir))
+        elif path == "/api/archive_sessions":
+            qs = parse_qs(parsed.query)
+            archive_dir = qs.get("archive_dir", [""])[0].strip() or None
+            self.serve_json(get_archive_sessions(archive_dir=archive_dir))
+        elif path == "/api/browse_folder":
+            qs = parse_qs(parsed.query)
+            initial_dir = qs.get("initial_dir", [""])[0].strip() or None
+            self.serve_json(browse_folder_dialog(initial_dir=initial_dir))
         elif path == "/api/stream":
             self.serve_sse_stream()
         elif path == "/api/open_folder":
             qs = parse_qs(parsed.query)
             folder = qs.get("folder", [""])[0] or qs.get("session", [""])[0]
-            if not folder:
-                self.serve_json({"success": False, "error": "No folder or session specified"}, status=400)
-                return
-            if os.path.isabs(folder):
-                target_dir = os.path.normpath(folder)
-            elif folder.startswith("tools") or folder.startswith("scripts") or folder.startswith("logs"):
-                target_dir = os.path.normpath(os.path.join(REPO_DIR, folder))
-            else:
-                target_dir = os.path.normpath(os.path.join(LOGS_DIR, folder))
-
-            norm_repo = os.path.normcase(os.path.abspath(REPO_DIR))
-            norm_target = os.path.normcase(os.path.abspath(target_dir))
-            if norm_target.startswith(norm_repo) and os.path.isdir(target_dir):
-                ok, err = open_system_folder(target_dir)
-                if ok:
-                    self.serve_json({"success": True, "path": target_dir})
-                else:
-                    self.serve_json({"success": False, "error": err}, status=500)
-            else:
-                self.serve_json({"success": False, "error": f"Folder not found: {folder}"}, status=404)
+            self._handle_open_folder(folder)
         elif path.startswith("/logs/"):
             from urllib.parse import unquote
             rel = unquote(path[6:])  # strip /logs/ and decode URL encoding
-            target = os.path.normpath(os.path.join(LOGS_DIR, rel))
-            norm_logs = os.path.normcase(os.path.abspath(LOGS_DIR))
-            norm_target = os.path.normcase(os.path.abspath(target))
-            if norm_target.startswith(norm_logs) and os.path.isfile(target):
+            target = resolve_log_artifact_file(rel)
+            if target:
                 ext = os.path.splitext(target)[1].lower()
                 mime_map = {
                     ".html": "text/html; charset=utf-8",
@@ -514,26 +638,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 return
 
             folder = data.get("folder", "") or data.get("session", "")
-            if not folder:
-                self.serve_json({"success": False, "error": "No folder or session specified"}, status=400)
-                return
-            if os.path.isabs(folder):
-                target_dir = os.path.normpath(folder)
-            elif folder.startswith("tools") or folder.startswith("scripts") or folder.startswith("logs"):
-                target_dir = os.path.normpath(os.path.join(REPO_DIR, folder))
-            else:
-                target_dir = os.path.normpath(os.path.join(LOGS_DIR, folder))
-
-            norm_repo = os.path.normcase(os.path.abspath(REPO_DIR))
-            norm_target = os.path.normcase(os.path.abspath(target_dir))
-            if norm_target.startswith(norm_repo) and os.path.isdir(target_dir):
-                ok, err = open_system_folder(target_dir)
-                if ok:
-                    self.serve_json({"success": True, "path": target_dir})
-                else:
-                    self.serve_json({"success": False, "error": err}, status=500)
-            else:
-                self.serve_json({"success": False, "error": f"Folder not found: {folder}"}, status=404)
+            self._handle_open_folder(folder)
 
         elif path == "/api/stop":
             success, msg = SUPERVISOR.stop_process()
@@ -550,6 +655,20 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
         else:
             self.send_error(404, "Endpoint not found")
+
+    def _handle_open_folder(self, folder):
+        if not folder:
+            self.serve_json({"success": False, "error": "No folder or session specified"}, status=400)
+            return
+        target_dir = resolve_allowed_folder(folder)
+        if target_dir and os.path.isdir(target_dir):
+            ok, err = open_system_folder(target_dir)
+            if ok:
+                self.serve_json({"success": True, "path": target_dir})
+            else:
+                self.serve_json({"success": False, "error": err}, status=500)
+        else:
+            self.serve_json({"success": False, "error": f"Folder not found: {folder}"}, status=404)
 
     def serve_file(self, filepath, content_type):
         if not os.path.isfile(filepath):

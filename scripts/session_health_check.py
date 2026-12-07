@@ -89,6 +89,43 @@ def resolve_session_dir(target):
 
     sys.exit(f"Error: Could not resolve session directory: {target}")
 
+def extract_flight_recorder_counts(lines):
+    """
+    Extracts primary Flight Recorder errors and warnings while ignoring indented/bare Java
+    stack-trace continuation lines (so one logged exception isn't multiplied into 4+ errors).
+    Returns (errs: list[str], warns: list[str]).
+    """
+    errs = []
+    warns = []
+    for raw in lines:
+        s = raw.strip()
+        if not s:
+            continue
+        if " W/" in raw or "[WARN ]" in raw or "[WARN]" in raw:
+            warns.append(s)
+            continue
+
+        is_primary_log_err = (" E/" in raw or " F/" in raw or "[ERROR]" in raw or "[FATAL]" in raw)
+        if is_primary_log_err:
+            errs.append(s)
+            continue
+
+        # Ignore stack-trace body lines (indented frames, Caused by, bare Exception lines without log prefix)
+        if (
+            s.startswith("at ")
+            or s.startswith("Caused by:")
+            or s.startswith("Suppressed:")
+            or s.startswith("... ")
+            or not s.startswith("[")
+        ):
+            continue
+
+        if "Exception" in raw:
+            errs.append(s)
+
+    return errs, warns
+
+
 def audit_session(sess_dir, quiet=False, save_json=True, optional_can=False):
     sess_name = os.path.basename(sess_dir)
     if not quiet:
@@ -367,14 +404,7 @@ def audit_session(sess_dir, quiet=False, save_json=True, optional_can=False):
     if os.path.exists(dbg_log):
         with open(dbg_log, "r", encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
-        errs = [
-            l.strip() for l in lines
-            if " E/" in l or " F/" in l or "[ERROR]" in l or "[FATAL]" in l or "Exception" in l
-        ]
-        warns = [
-            l.strip() for l in lines
-            if " W/" in l or "[WARN ]" in l or "[WARN]" in l
-        ]
+        errs, warns = extract_flight_recorder_counts(lines)
         print(f"  Log File Length:  {len(lines):,} lines ({os.path.getsize(dbg_log):,} bytes)")
         print(f"  Errors Logged:    {len(errs)}")
         print(f"  Warnings Logged:  {len(warns)}")

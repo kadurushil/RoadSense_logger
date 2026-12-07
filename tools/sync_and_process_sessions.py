@@ -332,6 +332,118 @@ def index_archived_sessions(archive_dirs=None):
     return archived
 
 
+def resolve_session_target_dirs(
+    logs_dir,
+    explicit_dirs=None,
+    explicit_names=None,
+    archive_dirs=None,
+    process_only=False,
+):
+    """
+    Resolves explicit folder paths (--session-dir / path in --session) and session IDs
+    (checking logs_dir first, then archived folders such as D:\\Work\\Android_logs)
+    into existing absolute directory paths with deduplication.
+    Returns (resolved_dirs: list[str], missing_items: list[str]).
+    """
+    resolved = []
+    missing = []
+    seen_norm = set()
+
+    def _add_dir(path_str):
+        norm = os.path.normcase(os.path.abspath(os.path.normpath(path_str)))
+        if norm not in seen_norm:
+            seen_norm.add(norm)
+            resolved.append(os.path.abspath(os.path.normpath(path_str)))
+
+    archived_map = None
+    for raw in (explicit_dirs or []):
+        cleaned = str(raw).strip().strip('"').strip("'")
+        if not cleaned:
+            continue
+        if os.path.isdir(cleaned):
+            _add_dir(cleaned)
+        else:
+            # If parent folder was renamed (e.g. Sep -> SEPTEMBER), recover by session ID via archive index
+            base = os.path.basename(cleaned.rstrip("\\/"))
+            if base.startswith("session_"):
+                if archived_map is None:
+                    archived_map = index_archived_sessions(archive_dirs)
+                if base in archived_map and os.path.isdir(archived_map[base]):
+                    print(f"[+] Resolved moved session '{base}' -> {archived_map[base]}")
+                    _add_dir(archived_map[base])
+                    continue
+            missing.append(cleaned)
+
+    for item in (explicit_names or []):
+        cleaned = str(item).strip().strip('"').strip("'")
+        if not cleaned:
+            continue
+        # Allow passing a full/relative directory path via --session too
+        if (os.path.sep in cleaned or "/" in cleaned or ":" in cleaned) and os.path.isdir(cleaned):
+            _add_dir(cleaned)
+            continue
+        local_target = os.path.join(logs_dir, cleaned)
+        if os.path.isdir(local_target):
+            _add_dir(local_target)
+            continue
+        if process_only:
+            if archived_map is None:
+                archived_map = index_archived_sessions(archive_dirs)
+            if cleaned in archived_map and os.path.isdir(archived_map[cleaned]):
+                _add_dir(archived_map[cleaned])
+                continue
+        missing.append(cleaned)
+
+    return resolved, missing
+
+
+def pick_session_folder_interactive(initial_dir=None, archive_dirs=None):
+    """
+    Opens a native Windows/Tk folder picker dialog (with terminal list fallback) so the
+    user can browse and pick any specific session folder such as D:\\Work\\Android_logs\\...
+    """
+    start_dir = initial_dir if (initial_dir and os.path.isdir(initial_dir)) else None
+    if not start_dir:
+        for candidate in (archive_dirs or DEFAULT_ARCHIVE_DIRS):
+            if candidate and os.path.isdir(candidate):
+                start_dir = candidate
+                break
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        selected = filedialog.askdirectory(
+            parent=root,
+            initialdir=start_dir or os.getcwd(),
+            title="Select RoadSense Session Folder (e.g. session_YYYYMMDD_HHMMSS)",
+        )
+        root.destroy()
+        if selected:
+            return os.path.normpath(selected)
+    except Exception:
+        pass
+
+    # Headless / fallback terminal picker
+    archived = index_archived_sessions(archive_dirs)
+    candidates = sorted(archived.items(), key=lambda kv: kv[0], reverse=True)
+    if candidates:
+        print("\n[+] Indexed archived sessions:")
+        for idx, (s_id, s_path) in enumerate(candidates[:30], start=1):
+            print(f"    {idx:2d}. {s_id}  ({s_path})")
+        choice = input("\nEnter number or paste full folder path (blank to cancel): ").strip().strip('"')
+        if not choice:
+            return None
+        if choice.isdigit():
+            n = int(choice)
+            if 1 <= n <= len(candidates[:30]):
+                return candidates[n - 1][1]
+        return choice
+    manual = input("\nPaste full session folder path (blank to cancel): ").strip().strip('"')
+    return manual or None
+
+
 def load_sync_state(state_file=SYNC_STATE_FILE):
     """Loads persistent sync history (high_watermark + synced_sessions) from disk."""
     default_state = {"high_watermark": None, "synced_sessions": []}
@@ -1773,8 +1885,10 @@ def main():
     parser.add_argument("--logs-dir", default=DEFAULT_LOGS_DIR, help="Local directory where sessions are stored")
     parser.add_argument("--sync-only", action="store_true", help="Only sync from device, do not process")
     parser.add_argument("--process-only", action="store_true", help="Only process existing local sessions")
-    parser.add_argument("--session", default=None, help="Sync and/or process a single specific session ID (e.g. session_20260910_093816)")
+    parser.add_argument("--session", default=None, help="Sync and/or process a single specific session ID or folder path")
     parser.add_argument("--sessions", nargs="+", default=None, help="Sync and/or process multiple specific session IDs")
+    parser.add_argument("--session-dir", "--folder", dest="session_dirs", nargs="+", default=None, help="Directly process one or more specific session folder paths (e.g. D:\\Work\\Android_logs\\Sep\\session_20260911_141931)")
+    parser.add_argument("--pick-folder", action="store_true", help="Open a folder picker to select a specific session directory to process")
     parser.add_argument("--latest", action="store_true", help="Sync and/or process only the single most recent session")
     parser.add_argument("--latest-n", type=int, default=None, help="Sync and/or process only the N most recent sessions on device/local")
     parser.add_argument("--new-only", action="store_true", help="Sync and/or process only new sessions not already in logs/, archive dirs, or sync history")
@@ -1800,9 +1914,24 @@ def main():
 
     archive_dirs = args.archive_dir if args.archive_dir else DEFAULT_ARCHIVE_DIRS
 
+    explicit_dirs = list(args.session_dirs or [])
+    if args.pick_folder:
+        picked = pick_session_folder_interactive(archive_dirs=archive_dirs)
+        if not picked:
+            print("[-] No folder selected. Cancelled.")
+            return
+        explicit_dirs.append(picked)
+
+    # Also treat a direct folder path passed to --session as an explicit local directory target
+    if args.session and os.path.isdir(args.session.strip().strip('"')) and not explicit_dirs:
+        explicit_dirs.append(args.session.strip().strip('"'))
+        args.session = None
+
+    effective_process_only = args.process_only or bool(explicit_dirs)
+
     # Step 1: Sync from device
     synced_sessions = []
-    if not args.process_only:
+    if not effective_process_only and not explicit_dirs:
         adb = find_adb()
         if adb:
             _, synced_sessions = sync_sessions_from_device(
@@ -1821,7 +1950,10 @@ def main():
             print("[-] adb executable not found on path or Android SDK. Skipping auto-sync.")
 
     if args.sync_only:
-        print("\n[+] Sync-only complete.")
+        if explicit_dirs:
+            print("[-] Note: --sync-only ignored because local --session-dir/--pick-folder target(s) were specified.")
+        else:
+            print("\n[+] Sync-only complete.")
         return
 
     # Step 2: Discover and process sessions
@@ -1834,13 +1966,16 @@ def main():
             if s not in explicit_list:
                 explicit_list.append(s)
 
-    if explicit_list:
-        for s_id in explicit_list:
-            target = os.path.join(args.logs_dir, s_id)
-            if os.path.isdir(target):
-                session_dirs.append(target)
-            else:
-                print(f"[-] Specified session directory not found: {target}")
+    if explicit_dirs or explicit_list:
+        session_dirs, missing_items = resolve_session_target_dirs(
+            logs_dir=args.logs_dir,
+            explicit_dirs=explicit_dirs,
+            explicit_names=explicit_list,
+            archive_dirs=archive_dirs,
+            process_only=effective_process_only,
+        )
+        for m in missing_items:
+            print(f"[-] Specified session/folder not found: {m}")
         if not session_dirs:
             sys.exit(1)
     elif args.latest or args.latest_n or args.new_only:

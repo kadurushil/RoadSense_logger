@@ -642,6 +642,7 @@
               <option value="latest">⚡ Most Recent Only (Top 1)</option>
               <option value="latest_n">📦 Latest N Sessions on Device</option>
               <option value="custom">☑️ Pick Specific Sessions (Multi-Select)</option>
+              <option value="folder_path">📁 Pick Specific Folder Path (--session-dir)</option>
               <option value="all">All Missing Sessions (Skip D: Archive)</option>
             </select>
             <input type="number" id="syncLatestN" value="3" min="1" max="50"
@@ -650,6 +651,30 @@
           <div id="deviceSessionsHint" style="font-size: 11px; color: #94a3b8; margin-top: 4px;">
             Click "Refresh Device" to inspect phone sessions vs. logs/ and D:\Work\Android_logs.
           </div>
+        </div>
+
+        <div class="form-group" id="syncFolderPickerGroup" style="display: none;">
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
+            <label style="margin: 0;">Target Folder Path</label>
+            <button type="button" class="btn-secondary" style="padding: 2px 8px; font-size: 11px;"
+              onclick="refreshArchiveFolderList()" title="Scan D:\Work\Android_logs for archived sessions">
+              ↻ Scan Archive
+            </button>
+          </div>
+          <div style="display: flex; gap: 6px; align-items: center; margin-bottom: 6px;">
+            <input type="text" id="syncCustomFolderPath"
+              placeholder="D:\Work\Android_logs\Sep\session_20260911_141931"
+              style="flex: 1;"
+              onchange="localStorage.setItem('roadsense_custom_folder', this.value)">
+            <button type="button" class="btn-secondary" id="browseFolderBtn"
+              style="padding: 7px 10px; font-size: 12px; white-space: nowrap;"
+              onclick="browseCustomSessionFolder()">
+              📂 Browse...
+            </button>
+          </div>
+          <select id="syncArchiveFolderSelect" onchange="onArchiveFolderSelected()" style="width: 100%;">
+            <option value="">Quick-pick an archived session in D:\Work\Android_logs...</option>
+          </select>
         </div>
 
         <div class="form-group" id="deviceChecklistGroup" style="display: none;">
@@ -1288,6 +1313,7 @@
 
   <script>
     let activeSessions = [];
+    let archiveSessions = [];
     let deviceSessions = [];
     let deviceSessionsMeta = { connected: false, device: null, error: null };
     let isRunning = false;
@@ -1867,7 +1893,10 @@
     // --- API Calls ---
     async function refreshStatus() {
       try {
-        const res = await fetch('/api/status');
+        const archiveInput = document.getElementById('syncArchiveDir');
+        const archiveDir = archiveInput ? archiveInput.value.trim() : '';
+        const qs = archiveDir ? `?archive_dir=${encodeURIComponent(archiveDir)}` : '';
+        const res = await fetch(`/api/status${qs}`);
         const data = await res.json();
 
         // Populate Vision Environment
@@ -1909,9 +1938,11 @@
           adbText.innerText = 'ADB: Disconnected';
         }
 
-        // Populate Sessions
+        // Populate Sessions (Local logs/ + D:\Work\Android_logs)
         activeSessions = data.sessions || [];
-        document.getElementById('sessionCountText').innerText = `${activeSessions.length} Local Sessions`;
+        archiveSessions = data.archive_sessions || [];
+        const archBadge = archiveSessions.length > 0 ? ` · ${archiveSessions.length} Archive` : '';
+        document.getElementById('sessionCountText').innerText = `${activeSessions.length} Local${archBadge}`;
         populateSessionDropdowns();
 
         if (data.process) {
@@ -1956,6 +1987,7 @@
       syncScope.appendChild(new Option(latestDeviceLabel, 'latest'));
       syncScope.appendChild(new Option('📦 Latest N Sessions on Device', 'latest_n'));
       syncScope.appendChild(new Option('☑️ Pick Specific Sessions (Multi-Select)', 'custom'));
+      syncScope.appendChild(new Option('📁 Pick Specific Folder Path (--session-dir)', 'folder_path'));
       syncScope.appendChild(new Option('All Missing Sessions (Skip D: Archive)', 'all'));
 
       if (deviceSessions.length > 0) {
@@ -1976,25 +2008,35 @@
         localOnly.forEach(s => localGroup.appendChild(new Option(`${s} [Local Only]`, s)));
         syncScope.appendChild(localGroup);
       }
-      mcapSelect.innerHTML = '<option value="">Select a local session...</option>';
-      diagSelect.innerHTML = '<option value="">Select a local session...</option>';
-      searchSelect.innerHTML = '<option value="">All Sessions & App Runs</option>';
-      inspectSelect.innerHTML = '<option value="">Select a local session...</option>';
-      if (visionSelect) visionSelect.innerHTML = '<option value="">Select a local session...</option>';
-      if (visionEvalSelect) visionEvalSelect.innerHTML = '<option value="">Select a local session...</option>';
-      if (visionInjectSelect) visionInjectSelect.innerHTML = '<option value="">Select a local session...</option>';
-      if (visionBaselineSelect) visionBaselineSelect.innerHTML = '<option value="">Select a local session...</option>';
 
-      activeSessions.forEach(s => {
-        mcapSelect.appendChild(new Option(s, s));
-        diagSelect.appendChild(new Option(s, s));
-        searchSelect.appendChild(new Option(s, s));
-        inspectSelect.appendChild(new Option(s, s));
-        if (visionSelect) visionSelect.appendChild(new Option(s, s));
-        if (visionEvalSelect) visionEvalSelect.appendChild(new Option(s, s));
-        if (visionInjectSelect) visionInjectSelect.appendChild(new Option(s, s));
-        if (visionBaselineSelect) visionBaselineSelect.appendChild(new Option(s, s));
-      });
+      if (archiveSessions.length > 0) {
+        const archGroup = document.createElement('optgroup');
+        archGroup.label = `Archived on D: Drive (${archiveSessions.length})`;
+        archiveSessions.forEach(item => {
+          archGroup.appendChild(new Option(`${item.rel}`, `dir::${item.path}`));
+        });
+        syncScope.appendChild(archGroup);
+      }
+
+      populateTargetSessionSelect(mcapSelect, 'Select a session (local or D: archive)...');
+      populateTargetSessionSelect(diagSelect, 'Select a session (local or D: archive)...');
+      populateTargetSessionSelect(searchSelect, 'All Sessions & App Runs');
+      populateTargetSessionSelect(inspectSelect, 'Select a session (local or D: archive)...');
+      populateTargetSessionSelect(visionSelect, 'Select a session (local or D: archive)...');
+      populateTargetSessionSelect(visionEvalSelect, 'Select a session (local or D: archive)...');
+      populateTargetSessionSelect(visionInjectSelect, 'Select a session (local or D: archive)...');
+      populateTargetSessionSelect(visionBaselineSelect, 'Select a session (local or D: archive)...');
+
+      // Keep the Folder Path quick-pick select in sync too
+      const quickFolderSel = document.getElementById('syncArchiveFolderSelect');
+      if (quickFolderSel && archiveSessions.length > 0) {
+        const prevQuick = quickFolderSel.value;
+        quickFolderSel.innerHTML = `<option value="">Quick-pick archived folder (${archiveSessions.length} found)...</option>`;
+        archiveSessions.forEach(item => {
+          quickFolderSel.appendChild(new Option(`${item.rel}`, item.path));
+        });
+        if (prevQuick) quickFolderSel.value = prevQuick;
+      }
 
       if (prevSync && Array.from(syncScope.options).some(o => o.value === prevSync)) {
         syncScope.value = prevSync;
@@ -2010,6 +2052,33 @@
       if (prevVisionEval && visionEvalSelect) visionEvalSelect.value = prevVisionEval;
       if (prevVisionInject && visionInjectSelect) visionInjectSelect.value = prevVisionInject;
       if (prevVisionBaseline && visionBaselineSelect) visionBaselineSelect.value = prevVisionBaseline;
+    }
+
+    function populateTargetSessionSelect(selectEl, defaultLabel) {
+      if (!selectEl) return;
+      selectEl.innerHTML = `<option value="">${defaultLabel}</option>`;
+      if (activeSessions.length > 0) {
+        const localGroup = document.createElement('optgroup');
+        localGroup.label = `Local in logs/ (${activeSessions.length})`;
+        activeSessions.forEach(s => localGroup.appendChild(new Option(s, s)));
+        selectEl.appendChild(localGroup);
+      }
+      if (archiveSessions.length > 0) {
+        const archGroup = document.createElement('optgroup');
+        archGroup.label = `Archived on D: Drive (${archiveSessions.length})`;
+        archiveSessions.forEach(item => {
+          archGroup.appendChild(new Option(item.rel, item.path));
+        });
+        selectEl.appendChild(archGroup);
+      }
+    }
+
+    function resolveSessionDirArg(val) {
+      if (!val) return '';
+      if (/^[A-Za-z]:[\\/]/.test(val) || val.startsWith('/') || val.includes('\\') || val.includes('/')) {
+        return val;
+      }
+      return `logs/${val}`;
     }
 
     async function executeCommand(script, args) {
@@ -2054,10 +2123,83 @@
       const scope = document.getElementById('syncSessionScope').value;
       const nInput = document.getElementById('syncLatestN');
       const checklistGroup = document.getElementById('deviceChecklistGroup');
+      const folderGroup = document.getElementById('syncFolderPickerGroup');
       if (nInput) nInput.style.display = (scope === 'latest_n') ? 'block' : 'none';
       if (checklistGroup) {
         checklistGroup.style.display = (scope === 'custom' || (deviceSessions.length > 0 && scope === 'new_only')) ? 'flex' : 'none';
         checklistGroup.style.flexDirection = 'column';
+      }
+      if (folderGroup) {
+        folderGroup.style.display = (scope === 'folder_path') ? 'block' : 'none';
+        if (scope === 'folder_path') {
+          const inp = document.getElementById('syncCustomFolderPath');
+          if (inp && !inp.value) {
+            const saved = localStorage.getItem('roadsense_custom_folder') || '';
+            if (saved) inp.value = saved;
+          }
+          const sel = document.getElementById('syncArchiveFolderSelect');
+          if (sel && sel.options.length <= 1) {
+            refreshArchiveFolderList();
+          }
+        }
+      }
+    }
+
+    async function refreshArchiveFolderList() {
+      const sel = document.getElementById('syncArchiveFolderSelect');
+      const archiveInput = document.getElementById('syncArchiveDir');
+      const archiveDir = archiveInput ? archiveInput.value.trim() : '';
+      if (!sel) return;
+      sel.innerHTML = '<option value="">Scanning archived sessions...</option>';
+      try {
+        const qs = archiveDir ? `?archive_dir=${encodeURIComponent(archiveDir)}` : '';
+        const res = await fetch(`/api/archive_sessions${qs}`);
+        const data = await res.json();
+        const items = data.sessions || [];
+        sel.innerHTML = `<option value="">Quick-pick archived folder (${items.length} found)...</option>`;
+        items.forEach(item => {
+          sel.appendChild(new Option(`${item.rel}`, item.path));
+        });
+      } catch (err) {
+        sel.innerHTML = `<option value="">Error scanning archive: ${err}</option>`;
+      }
+    }
+
+    function onArchiveFolderSelected() {
+      const sel = document.getElementById('syncArchiveFolderSelect');
+      const inp = document.getElementById('syncCustomFolderPath');
+      if (sel && inp && sel.value) {
+        inp.value = sel.value;
+        localStorage.setItem('roadsense_custom_folder', sel.value);
+      }
+    }
+
+    async function browseCustomSessionFolder() {
+      const btn = document.getElementById('browseFolderBtn');
+      const inp = document.getElementById('syncCustomFolderPath');
+      const archiveInput = document.getElementById('syncArchiveDir');
+      const initialDir = (inp && inp.value.trim()) || (archiveInput && archiveInput.value.trim()) || '';
+      if (btn) {
+        btn.disabled = true;
+        btn.innerText = 'Opening...';
+      }
+      try {
+        const qs = initialDir ? `?initial_dir=${encodeURIComponent(initialDir)}` : '';
+        const res = await fetch(`/api/browse_folder${qs}`);
+        const data = await res.json();
+        if (data.selected && data.path && inp) {
+          inp.value = data.path;
+          localStorage.setItem('roadsense_custom_folder', data.path);
+        } else if (data.error) {
+          alert(`Folder picker failed: ${data.error}`);
+        }
+      } catch (err) {
+        alert(`Failed to open folder picker: ${err}`);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerText = '📂 Browse...';
+        }
       }
     }
 
@@ -2188,32 +2330,46 @@
       const archiveDir = (document.getElementById('syncArchiveDir')?.value || '').trim();
 
       const args = [];
-      if (mode === 'sync-only') args.push('--sync-only');
-      if (mode === 'process-only') args.push('--process-only');
-
-      if (scope === 'new_only') {
-        args.push('--new-only');
-        if (optForce) args.push('--force');
-      } else if (scope === 'latest') {
-        args.push('--latest');
-        if (optForce) args.push('--force');
-      } else if (scope === 'latest_n') {
-        const nVal = parseInt(document.getElementById('syncLatestN')?.value || '3', 10) || 3;
-        args.push('--latest-n', String(Math.max(1, nVal)));
-        if (optForce) args.push('--force');
-      } else if (scope === 'custom') {
-        const checked = Array.from(document.querySelectorAll('.device-session-cb:checked')).map(cb => cb.value);
-        if (checked.length === 0) {
-          alert('Please select at least one session in the Device Sessions checklist (or click Refresh Device).');
+      if (scope === 'folder_path') {
+        const folderPath = (document.getElementById('syncCustomFolderPath')?.value || '').trim().replace(/^["']|["']$/g, '');
+        if (!folderPath) {
+          alert('Please enter, browse, or quick-pick a session folder path (e.g. D:\\Work\\Android_logs\\SEPTEMBER\\session_20260911_141931).');
           return;
         }
-        args.push('--sessions', ...checked);
+        localStorage.setItem('roadsense_custom_folder', folderPath);
+        args.push('--process-only', '--session-dir', folderPath);
         if (optForce) args.push('--force');
-      } else if (scope !== 'all') {
-        args.push('--session', scope);
+      } else if (scope.startsWith('dir::')) {
+        args.push('--process-only', '--session-dir', scope.slice(5));
         if (optForce) args.push('--force');
       } else {
-        if (optForce) args.push('--force-all');
+        if (mode === 'sync-only') args.push('--sync-only');
+        if (mode === 'process-only') args.push('--process-only');
+
+        if (scope === 'new_only') {
+          args.push('--new-only');
+          if (optForce) args.push('--force');
+        } else if (scope === 'latest') {
+          args.push('--latest');
+          if (optForce) args.push('--force');
+        } else if (scope === 'latest_n') {
+          const nVal = parseInt(document.getElementById('syncLatestN')?.value || '3', 10) || 3;
+          args.push('--latest-n', String(Math.max(1, nVal)));
+          if (optForce) args.push('--force');
+        } else if (scope === 'custom') {
+          const checked = Array.from(document.querySelectorAll('.device-session-cb:checked')).map(cb => cb.value);
+          if (checked.length === 0) {
+            alert('Please select at least one session in the Device Sessions checklist (or click Refresh Device).');
+            return;
+          }
+          args.push('--sessions', ...checked);
+          if (optForce) args.push('--force');
+        } else if (scope !== 'all') {
+          args.push('--session', scope);
+          if (optForce) args.push('--force');
+        } else {
+          if (optForce) args.push('--force-all');
+        }
       }
 
       if (archiveDir) args.push('--archive-dir', archiveDir);
@@ -2234,7 +2390,7 @@
       const optFlip = document.getElementById('mcapOptFlip').checked;
       const hwAccel = document.getElementById('mcapHwAccel').value;
 
-      const args = [`logs/${sess}`];
+      const args = [resolveSessionDirArg(sess)];
       if (optNoVideo) args.push('--no-video');
       if (optFlip) args.push('--flip-video');
       if (hwAccel) args.push('--hwaccel', hwAccel);
@@ -2357,9 +2513,9 @@
         return;
       }
 
-      let targetArg = `logs/${sess}`;
+      let targetArg = resolveSessionDirArg(sess);
       if (tool === 'inspect_raw_uart.py') {
-        targetArg = `logs/${sess}/radar/radar_raw_stream.bin`;
+        targetArg = `${targetArg}/radar/radar_raw_stream.bin`;
       }
 
       executeCommand(`tools/${tool}`, [targetArg]);
@@ -2377,7 +2533,7 @@
       const optOpticalSizing = document.getElementById('visionOptOpticalSizing').checked;
       const confThreshold = document.getElementById('visionConfThreshold').value;
 
-      const args = [`logs/${sess}`];
+      const args = [resolveSessionDirArg(sess)];
       if (execMode === 'slice') {
         const sliceVal = document.getElementById('visionSliceFrames').value;
         if (sliceVal) args.push('-n', sliceVal);
@@ -2413,7 +2569,7 @@
       const solvePitch = document.getElementById('visionEvalSolvePitch').checked;
       const excludePerson = document.getElementById('visionEvalExcludePerson').checked;
 
-      const args = [`logs/${sess}`];
+      const args = [resolveSessionDirArg(sess)];
       if (gateM && parseFloat(gateM) !== 3.5) {
         args.push('-g', gateM);
       }
@@ -2443,7 +2599,7 @@
         return;
       }
       const standalone = document.getElementById('visionInjectStandalone').checked;
-      const args = [`logs/${sess}`];
+      const args = [resolveSessionDirArg(sess)];
       if (standalone) {
         args.push('--standalone');
       }
@@ -2458,7 +2614,7 @@
         return;
       }
       const mode = document.querySelector('input[name="baselineMode"]:checked').value;
-      const args = [`logs/${sess}`];
+      const args = [resolveSessionDirArg(sess)];
       if (mode === 'yolo') {
         args.push('-y');
       } else if (mode === 'depth_vits') {

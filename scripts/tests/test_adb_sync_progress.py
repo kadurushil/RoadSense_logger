@@ -105,6 +105,56 @@ class TestAdbSyncProgress(unittest.TestCase):
         self.assertIn("eta_s", parsed["sub"])
         self.assertIn("file_pct", parsed["sub"])
 
+    def test_resolve_session_target_dirs_supports_explicit_folders_and_archives(self):
+        """Verify explicit --session-dir paths, archive fallback lookup, and deduplication."""
+        import tempfile
+        from tools.sync_and_process_sessions import resolve_session_target_dirs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            logs_dir = os.path.join(tmp, "logs")
+            archive_root = os.path.join(tmp, "Android_logs")
+            archived_sep = os.path.join(archive_root, "Sep", "session_20260911_141931")
+            local_sess = os.path.join(logs_dir, "session_20261204_140147")
+            os.makedirs(archived_sep, exist_ok=True)
+            os.makedirs(local_sess, exist_ok=True)
+            with open(os.path.join(archived_sep, "session_metadata.json"), "w", encoding="utf-8") as f:
+                f.write("{}")
+
+            # 1. Explicit --session-dir with quotes & duplicate entry in --session
+            resolved, missing = resolve_session_target_dirs(
+                logs_dir=logs_dir,
+                explicit_dirs=[f'"{archived_sep}"'],
+                explicit_names=[archived_sep, "session_20261204_140147", "session_missing"],
+                archive_dirs=[archive_root],
+                process_only=True,
+            )
+            self.assertEqual(
+                resolved,
+                [os.path.abspath(archived_sep), os.path.abspath(local_sess)],
+            )
+            self.assertEqual(missing, ["session_missing"])
+
+            # 2. Session ID resolved from nested archive subfolder when process_only=True
+            resolved_arch, missing_arch = resolve_session_target_dirs(
+                logs_dir=logs_dir,
+                explicit_names=["session_20260911_141931"],
+                archive_dirs=[archive_root],
+                process_only=True,
+            )
+            self.assertEqual(resolved_arch, [os.path.abspath(archived_sep)])
+            self.assertEqual(missing_arch, [])
+
+            # 3. Renamed parent path in --session-dir recovers from archive index by session ID
+            stale_path = os.path.join(archive_root, "OLD_RENAMED_DIR", "session_20260911_141931")
+            resolved_reloc, missing_reloc = resolve_session_target_dirs(
+                logs_dir=logs_dir,
+                explicit_dirs=[stale_path],
+                archive_dirs=[archive_root],
+                process_only=True,
+            )
+            self.assertEqual(resolved_reloc, [os.path.abspath(archived_sep)])
+            self.assertEqual(missing_reloc, [])
+
 
 if __name__ == "__main__":
     unittest.main()
