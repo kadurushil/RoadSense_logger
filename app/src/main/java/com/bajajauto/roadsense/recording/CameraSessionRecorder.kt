@@ -71,6 +71,10 @@ class CameraSessionRecorder(
     private var videoFile: File? = null
     private var currentResolution: String = "720p"
     private val keyframeWriter = SyncKeyframeWriter()
+
+    fun setKeyframeWriteErrorListener(listener: ((sensor: String, message: String) -> Unit)?) {
+        keyframeWriter.onWriteError = listener
+    }
     private val timelineSummarySb = StringBuilder(160)
 
     /**

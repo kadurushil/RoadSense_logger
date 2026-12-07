@@ -31,6 +31,7 @@ class SessionTimelineWriter {
     companion object {
         private const val TAG = "SessionTimelineWriter"
         private const val BUFFER_SIZE = 32 * 1024 // 32 KB buffer
+        private const val PERIODIC_FLUSH_MS = 5_000L // Background-only periodic flush for crash durability
         const val TIMELINE_FILE_NAME = "session_timeline.csv"
         const val CSV_HEADER = "elapsed_realtime_ns,sensor,event,sequence_id,relative_path,summary\n"
     }
@@ -56,6 +57,14 @@ class SessionTimelineWriter {
     private var timelineFile: File? = null
     private var totalEntries: Long = 0L
 
+    @Volatile
+    var onWriteError: ((sensor: String, message: String) -> Unit)? = null
+
+    @Volatile
+    private var writeErrorReported: Boolean = false
+
+    private var lastFlushElapsedMs: Long = 0L
+
     /**
      * Starts writing the session timeline in the session directory.
      */
@@ -74,10 +83,16 @@ class SessionTimelineWriter {
             timelineFile = file
             bufferedWriter = writer
             totalEntries = 0L
+            lastFlushElapsedMs = android.os.SystemClock.elapsedRealtime()
+            writeErrorReported = false
             isWriterActive = true
             Log.i(TAG, "Session timeline opened at ${file.absolutePath}")
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to create timeline file", e)
+            AppLogger.e(TAG, "Failed to create timeline file", e)
+            if (!writeErrorReported) {
+                writeErrorReported = true
+                onWriteError?.invoke("TIMELINE", "Failed to open timeline CSV: ${e.message ?: "Exception"}")
+            }
         }
     }
 
@@ -103,9 +118,18 @@ class SessionTimelineWriter {
                 bufferedWriter?.let { writer ->
                     writer.write("$elapsedRealtimeNs,$sensor,$event,$sequenceId,$relativePath,$sanitizedSummary\n")
                     totalEntries++
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    if (nowMs - lastFlushElapsedMs >= PERIODIC_FLUSH_MS) {
+                        writer.flush()
+                        lastFlushElapsedMs = nowMs
+                    }
                 }
             } catch (e: IOException) {
-                Log.e(TAG, "Error writing timeline event", e)
+                AppLogger.e(TAG, "Error writing timeline event: ${e.message}", e)
+                if (!writeErrorReported) {
+                    writeErrorReported = true
+                    onWriteError?.invoke("TIMELINE", "Timeline CSV write error: ${e.message ?: "IOException"}")
+                }
             }
         }
     }
@@ -125,7 +149,7 @@ class SessionTimelineWriter {
                 bufferedWriter?.close()
                 Log.i(TAG, "Session timeline closed. Total synchronized events: $count")
             } catch (e: IOException) {
-                Log.e(TAG, "Error closing timeline writer", e)
+                AppLogger.e(TAG, "Error closing timeline writer", e)
             } finally {
                 bufferedWriter = null
                 timelineFile = null

@@ -23,6 +23,7 @@ class SyncKeyframeWriter {
     companion object {
         private const val TAG = "SyncKeyframeWriter"
         private const val BUFFER_SIZE = 32 * 1024 // 32 KB buffer
+        private const val PERIODIC_FLUSH_MS = 5_000L // Background-only periodic flush for crash durability
         const val KEYFRAMES_CSV_NAME = "sync_keyframes.csv"
     }
 
@@ -46,6 +47,14 @@ class SyncKeyframeWriter {
     private var bufferedWriter: BufferedWriter? = null
     private var targetFile: File? = null
     private var totalKeyframesWritten = 0L
+
+    @Volatile
+    var onWriteError: ((sensor: String, message: String) -> Unit)? = null
+
+    @Volatile
+    private var writeErrorReported: Boolean = false
+
+    private var lastFlushElapsedMs: Long = 0L
 
     /**
      * Prepares and opens `sync/sync_keyframes.csv` within the session's sync directory.
@@ -72,10 +81,16 @@ class SyncKeyframeWriter {
             targetFile = file
             bufferedWriter = writer
             totalKeyframesWritten = 0L
+            lastFlushElapsedMs = android.os.SystemClock.elapsedRealtime()
+            writeErrorReported = false
             isWriterActive = true
             Log.i(TAG, "SyncKeyframeWriter started at ${file.absolutePath}")
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to initialize SyncKeyframeWriter", e)
+            AppLogger.e(TAG, "Failed to initialize SyncKeyframeWriter", e)
+            if (!writeErrorReported) {
+                writeErrorReported = true
+                onWriteError?.invoke("KEYFRAMES", "Failed to open keyframes CSV: ${e.message ?: "Exception"}")
+            }
         }
     }
 
@@ -92,9 +107,18 @@ class SyncKeyframeWriter {
                 bufferedWriter?.let { writer ->
                     writer.write(keyframe.toCsvRow())
                     totalKeyframesWritten++
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    if (nowMs - lastFlushElapsedMs >= PERIODIC_FLUSH_MS) {
+                        writer.flush()
+                        lastFlushElapsedMs = nowMs
+                    }
                 }
             } catch (e: IOException) {
-                Log.e(TAG, "Error writing keyframe ${keyframe.keyframeId} to CSV", e)
+                AppLogger.e(TAG, "Error writing keyframe ${keyframe.keyframeId} to CSV: ${e.message}", e)
+                if (!writeErrorReported) {
+                    writeErrorReported = true
+                    onWriteError?.invoke("KEYFRAMES", "Keyframe CSV write error: ${e.message ?: "IOException"}")
+                }
             }
         }
     }
@@ -114,7 +138,7 @@ class SyncKeyframeWriter {
                 bufferedWriter?.close()
                 Log.i(TAG, "SyncKeyframeWriter closed. Total keyframes saved: $count")
             } catch (e: IOException) {
-                Log.e(TAG, "Error closing SyncKeyframeWriter", e)
+                AppLogger.e(TAG, "Error closing SyncKeyframeWriter", e)
             } finally {
                 bufferedWriter = null
                 targetFile = null

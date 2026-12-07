@@ -7,7 +7,7 @@ import android.os.PowerManager
 /**
  * Thermal severity tiers derived from Android PowerManager Thermal API (API 29+)
  * with battery-temperature fallback for older HALs.
- * Policy: warn + log only (never alters camera preview or recording UX unexpectedly).
+ * Policy: warns at MODERATE/SEVERE and authorizes graceful auto-stop at CRITICAL or sustained >= 48°C.
  */
 enum class ThermalSeverity(val hudTag: String, val rank: Int) {
     NOMINAL("", 0),
@@ -75,6 +75,12 @@ class ThermalMonitor(
     companion object {
         const val BATTERY_WARN_TEMP_C = 40.0f
         const val BATTERY_SEVERE_TEMP_C = 45.0f
+        const val BATTERY_CRITICAL_TEMP_C = 48.0f
+        const val SUSTAINED_CRITICAL_TEMP_TICKS = 2 // 2 x 10s polls = 20s sustained >= 48°C
+
+        const val BATTERY_WARN_LOW_PCT = 15
+        const val BATTERY_CRITICAL_STOP_PCT = 6
+        const val BATTERY_HARD_FLOOR_PCT = 4
 
         fun classify(pmThermalStatus: Int?, batteryTempC: Float): ThermalSeverity {
             val pmSeverity = when (pmThermalStatus) {
@@ -91,6 +97,31 @@ class ThermalMonitor(
                 else -> ThermalSeverity.NOMINAL
             }
             return if (pmSeverity.rank >= batSeverity.rank) pmSeverity else batSeverity
+        }
+
+        /**
+         * Returns true when active recording should gracefully stop and save MP4 before OS thermal eviction.
+         */
+        fun shouldAutoStopForThermal(
+            severity: ThermalSeverity,
+            batteryTempC: Float,
+            sustainedCriticalTempTicks: Int
+        ): Boolean {
+            return severity == ThermalSeverity.CRITICAL ||
+                (batteryTempC >= BATTERY_CRITICAL_TEMP_C && sustainedCriticalTempTicks >= SUSTAINED_CRITICAL_TEMP_TICKS)
+        }
+
+        /**
+         * Returns true when battery level is low enough that Samsung HAL / OS power loss risks corrupting MP4.
+         * Expects a valid [batteryPct] > 0 (ignores 0 before first sticky broadcast read).
+         */
+        fun shouldAutoStopForBattery(
+            batteryPct: Int,
+            isCharging: Boolean
+        ): Boolean {
+            if (batteryPct <= 0) return false
+            if (batteryPct <= BATTERY_HARD_FLOOR_PCT) return true
+            return !isCharging && batteryPct <= BATTERY_CRITICAL_STOP_PCT
         }
     }
 }

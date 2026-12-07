@@ -29,6 +29,7 @@ class GnssSessionRecorder(
     companion object {
         private const val TAG = "GnssSessionRecorder"
         private const val BUFFER_SIZE = 16 * 1024 // 16 KB buffer
+        private const val PERIODIC_FLUSH_MS = 2_000L // Background-only periodic flush for crash durability
         const val GNSS_DIR_NAME = "gnss"
         const val GNSS_CSV_NAME = "gnss_fixes.csv"
         const val GNSS_NMEA_NAME = "gnss_raw.nmea"
@@ -62,6 +63,14 @@ class GnssSessionRecorder(
     private var nmeaWriter: BufferedWriter? = null
     private var gnssFile: File? = null
 
+    @Volatile
+    var onWriteError: ((sensor: String, message: String) -> Unit)? = null
+
+    @Volatile
+    private var writeErrorReported: Boolean = false
+
+    private var lastFlushElapsedMs: Long = 0L
+
     /**
      * Starts GNSS recording within the provided session folder.
      * Creates the `gnss/` subfolder if it does not already exist and writes the CSV header.
@@ -91,12 +100,18 @@ class GnssSessionRecorder(
             nmeaWriter = nWriter
             gnssFile = file
             _fixesRecorded.value = 0L
+            lastFlushElapsedMs = android.os.SystemClock.elapsedRealtime()
+            writeErrorReported = false
             isRecordingActive = true
             _isRecording.value = true
 
             Log.i(TAG, "Started GNSS recording to ${file.absolutePath} (raw NMEA: ${nmeaFile.name})")
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to start GNSS recording", e)
+            AppLogger.e(TAG, "Failed to start GNSS recording", e)
+            if (!writeErrorReported) {
+                writeErrorReported = true
+                onWriteError?.invoke("GNSS", "Failed to open GNSS CSV: ${e.message ?: "Exception"}")
+            }
         }
     }
 
@@ -116,6 +131,13 @@ class GnssSessionRecorder(
                     _fixesRecorded.value = count
                     activeSession?.totalGnssFixes = count
 
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    if (nowMs - lastFlushElapsedMs >= PERIODIC_FLUSH_MS) {
+                        writer.flush()
+                        nmeaWriter?.flush()
+                        lastFlushElapsedMs = nowMs
+                    }
+
                     sessionManager?.recordTimelineEvent(
                         elapsedRealtimeNs = fix.elapsedRealtimeNs,
                         sensor = "GNSS",
@@ -134,7 +156,11 @@ class GnssSessionRecorder(
                     )
                 }
             } catch (e: IOException) {
-                Log.e(TAG, "Error writing GNSS fix to CSV", e)
+                AppLogger.e(TAG, "Error writing GNSS fix to CSV: ${e.message}", e)
+                if (!writeErrorReported) {
+                    writeErrorReported = true
+                    onWriteError?.invoke("GNSS", "GNSS disk write error: ${e.message ?: "IOException"}")
+                }
             }
         }
     }
@@ -156,7 +182,11 @@ class GnssSessionRecorder(
                     }
                 }
             } catch (e: IOException) {
-                Log.e(TAG, "Error writing raw NMEA sentence", e)
+                AppLogger.e(TAG, "Error writing raw NMEA sentence: ${e.message}", e)
+                if (!writeErrorReported) {
+                    writeErrorReported = true
+                    onWriteError?.invoke("GNSS", "GNSS NMEA write error: ${e.message ?: "IOException"}")
+                }
             }
         }
     }
@@ -179,7 +209,7 @@ class GnssSessionRecorder(
                 nmeaWriter?.close()
                 Log.i(TAG, "Stopped GNSS recording. Total fixes written: $count")
             } catch (e: IOException) {
-                Log.e(TAG, "Error closing GNSS writers", e)
+                AppLogger.e(TAG, "Error closing GNSS writers", e)
             } finally {
                 csvWriter = null
                 nmeaWriter = null

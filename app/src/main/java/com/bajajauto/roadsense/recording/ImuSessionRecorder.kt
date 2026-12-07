@@ -43,6 +43,7 @@ class ImuSessionRecorder(
         const val IMU_CSV_NAME = "imu_frames.csv"
         private const val TIMELINE_SYNC_INTERVAL_FRAMES = 500L // Periodic timeline anchor every 5s @ 100 Hz
         private const val UI_EMIT_FRAME_INTERVAL = 20L // Throttle StateFlow updates to ~5 Hz (every 20 frames @ 104 Hz)
+        private const val PERIODIC_FLUSH_MS = 5_000L // Background-only periodic flush for crash durability
     }
 
     private val ringBuffer = ImuRingBuffer(capacity = 4096)
@@ -62,6 +63,12 @@ class ImuSessionRecorder(
 
     @Volatile
     private var totalFramesWritten: Long = 0L
+
+    @Volatile
+    var onWriteError: ((sensor: String, message: String) -> Unit)? = null
+
+    @Volatile
+    private var writeErrorReported: Boolean = false
 
     /**
      * Starts IMU recording within the provided session directory.
@@ -84,6 +91,7 @@ class ImuSessionRecorder(
             _framesRecorded.value = 0L
             ringBuffer.reset()
             frameSequenceCounter.set(0L)
+            writeErrorReported = false
             isRecordingActive = true
             _isRecording.value = true
 
@@ -107,8 +115,9 @@ class ImuSessionRecorder(
                 }
                 ringBuffer.consumerThread = Thread.currentThread()
 
-                var writer: BufferedWriter? = null
-                val sb = StringBuilder(128)
+                    var writer: BufferedWriter? = null
+                    val sb = StringBuilder(128)
+                    var lastFlushElapsedMs = SystemClock.elapsedRealtime()
 
                 try {
                     writer = BufferedWriter(FileWriter(file, true), BUFFER_SIZE)
@@ -144,11 +153,23 @@ class ImuSessionRecorder(
                                 )
                             }
                         }
+
+                        val nowMs = SystemClock.elapsedRealtime()
+                        if (nowMs - lastFlushElapsedMs >= PERIODIC_FLUSH_MS) {
+                            writer.flush()
+                            lastFlushElapsedMs = nowMs
+                        }
                     }
 
                     writer.flush()
                 } catch (e: IOException) {
-                    AppLogger.e(TAG, "Error in IMU worker write loop", e)
+                    AppLogger.e(TAG, "Fatal IOException in IMU worker write loop: ${e.message}", e)
+                    isRecordingActive = false
+                    _isRecording.value = false
+                    if (!writeErrorReported) {
+                        writeErrorReported = true
+                        onWriteError?.invoke("IMU", "IMU disk write error: ${e.message ?: "IOException"}")
+                    }
                 } finally {
                     try {
                         writer?.flush()
@@ -167,6 +188,10 @@ class ImuSessionRecorder(
             AppLogger.e(TAG, "Failed to start IMU recording", e)
             isRecordingActive = false
             _isRecording.value = false
+            if (!writeErrorReported) {
+                writeErrorReported = true
+                onWriteError?.invoke("IMU", "Failed to open IMU file: ${e.message ?: "IOException"}")
+            }
         }
     }
 
@@ -228,6 +253,9 @@ class ImuSessionRecorder(
             linAx = linAx, linAy = linAy, linAz = linAz
         )
     }
+
+    /** Returns total IMU frames dropped due to ring-buffer saturation during this session. */
+    fun droppedFramesCount(): Long = ringBuffer.droppedFrames
 
     /**
      * Flushes buffered writes, waits for the worker thread to drain remaining slots, and finalizes session.
