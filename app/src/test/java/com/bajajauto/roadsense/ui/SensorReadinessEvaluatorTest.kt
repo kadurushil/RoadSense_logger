@@ -5,9 +5,13 @@ import com.bajajauto.roadsense.camera.CameraEngineState
 import com.bajajauto.roadsense.camera.CameraResolution
 import com.bajajauto.roadsense.canedge.model.CanedgeHudPhase
 import com.bajajauto.roadsense.canedge.model.CanedgeSyncStats
+import com.bajajauto.roadsense.diagnostics.ThermalSeverity
 import com.bajajauto.roadsense.gnss.GnssFix
 import com.bajajauto.roadsense.gnss.GnssState
+import com.bajajauto.roadsense.recording.StorageHealth
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SensorReadinessEvaluatorTest {
@@ -179,5 +183,40 @@ class SensorReadinessEvaluatorTest {
                 )
             )
         )
+    }
+
+    @Test
+    fun evaluatePowerAndPreflightDiscourageAt6PctBatteryAndAutoPromptOnlyOnDegradedState() {
+        // <= 6% battery discharging -> RED & hard-blocked
+        assertEquals(SensorHudTone.RED, SensorReadinessEvaluator.evaluatePower(6, isCharging = false, ThermalSeverity.NOMINAL))
+        val lowBatGate = SensorReadinessEvaluator.evaluatePreflightOverall(
+            radarTone = SensorHudTone.GREEN,
+            gpsTone = SensorHudTone.GREEN,
+            cameraState = CameraEngineState.Standby,
+            imuTone = SensorHudTone.YELLOW,
+            storageHealth = StorageHealth.OK,
+            batteryPct = 6,
+            isCharging = false,
+            thermalSeverity = ThermalSeverity.NOMINAL
+        )
+        assertTrue(lowBatGate.isHardBlocked)
+        assertTrue(lowBatGate.shouldAutoPrompt)
+        assertEquals(SensorHudTone.RED, lowBatGate.tone)
+
+        // All green + standby IMU/Camera -> FLIGHT READY and no intrusive auto-prompt
+        val cleanReady = SensorReadinessEvaluator.evaluatePreflightOverall(
+            radarTone = SensorHudTone.GREEN,
+            gpsTone = SensorHudTone.GREEN,
+            cameraState = CameraEngineState.Standby,
+            imuTone = SensorHudTone.YELLOW,
+            storageHealth = StorageHealth.OK,
+            batteryPct = 75,
+            isCharging = false,
+            thermalSeverity = ThermalSeverity.NOMINAL
+        )
+        assertEquals("FLIGHT READY", cleanReady.label)
+        assertEquals(SensorHudTone.GREEN, cleanReady.tone)
+        assertFalse(cleanReady.isHardBlocked)
+        assertFalse(cleanReady.shouldAutoPrompt)
     }
 }

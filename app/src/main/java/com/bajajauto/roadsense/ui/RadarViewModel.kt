@@ -108,6 +108,7 @@ data class LiveMetricsSnapshot(
     val accuracyMeters: Float = 0.0f,
     val batteryPct: Int = 0,
     val batteryTempC: Float = 0.0f,
+    val isCharging: Boolean = false,
     val cpuUsagePct: Int = 0,
     val cpuTempC: Float? = null,
     val syncGrade: String = "IDLE",
@@ -130,6 +131,13 @@ data class LiveMetricsSnapshot(
     ),
     val thermalSeverity: ThermalSeverity = ThermalSeverity.NOMINAL,
     val storageStatus: StorageStatus = StorageStatus(-1L, StorageHealth.OK)
+)
+
+@Immutable
+data class LiveSessionAlert(
+    val category: String,
+    val message: String,
+    val isCritical: Boolean = true
 )
 
 @Immutable
@@ -378,6 +386,22 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     private val _batteryTempC = MutableStateFlow(0.0f)
     val batteryTempC: StateFlow<Float> = _batteryTempC.asStateFlow()
 
+    private val _isCharging = MutableStateFlow(false)
+    val isCharging: StateFlow<Boolean> = _isCharging.asStateFlow()
+
+    private val _isBatteryOptimizationIgnored = MutableStateFlow(true)
+    val isBatteryOptimizationIgnored: StateFlow<Boolean> = _isBatteryOptimizationIgnored.asStateFlow()
+
+    fun refreshBatteryOptimizationStatus() {
+        val ignored = try {
+            val pm = getApplication<Application>().getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+            pm?.isIgnoringBatteryOptimizations(getApplication<Application>().packageName) ?: true
+        } catch (_: Exception) {
+            true
+        }
+        _isBatteryOptimizationIgnored.value = ignored
+    }
+
     private val _cpuUsagePct = MutableStateFlow(0)
     val cpuUsagePct: StateFlow<Int> = _cpuUsagePct.asStateFlow()
 
@@ -390,7 +414,21 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     private val _storageAlert = MutableStateFlow<String?>(null)
     val storageAlert: StateFlow<String?> = _storageAlert.asStateFlow()
 
+    private val _activeSessionAlert = MutableStateFlow<LiveSessionAlert?>(null)
+    val activeSessionAlert: StateFlow<LiveSessionAlert?> = _activeSessionAlert.asStateFlow()
+
+    private fun publishSessionAlert(category: String, message: String, isCritical: Boolean = true) {
+        _storageAlert.value = message
+        _activeSessionAlert.value = LiveSessionAlert(category, message, isCritical)
+    }
+
     fun dismissStorageAlert() {
+        _storageAlert.value = null
+        _activeSessionAlert.value = null
+    }
+
+    fun dismissActiveSessionAlert() {
+        _activeSessionAlert.value = null
         _storageAlert.value = null
     }
 
@@ -522,12 +560,48 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val sessionLifecycleLock = Any()
+    private val alertFeedback = com.bajajauto.roadsense.diagnostics.LoggerAlertFeedback()
+    private val healthWatchdog = com.bajajauto.roadsense.recording.RecordingHealthWatchdog()
     @Volatile private var isAutoStoppingForStorage = false
+    @Volatile private var isAutoStoppingForPowerOrThermal = false
     @Volatile private var lowStorageWarnLoggedInSession = false
+    @Volatile private var lowBatteryWarnLoggedInSession = false
+    @Volatile private var severeThermalWarnLoggedInSession = false
+    @Volatile private var sustainedCriticalTempTicks = 0
+    @Volatile private var hasValidBatteryReading = false
+    @Volatile private var isBatteryCharging = false
+    @Volatile private var gnssHadSatLockInSession = false
+    @Volatile private var activeRecordingStartedMs = 0L
     @Volatile private var currentStorageStatus = StorageStatus(-1L, StorageHealth.OK)
     @Volatile private var currentThermalSeverity = ThermalSeverity.NOMINAL
     @Volatile private var peakThermalSeverity = ThermalSeverity.NOMINAL
     @Volatile private var peakBatteryTempC = 0f
+
+    private fun triggerPowerOrThermalAutoStop(
+        category: String,
+        timelineEvent: String,
+        bannerMessage: String,
+        warningText: String,
+        summaryDetail: String
+    ) {
+        if (isAutoStoppingForPowerOrThermal || sessionRecorder.currentSession == null) return
+        isAutoStoppingForPowerOrThermal = true
+        publishSessionAlert(category, bannerMessage, isCritical = true)
+        recordSessionWarning(warningText)
+        com.bajajauto.roadsense.logging.AppLogger.e(category, "$timelineEvent: $bannerMessage")
+        sessionManager.recordTimelineEvent(
+            elapsedRealtimeNs = SystemClock.elapsedRealtimeNanos(),
+            sensor = "SYSTEM",
+            event = timelineEvent,
+            sequenceId = 0L,
+            relativePath = "camera/camera_video.mp4",
+            summary = summaryDetail
+        )
+        alertFeedback.playAlertChime(isCritical = true, bypassCooldown = true)
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            stopSessionRecording()
+        }
+    }
 
     private val thermalMonitor = ThermalMonitor(application) { severity, pmStatus ->
         if (severity.rank > peakThermalSeverity.rank && sessionRecorder.currentSession != null) {
@@ -550,6 +624,24 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
             if (severity.rank >= ThermalSeverity.MODERATE.rank) {
                 recordSessionWarning("Thermal ${severity.name}")
             }
+            if (severity == ThermalSeverity.SEVERE && !severeThermalWarnLoggedInSession) {
+                severeThermalWarnLoggedInSession = true
+                publishSessionAlert(
+                    "THERMAL",
+                    "High thermal load (${severity.name}) — monitor device temperature",
+                    isCritical = false
+                )
+                alertFeedback.playAlertChime(isCritical = false)
+            }
+            if (severity == ThermalSeverity.CRITICAL) {
+                triggerPowerOrThermalAutoStop(
+                    category = "THERMAL",
+                    timelineEvent = "THERMAL_AUTO_STOP",
+                    bannerMessage = "Thermal CRITICAL — stopping & saving MP4 cleanly",
+                    warningText = "Thermal CRITICAL auto-stop",
+                    summaryDetail = "severity=${severity.name};pmStatus=$pmStatus"
+                )
+            }
         }
         currentThermalSeverity = severity
     }
@@ -561,6 +653,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var gnssFixesThisSec = 0
     @Volatile private var radarWasConnectedInSession = false
     @Volatile private var radarStreamActiveInSession = false
+    @Volatile private var isFgsInCanSyncMode = false
 
     init {
         // Sync baud rate from connection manager to packet assembler for accurate SOF physical byte timing
@@ -576,10 +669,56 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
             emergencyFlushActiveSession()
         }
 
+        val writeErrorHandler: (String, String) -> Unit = { sensor, errMsg ->
+            val activeSession = sessionRecorder.currentSession
+            if (activeSession != null) {
+                publishSessionAlert("DISK_$sensor", errMsg, isCritical = true)
+                recordSessionWarning(errMsg)
+                sessionManager.recordTimelineEvent(
+                    elapsedRealtimeNs = SystemClock.elapsedRealtimeNanos(),
+                    sensor = sensor,
+                    event = "DISK_WRITE_ERROR",
+                    sequenceId = 0L,
+                    relativePath = "session_debug.log",
+                    summary = "error=$errMsg"
+                )
+                alertFeedback.playAlertChime(isCritical = true)
+                if (sensor == "RADAR" || sensor == "IMU") {
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        stopSessionRecording()
+                    }
+                }
+            }
+        }
+        sessionRecorder.onWriteError = writeErrorHandler
+        imuSessionRecorder.onWriteError = writeErrorHandler
+        gnssSessionRecorder.onWriteError = writeErrorHandler
+        sessionManager.setTimelineWriteErrorListener(writeErrorHandler)
+        cameraSessionRecorder.setKeyframeWriteErrorListener(writeErrorHandler)
+
+        cameraEngine.onRecorderInfoListener = { infoMsg ->
+            val activeSession = sessionRecorder.currentSession
+            if (activeSession != null) {
+                publishSessionAlert("CAMERA", infoMsg, isCritical = false)
+                recordSessionWarning(infoMsg)
+                alertFeedback.playAlertChime(isCritical = false)
+                sessionManager.recordTimelineEvent(
+                    elapsedRealtimeNs = SystemClock.elapsedRealtimeNanos(),
+                    sensor = "CAMERA",
+                    event = "RECORDER_INFO",
+                    sequenceId = 0L,
+                    relativePath = "camera/camera_video.mp4",
+                    summary = "info=$infoMsg"
+                )
+            }
+        }
+
         cameraEngine.onRecorderErrorListener = { errMsg ->
             val activeSession = sessionRecorder.currentSession
             if (activeSession != null) {
+                publishSessionAlert("CAMERA", errMsg, isCritical = true)
                 recordSessionWarning("Camera recorder error: $errMsg")
+                alertFeedback.playAlertChime(isCritical = true)
                 sessionManager.recordTimelineEvent(
                     elapsedRealtimeNs = SystemClock.elapsedRealtimeNanos(),
                     sensor = "CAMERA",
@@ -708,6 +847,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                             val scale = bIntent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1)
                             if (level >= 0 && scale > 0) {
                                 batPct = (level * 100 / scale.toFloat()).toInt()
+                                hasValidBatteryReading = true
                                 if (_batteryPct.value != batPct) _batteryPct.value = batPct
                             }
                             val tempTenths = bIntent.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0)
@@ -715,18 +855,56 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                                 batTemp = tempTenths / 10.0f
                                 if (_batteryTempC.value != batTemp) _batteryTempC.value = batTemp
                             }
+                            val bStatus = bIntent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+                            val bPlugged = bIntent.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0)
+                            val charging = (bPlugged != 0) ||
+                                bStatus == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+                                bStatus == android.os.BatteryManager.BATTERY_STATUS_FULL
+                            isBatteryCharging = charging
+                            if (_isCharging.value != charging) _isCharging.value = charging
                         }
                     } catch (_: Exception) {}
+
+                    sustainedCriticalTempTicks = if (batTemp >= ThermalMonitor.BATTERY_CRITICAL_TEMP_C) {
+                        sustainedCriticalTempTicks + 1
+                    } else {
+                        0
+                    }
 
                     diskStatus = StorageGuard.evaluate(StorageGuard.queryFreeMb(sessionManager.sessionsBaseDir))
                     currentStorageStatus = diskStatus
                     val activeRecSession = sessionRecorder.currentSession
                     if (activeRecSession != null) {
+                        if (hasValidBatteryReading && ThermalMonitor.shouldAutoStopForBattery(batPct, isBatteryCharging)) {
+                            triggerPowerOrThermalAutoStop(
+                                category = "BATTERY",
+                                timelineEvent = "BATTERY_AUTO_STOP",
+                                bannerMessage = "Battery critical (${batPct}%) — stopping & saving MP4 cleanly",
+                                warningText = "Battery critical auto-stop (${batPct}%)",
+                                summaryDetail = "batteryPct=$batPct;charging=$isBatteryCharging"
+                            )
+                        } else if (hasValidBatteryReading && !isBatteryCharging && batPct in 1..ThermalMonitor.BATTERY_WARN_LOW_PCT && !lowBatteryWarnLoggedInSession) {
+                            lowBatteryWarnLoggedInSession = true
+                            val warnMsg = "Low battery (${batPct}%) — connect charger (auto-stops at ${ThermalMonitor.BATTERY_CRITICAL_STOP_PCT}%)"
+                            publishSessionAlert("BATTERY", warnMsg, isCritical = false)
+                            recordSessionWarning("Low battery (${batPct}%)")
+                            com.bajajauto.roadsense.logging.AppLogger.w("Battery", "BATTERY_LOW_WARN: $batPct%")
+                            sessionManager.recordTimelineEvent(
+                                elapsedRealtimeNs = SystemClock.elapsedRealtimeNanos(),
+                                sensor = "SYSTEM",
+                                event = "BATTERY_LOW_WARN",
+                                sequenceId = 0L,
+                                relativePath = "session_debug.log",
+                                summary = "batteryPct=$batPct"
+                            )
+                            alertFeedback.playAlertChime(isCritical = false)
+                        }
+
                         when (diskStatus.health) {
                             StorageHealth.LOW_WARN -> {
                                 if (!lowStorageWarnLoggedInSession) {
                                     lowStorageWarnLoggedInSession = true
-                                    _storageAlert.value = "Low storage warning: ${diskStatus.freeMb} MB free (< 1.5 GB)"
+                                    publishSessionAlert("STORAGE", "Low storage warning: ${diskStatus.freeMb} MB free (< 1.5 GB)", isCritical = false)
                                     recordSessionWarning("Low storage (${diskStatus.freeMb} MB free)")
                                     com.bajajauto.roadsense.logging.AppLogger.w("Storage", "LOW_STORAGE_WARN: ${diskStatus.freeMb} MB free")
                                     sessionManager.recordTimelineEvent(
@@ -737,12 +915,13 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                                         relativePath = "session_debug.log",
                                         summary = "freeMb=${diskStatus.freeMb}"
                                     )
+                                    alertFeedback.playAlertChime(isCritical = false)
                                 }
                             }
                             StorageHealth.CRITICAL_STOP -> {
                                 if (!isAutoStoppingForStorage) {
                                     isAutoStoppingForStorage = true
-                                    _storageAlert.value = "Storage critical (${diskStatus.freeMb} MB < 500 MB) — stopping & saving MP4 cleanly"
+                                    publishSessionAlert("STORAGE", "Storage critical (${diskStatus.freeMb} MB < 500 MB) — stopping & saving MP4 cleanly", isCritical = true)
                                     recordSessionWarning("Storage critical auto-stop (${diskStatus.freeMb} MB)")
                                     com.bajajauto.roadsense.logging.AppLogger.e("Storage", "CRITICAL_AUTO_STOP: ${diskStatus.freeMb} MB free")
                                     sessionManager.recordTimelineEvent(
@@ -753,6 +932,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                                         relativePath = "camera/camera_video.mp4",
                                         summary = "freeMb=${diskStatus.freeMb}"
                                     )
+                                    alertFeedback.playAlertChime(isCritical = true, bypassCooldown = true)
                                     viewModelScope.launch(Dispatchers.Main.immediate) {
                                         stopSessionRecording()
                                     }
@@ -763,7 +943,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // 3. Hardware CPU temperature & live thermal severity (warn + log only)
+                // 3. Hardware CPU temperature & live thermal severity (warn at SEVERE/45C, auto-stop at CRITICAL/48C sustained)
                 var cTemp = _cpuTempC.value
                 if (cpuTempSupported) {
                     try {
@@ -803,6 +983,24 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                 if (sessionRecorder.currentSession != null) {
                     if (resolvedTherm.rank > peakThermalSeverity.rank) peakThermalSeverity = resolvedTherm
                     if (batTemp > peakBatteryTempC) peakBatteryTempC = batTemp
+                    if (resolvedTherm == ThermalSeverity.SEVERE && !severeThermalWarnLoggedInSession) {
+                        severeThermalWarnLoggedInSession = true
+                        publishSessionAlert(
+                            "THERMAL",
+                            "High thermal load (${resolvedTherm.name}, ${String.format(Locale.US, "%.1f", batTemp)}°C) — monitor cooling",
+                            isCritical = false
+                        )
+                        alertFeedback.playAlertChime(isCritical = false)
+                    }
+                    if (ThermalMonitor.shouldAutoStopForThermal(resolvedTherm, batTemp, sustainedCriticalTempTicks)) {
+                        triggerPowerOrThermalAutoStop(
+                            category = "THERMAL",
+                            timelineEvent = "THERMAL_AUTO_STOP",
+                            bannerMessage = "Thermal limit (${resolvedTherm.name}, ${String.format(Locale.US, "%.1f", batTemp)}°C) — stopping & saving MP4 cleanly",
+                            warningText = "Thermal critical auto-stop (${String.format(Locale.US, "%.1f", batTemp)}°C)",
+                            summaryDetail = "severity=${resolvedTherm.name};batTempC=$batTemp;sustainedTicks=$sustainedCriticalTempTicks"
+                        )
+                    }
                 }
                 tickCount++
 
@@ -821,6 +1019,59 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                     if (rHz > 0f) {
                         radarStreamActiveInSession = true
                     }
+                    if (GnssLocationManager.hasTrueSatelliteLock(fix?.provider, fix?.satellitesUsed ?: 0, gHz)) {
+                        gnssHadSatLockInSession = true
+                    }
+
+                    val elapsedRecSec = if (activeRecordingStartedMs > 0L) {
+                        ((SystemClock.elapsedRealtime() - activeRecordingStartedMs) / 1000L).coerceAtLeast(0L)
+                    } else 0L
+                    val watchdogEvents = healthWatchdog.evaluateTick(
+                        com.bajajauto.roadsense.recording.RecordingHealthWatchdog.HeartbeatInput(
+                            elapsedRecordingSec = elapsedRecSec,
+                            cameraExpected = cameraEngine.hasCameraPermission(),
+                            cameraFps = cFps,
+                            radarExpected = radarWasConnectedInSession,
+                            radarConnectedNow = rConnState is RadarConnectionState.Connected,
+                            radarHz = rHz,
+                            imuExpected = true,
+                            imuHz = iHz,
+                            gnssHadSatLock = gnssHadSatLockInSession,
+                            gnssHz = gHz
+                        )
+                    )
+                    for (evt in watchdogEvents) {
+                        if (evt.isRecovered) {
+                            com.bajajauto.roadsense.logging.AppLogger.i("Watchdog", "${evt.sensor}_RECOVERED: ${evt.message}")
+                            sessionManager.recordTimelineEvent(
+                                elapsedRealtimeNs = SystemClock.elapsedRealtimeNanos(),
+                                sensor = evt.sensor,
+                                event = "STREAM_RECOVERED",
+                                sequenceId = elapsedRecSec,
+                                relativePath = "session_debug.log",
+                                summary = evt.message
+                            )
+                            if (_activeSessionAlert.value?.category == evt.sensor) {
+                                dismissActiveSessionAlert()
+                            }
+                        } else {
+                            val isCrit = evt.severity == com.bajajauto.roadsense.recording.RecordingHealthWatchdog.Severity.CRITICAL
+                            com.bajajauto.roadsense.logging.AppLogger.w("Watchdog", "${evt.sensor}_STALL: ${evt.message}")
+                            recordSessionWarning(evt.message)
+                            publishSessionAlert(evt.sensor, evt.message, isCritical = isCrit)
+                            sessionManager.recordTimelineEvent(
+                                elapsedRealtimeNs = SystemClock.elapsedRealtimeNanos(),
+                                sensor = evt.sensor,
+                                event = "STREAM_STALL",
+                                sequenceId = elapsedRecSec,
+                                relativePath = "session_debug.log",
+                                summary = evt.message
+                            )
+                            if (evt.shouldPlayChime) {
+                                alertFeedback.playAlertChime(isCritical = isCrit)
+                            }
+                        }
+                    }
                 }
                 val radarDroppedMidRec = isRec && (
                     (radarWasConnectedInSession && (rConnState is RadarConnectionState.Disconnected || rConnState is RadarConnectionState.Reconnecting)) ||
@@ -829,6 +1080,17 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
                 val sync = syncAssociator.liveSyncTelemetry.value
                 val can = canedgeSyncStats.value
+                if (!isRec && isFgsInCanSyncMode) {
+                    val canSettled = can.pendingSessionsCount == 0 && (
+                        can.hudPhase == com.bajajauto.roadsense.canedge.model.CanedgeHudPhase.CONNECTED_SYNCED ||
+                            can.hudPhase == com.bajajauto.roadsense.canedge.model.CanedgeHudPhase.OFFLINE ||
+                            can.hudPhase == com.bajajauto.roadsense.canedge.model.CanedgeHudPhase.ERROR
+                        )
+                    if (canSettled) {
+                        isFgsInCanSyncMode = false
+                        RecordingForegroundService.stop(getApplication())
+                    }
+                }
                 val radarPill = SensorReadinessEvaluator.evaluateRadar(
                     connState = rConnState,
                     radarHz = rHz,
@@ -860,6 +1122,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                     accuracyMeters = fix?.accuracyMeters ?: 0f,
                     batteryPct = batPct,
                     batteryTempC = batTemp,
+                    isCharging = isBatteryCharging,
                     cpuUsagePct = usage,
                     cpuTempC = cTemp,
                     syncGrade = sync.liveGrade,
@@ -1083,6 +1346,20 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
         // Auto-probe CANedge logger on launch (checks cached IP first)
         startCanedgeDiscovery()
+
+        // Check background disk for any prior uncleanly terminated sessions & battery optimization state
+        refreshBatteryOptimizationStatus()
+        viewModelScope.launch(Dispatchers.IO) {
+            val orphans = sessionManager.detectAndMarkOrphanedSessions(excludeSessionId = sessionRecorder.currentSession?.sessionId)
+            if (orphans.isNotEmpty() && _activeSessionAlert.value == null) {
+                val latestOrphan = orphans.first()
+                publishSessionAlert(
+                    category = "ORPHAN",
+                    message = "Previous session $latestOrphan ended uncleanly — verify MP4 before use",
+                    isCritical = false
+                )
+            }
+        }
 
         // Always-on 20 Hz signal chart sampler (runs on Dispatchers.Default, ~3 µs/frame, 0 UART blocking)
         startSignalChartSampler()
@@ -1433,8 +1710,22 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         currentStorageStatus = storageStatus
         if (storageStatus.health == StorageHealth.CRITICAL_STOP) {
             val msg = "Storage critically low (${storageStatus.freeMb} MB < ${StorageGuard.CRITICAL_STOP_MB} MB) — free space before recording"
-            _storageAlert.value = msg
+            publishSessionAlert("STORAGE", msg, isCritical = true)
             com.bajajauto.roadsense.logging.AppLogger.e("Storage", msg)
+            return
+        }
+        val curBat = _batteryPct.value
+        if (hasValidBatteryReading && ThermalMonitor.shouldAutoStopForBattery(curBat, isBatteryCharging)) {
+            val msg = "Battery critically low ($curBat% <= ${ThermalMonitor.BATTERY_CRITICAL_STOP_PCT}%) — connect charger before recording"
+            publishSessionAlert("BATTERY", msg, isCritical = true)
+            com.bajajauto.roadsense.logging.AppLogger.e("Battery", msg)
+            return
+        }
+        val curTherm = thermalMonitor.currentSeverity(_batteryTempC.value)
+        if (curTherm == ThermalSeverity.CRITICAL) {
+            val msg = "Device thermal CRITICAL — let phone cool before recording"
+            publishSessionAlert("THERMAL", msg, isCritical = true)
+            com.bajajauto.roadsense.logging.AppLogger.e("Thermal", msg)
             return
         }
 
@@ -1548,11 +1839,18 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         isAutoStoppingForStorage = false
+        isAutoStoppingForPowerOrThermal = false
         lowStorageWarnLoggedInSession = (storageStatus.health == StorageHealth.LOW_WARN)
-        _storageAlert.value = if (storageStatus.health == StorageHealth.LOW_WARN) {
-            "Low storage warning: ${storageStatus.freeMb} MB free (< 1.5 GB)"
+        lowBatteryWarnLoggedInSession = false
+        severeThermalWarnLoggedInSession = false
+        sustainedCriticalTempTicks = 0
+        gnssHadSatLockInSession = false
+        activeRecordingStartedMs = SystemClock.elapsedRealtime()
+        healthWatchdog.reset()
+        if (storageStatus.health == StorageHealth.LOW_WARN) {
+            publishSessionAlert("STORAGE", "Low storage warning: ${storageStatus.freeMb} MB free (< 1.5 GB)", isCritical = false)
         } else {
-            null
+            dismissActiveSessionAlert()
         }
         val initialThermal = thermalMonitor.currentSeverity(_batteryTempC.value)
         currentThermalSeverity = initialThermal
@@ -1573,6 +1871,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         }
         val session = sessionRecorder.startSession()
         if (session != null) {
+            isFgsInCanSyncMode = false
             session.sessionTags = _sessionTags.value
             RecordingForegroundService.start(
                 context = getApplication(),
@@ -1611,7 +1910,21 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
             gnssSessionRecorder.startRecording(session)
             val videoFile = cameraSessionRecorder.startRecording(session, res)
             if (videoFile != null) {
-                cameraEngine.startVideoRecording(videoFile)
+                val started = cameraEngine.startVideoRecording(videoFile)
+                if (!started) {
+                    val startErr = "Camera video failed to start — check camera availability"
+                    publishSessionAlert("CAMERA", startErr, isCritical = true)
+                    recordSessionWarning(startErr)
+                    alertFeedback.playAlertChime(isCritical = true)
+                    sessionManager.recordTimelineEvent(
+                        elapsedRealtimeNs = SystemClock.elapsedRealtimeNanos(),
+                        sensor = "CAMERA",
+                        event = "RECORDER_START_ERROR",
+                        sequenceId = 0L,
+                        relativePath = "camera/camera_video.mp4",
+                        summary = "error=$startErr"
+                    )
+                }
             }
             canedgeIngestionManager.onSessionStarted(session)
             imuSessionRecorder.startRecording(session)
@@ -1712,20 +2025,44 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         val activeSession = sessionRecorder.currentSession ?: return@synchronized null
         com.bajajauto.roadsense.logging.AppLogger.i("UI", "Stopping session recording (${activeSession.sessionId})")
         sessionManager.saveSessionCalibration(activeSession, _calibrationParams.value)
-        cameraEngine.stopVideoRecording()
+        val videoStopResult = cameraEngine.stopVideoRecording()
+        if (!videoStopResult.stopSucceeded) {
+            val errDetail = videoStopResult.errorMessage ?: "unknown stop error"
+            val warnMsg = "Camera MP4 finalize failed: $errDetail"
+            publishSessionAlert("CAMERA", warnMsg, isCritical = true)
+            recordSessionWarning(warnMsg)
+            alertFeedback.playAlertChime(isCritical = true)
+            sessionManager.recordTimelineEvent(
+                elapsedRealtimeNs = SystemClock.elapsedRealtimeNanos(),
+                sensor = "CAMERA",
+                event = "RECORDER_STOP_ERROR",
+                sequenceId = videoStopResult.framesLogged,
+                relativePath = "camera/camera_video.mp4",
+                summary = "error=$errDetail"
+            )
+        }
         cameraSessionRecorder.stopRecording()
         gnssSessionRecorder.stopRecording()
         val imuFrames = imuSessionRecorder.stopRecording()
+        val imuDrops = imuSessionRecorder.droppedFramesCount()
         imuManager.stopSessionRecording()
         activeSession.totalImuFrames = imuFrames
+        activeSession.totalImuDroppedFrames = imuDrops
         activeSession.totalRadarSalvagedFrames = totalRadarSalvagedFrames
         activeSession.totalRadarSequenceDrops = totalRadarDroppedFrames
+        activeSession.totalRadarQueueDrops = totalRawByteChunksDropped
         activeSession.peakThermalSeverity = peakThermalSeverity.name
         activeSession.peakBatteryTempC = peakBatteryTempC
         activeSession.sessionTags = _sessionTags.value
         val warningsCopy = activeSessionWarnings.toMutableList()
         if (totalRadarDroppedFrames >= 5L) {
             warningsCopy.add("Radar dropped $totalRadarDroppedFrames frame(s)")
+        }
+        if (imuDrops > 0L) {
+            warningsCopy.add("IMU ring buffer dropped $imuDrops frame(s)")
+        }
+        if (totalRawByteChunksDropped > 0L) {
+            warningsCopy.add("UART queue dropped $totalRawByteChunksDropped chunk(s)")
         }
         activeSession.recordedWarnings = warningsCopy
 
@@ -1735,14 +2072,28 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         )
         radarWasConnectedInSession = false
         radarStreamActiveInSession = false
-        RecordingForegroundService.stop(getApplication())
         canedgeIngestionManager.onSessionStopped(stopped)
+        val canAfterStop = canedgeSyncStats.value
+        val keepForCanSync = deferAudit && (
+            canedgeDiscovery.currentDevice != null ||
+                canAfterStop.pendingSessionsCount > 0 ||
+                canAfterStop.hudPhase == com.bajajauto.roadsense.canedge.model.CanedgeHudPhase.SYNCING ||
+                canAfterStop.hudPhase == com.bajajauto.roadsense.canedge.model.CanedgeHudPhase.WAITING_FINAL_CHUNK
+            )
+        if (keepForCanSync) {
+            isFgsInCanSyncMode = true
+            RecordingForegroundService.switchToCanSync(getApplication(), canAfterStop.pendingSessionsCount)
+        } else {
+            isFgsInCanSyncMode = false
+            RecordingForegroundService.stop(getApplication())
+        }
         val totalRecorded = stopped?.totalRadarFrames ?: 0L
         com.bajajauto.roadsense.logging.AppLogger.i(
             "RadarSession",
             "Radar Session Telemetry: framesRecorded=$totalRecorded, salvagedFrames=$totalRadarSalvagedFrames, " +
             "droppedFrames=$totalRadarDroppedFrames, sequenceGaps=$totalRadarSequenceGaps, " +
             "queuePeakDepth=$peakRawByteQueueDepth/2048 (${peakRawByteQueueDepth * 100 / 2048}%), " +
+            "diskQueuePeak=${sessionRecorder.peakPendingWriteTasks}, " +
             "chunksDropped=$totalRawByteChunksDropped, bookmarks=${stopped?.totalEventBookmarks ?: 0}"
         )
         if (!deferAudit) {
@@ -2170,6 +2521,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         isRadarWorkerRunning = false
         radarProcessingThread?.interrupt()
+        alertFeedback.release()
         thermalMonitor.release()
         CrashRecoveryHandler.emergencyFlushCallback = null
         RecordingForegroundService.onStopRequested = null

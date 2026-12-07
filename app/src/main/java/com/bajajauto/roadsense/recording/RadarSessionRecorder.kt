@@ -17,6 +17,7 @@ import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 import com.bajajauto.roadsense.logging.AppLogger
 import com.bajajauto.roadsense.sync.CrossSensorSyncAssociator
@@ -37,6 +38,7 @@ class RadarSessionRecorder(
         private const val TAG = "RadarSessionRecorder"
         private const val BUFFER_SIZE = 64 * 1024 // 64 KB buffer for high-throughput streaming
         private const val UI_UPDATE_INTERVAL_MS = 500L // 2 Hz UI telemetry cadence
+        private const val QUEUE_BACKPRESSURE_WARN_THRESHOLD = 2048
 
         // Sync marker for framed radar binary: "ROAD" (0x52, 0x4F, 0x41, 0x44)
         val FRAME_MAGIC = byteArrayOf(0x52, 0x4F, 0x41, 0x44)
@@ -90,6 +92,42 @@ class RadarSessionRecorder(
     private var startTimeRealtimeMs: Long = 0L
     private var lastUiUpdateMs: Long = 0L
 
+    @Volatile
+    var onWriteError: ((sensor: String, message: String) -> Unit)? = null
+
+    @Volatile
+    private var hasFatalWriteError: Boolean = false
+
+    @Volatile
+    private var writeErrorReported: Boolean = false
+
+    private val pendingWriteTasks = AtomicInteger(0)
+
+    @Volatile
+    var peakPendingWriteTasks: Int = 0
+        private set
+
+    @Volatile
+    private var backpressureWarnLogged: Boolean = false
+
+    private fun enqueueWriteTask(task: () -> Unit) {
+        val depth = pendingWriteTasks.incrementAndGet()
+        if (depth > peakPendingWriteTasks) {
+            peakPendingWriteTasks = depth
+        }
+        if (depth >= QUEUE_BACKPRESSURE_WARN_THRESHOLD && !backpressureWarnLogged) {
+            backpressureWarnLogged = true
+            AppLogger.w(TAG, "[DISK_BACKPRESSURE] Radar disk writer queue depth reached $depth tasks")
+        }
+        executor.execute {
+            try {
+                task()
+            } finally {
+                pendingWriteTasks.decrementAndGet()
+            }
+        }
+    }
+
     /**
      * Initializes a new session folder (or reuses provided session) and opens file streams for recording.
      */
@@ -120,6 +158,10 @@ class RadarSessionRecorder(
             rawBytesRecorded = 0L
             startTimeRealtimeMs = SystemClock.elapsedRealtime()
             lastUiUpdateMs = startTimeRealtimeMs
+            hasFatalWriteError = false
+            writeErrorReported = false
+            peakPendingWriteTasks = 0
+            backpressureWarnLogged = false
             isRecordingActive = true
 
             publishState(
@@ -134,7 +176,7 @@ class RadarSessionRecorder(
             Log.i(TAG, "Started session ${session.sessionId} at ${session.sessionDir.absolutePath}")
             return session
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to start recording session", e)
+            AppLogger.e(TAG, "Failed to start recording session", e)
             publishState(SessionRecordingState.Error("Failed to start session: ${e.message}"))
             return null
         }
@@ -148,15 +190,20 @@ class RadarSessionRecorder(
         if (!isRecordingActive || bytes.isEmpty()) return
 
         val chunk = bytes
-        executor.execute {
-            if (!isRecordingActive) return@execute
+        enqueueWriteTask {
+            if (!isRecordingActive) return@enqueueWriteTask
             try {
                 rawBos?.write(chunk)
                 rawBytesRecorded += chunk.size
                 updateProgressIfNeeded()
             } catch (e: IOException) {
-                Log.e(TAG, "Error writing raw bytes", e)
+                AppLogger.e(TAG, "Error writing raw radar bytes: ${e.message}", e)
+                hasFatalWriteError = true
                 publishState(SessionRecordingState.Error("Raw write error: ${e.message}"))
+                if (!writeErrorReported) {
+                    writeErrorReported = true
+                    onWriteError?.invoke("RADAR", "Radar raw stream write error: ${e.message ?: "IOException"}")
+                }
             }
         }
     }
@@ -176,8 +223,8 @@ class RadarSessionRecorder(
         syncAssociator?.pushRadar(hostMonoNs, packet.header)
 
         val payload = if (packet.fullPacketBytes.isNotEmpty()) packet.fullPacketBytes else packet.payload
-        executor.execute {
-            if (!isRecordingActive) return@execute
+        enqueueWriteTask {
+            if (!isRecordingActive) return@enqueueWriteTask
             try {
                 framesDos?.let { dos ->
                     dos.write(FRAME_MAGIC)
@@ -199,13 +246,19 @@ class RadarSessionRecorder(
                     updateProgressIfNeeded()
                 }
             } catch (e: IOException) {
-                Log.e(TAG, "Error writing framed packet", e)
+                AppLogger.e(TAG, "Error writing framed radar packet: ${e.message}", e)
+                hasFatalWriteError = true
                 publishState(SessionRecordingState.Error("Frame write error: ${e.message}"))
+                if (!writeErrorReported) {
+                    writeErrorReported = true
+                    onWriteError?.invoke("RADAR", "Radar frame write error: ${e.message ?: "IOException"}")
+                }
             }
         }
     }
 
     private fun updateProgressIfNeeded() {
+        if (hasFatalWriteError) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastUiUpdateMs >= UI_UPDATE_INTERVAL_MS) {
             lastUiUpdateMs = now
@@ -322,7 +375,7 @@ class RadarSessionRecorder(
                 }
                 Log.i(TAG, "Session ${session?.sessionId} finished: $totalFrames frames, $totalBytes bytes, ${durationMs}ms")
             } catch (e: IOException) {
-                Log.e(TAG, "Error finalizing recording session", e)
+                AppLogger.e(TAG, "Error finalizing recording session", e)
                 publishState(SessionRecordingState.Error("Error closing session: ${e.message}"))
                 if (session != null) {
                     onAuditCompleted?.invoke(session, null)

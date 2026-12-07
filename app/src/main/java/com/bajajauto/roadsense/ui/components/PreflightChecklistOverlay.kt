@@ -1,6 +1,8 @@
 package com.bajajauto.roadsense.ui.components
 
+import android.content.Intent
 import android.content.res.Configuration
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,6 +17,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -22,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,6 +39,7 @@ import com.bajajauto.roadsense.gnss.GnssState
 import com.bajajauto.roadsense.recording.StorageHealth
 import com.bajajauto.roadsense.ui.RadarViewModel
 import com.bajajauto.roadsense.ui.SensorHudTone
+import com.bajajauto.roadsense.ui.SensorReadinessEvaluator
 import java.util.Locale
 
 /**
@@ -52,6 +57,11 @@ fun PreflightChecklistOverlay(
     modifier: Modifier = Modifier
 ) {
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val context = LocalContext.current
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshBatteryOptimizationStatus()
+    }
 
     val metrics by viewModel.liveMetricsSnapshot.collectAsState()
     val radarConn by viewModel.connectionState.collectAsState()
@@ -65,16 +75,24 @@ fun PreflightChecklistOverlay(
     val calib by viewModel.calibrationParams.collectAsState()
     val sessionTags by viewModel.sessionTags.collectAsState()
     val promptBeforeRec by viewModel.promptPreflightBeforeRec.collectAsState()
+    val isBattOptIgnored by viewModel.isBatteryOptimizationIgnored.collectAsState()
 
-    val isStorageBlocked = metrics.storageStatus.health == StorageHealth.CRITICAL_STOP
-    val allCoreGreen = metrics.radarPill.tone == SensorHudTone.GREEN &&
-        metrics.gpsPill.tone == SensorHudTone.GREEN &&
-        metrics.storageStatus.health == StorageHealth.OK
-
-    val (readinessLabel, readinessFg, readinessBg) = when {
-        isStorageBlocked -> Triple("STORAGE BLOCKED", Color(0xFFF87171), Color(0xFF3F1315))
-        allCoreGreen -> Triple("FLIGHT READY", Color(0xFF4ADE80), Color(0xFF0D3319))
-        else -> Triple("PARTIAL READY", Color(0xFFFBBF24), Color(0xFF3B2605))
+    val preflightOverall = SensorReadinessEvaluator.evaluatePreflightOverall(
+        radarTone = metrics.radarPill.tone,
+        gpsTone = metrics.gpsPill.tone,
+        cameraState = cameraState,
+        imuTone = if (!imuTelemetry.isMonitoring) SensorHudTone.YELLOW else metrics.imuPill.tone,
+        storageHealth = metrics.storageStatus.health,
+        batteryPct = metrics.batteryPct,
+        isCharging = metrics.isCharging,
+        thermalSeverity = metrics.thermalSeverity,
+        hasValidBatteryReading = metrics.batteryPct > 0
+    )
+    val isRecBlocked = preflightOverall.isHardBlocked
+    val (readinessLabel, readinessFg, readinessBg) = when (preflightOverall.tone) {
+        SensorHudTone.RED -> Triple(preflightOverall.label, Color(0xFFF87171), Color(0xFF3F1315))
+        SensorHudTone.GREEN -> Triple(preflightOverall.label, Color(0xFF4ADE80), Color(0xFF0D3319))
+        else -> Triple(preflightOverall.label, Color(0xFFFBBF24), Color(0xFF3B2605))
     }
 
     Box(
@@ -221,10 +239,23 @@ fun PreflightChecklistOverlay(
                     StorageHealth.CRITICAL_STOP -> SensorHudTone.RED
                 }
 
-                val thermalTone = when (metrics.thermalSeverity.rank) {
-                    0 -> SensorHudTone.GREEN
-                    1 -> SensorHudTone.YELLOW
-                    else -> SensorHudTone.RED
+                val powerTone = SensorReadinessEvaluator.evaluatePower(
+                    batteryPct = metrics.batteryPct,
+                    isCharging = metrics.isCharging,
+                    thermalSeverity = metrics.thermalSeverity,
+                    hasValidBatteryReading = metrics.batteryPct > 0
+                )
+                val powerDetail = "${metrics.batteryPct}%${if (metrics.isCharging) " (CHG)" else ""} • ${String.format(Locale.US, "%.1f", metrics.batteryTempC)}°C (${metrics.thermalSeverity.name})"
+                val battOptDetail = if (isBattOptIgnored) "Unrestricted ✓" else "Restricted (tap to fix)"
+                val battOptTone = if (isBattOptIgnored) SensorHudTone.GREEN else SensorHudTone.YELLOW
+                val openBatterySettings: () -> Unit = {
+                    try {
+                        context.startActivity(
+                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
+                    } catch (_: Exception) {}
                 }
                 val calibSummary = "P ${String.format(Locale.US, "%.1f", calib.effectivePitchDeg)}°  Y ${String.format(Locale.US, "%.1f", calib.effectiveYawDeg)}°  R ${String.format(Locale.US, "%.1f", calib.rollDeg)}°"
                 val tagsSummary = listOfNotNull(
@@ -278,14 +309,15 @@ fun PreflightChecklistOverlay(
                                 fontFamily = FontFamily.Monospace
                             )
                             PreflightStatusRow("Storage", storageDetail, storageTone)
+                            PreflightStatusRow("Power", powerDetail, powerTone)
                             PreflightStatusRow(
-                                "Power",
-                                "${metrics.batteryPct}% • ${String.format(Locale.US, "%.1f", metrics.batteryTempC)}°C (${metrics.thermalSeverity.name})",
-                                thermalTone
+                                label = "Batt Opt",
+                                detail = battOptDetail,
+                                tone = battOptTone,
+                                onClick = if (!isBattOptIgnored) openBatterySettings else null
                             )
                             PreflightStatusRow("Calib", calibSummary, SensorHudTone.CYAN)
                             PreflightStatusRow("Tags", tagsSummary, SensorHudTone.CYAN)
-                            PreflightStatusRow("Warmup", "Auto-settles cold Cam/IMU (≤2s)", SensorHudTone.CYAN)
                         }
                     }
                 } else {
@@ -297,9 +329,34 @@ fun PreflightChecklistOverlay(
                         PreflightStatusRow("CANedge2", canDetail, metrics.canPill.tone)
                         HorizontalDivider(color = Color(0xFF243041))
                         PreflightStatusRow("Storage", storageDetail, storageTone)
-                        PreflightStatusRow("Power", "${metrics.batteryPct}% • ${String.format(Locale.US, "%.1f", metrics.batteryTempC)}°C (${metrics.thermalSeverity.name})", thermalTone)
+                        PreflightStatusRow("Power", powerDetail, powerTone)
+                        PreflightStatusRow(
+                            label = "Batt Opt",
+                            detail = battOptDetail,
+                            tone = battOptTone,
+                            onClick = if (!isBattOptIgnored) openBatterySettings else null
+                        )
                         PreflightStatusRow("Calib", calibSummary, SensorHudTone.CYAN)
                         PreflightStatusRow("Tags", tagsSummary, SensorHudTone.CYAN)
+                    }
+                }
+
+                if (preflightOverall.blockReason != null) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color(0xFF3F1315),
+                        border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "⛔ ${preflightOverall.blockReason}",
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
                     }
                 }
 
@@ -332,7 +389,7 @@ fun PreflightChecklistOverlay(
                                     onDismiss()
                                     onStartRecording()
                                 },
-                                enabled = !isStorageBlocked,
+                                enabled = !isRecBlocked,
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
                                 modifier = Modifier.height(32.dp)
@@ -373,7 +430,7 @@ fun PreflightChecklistOverlay(
                                     onDismiss()
                                     onStartRecording()
                                 },
-                                enabled = !isStorageBlocked,
+                                enabled = !isRecBlocked,
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
                                 modifier = Modifier.weight(1f).height(36.dp)
@@ -439,7 +496,7 @@ private fun PreflightPromptCheckboxRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "When off, tapping Record starts immediately",
+                text = "When off, prompts only on critical sensor/battery warnings",
                 color = Color(0xFF94A3B8),
                 fontSize = 9.sp,
                 lineHeight = 11.sp,
@@ -454,7 +511,8 @@ private fun PreflightPromptCheckboxRow(
 private fun PreflightStatusRow(
     label: String,
     detail: String,
-    tone: SensorHudTone
+    tone: SensorHudTone,
+    onClick: (() -> Unit)? = null
 ) {
     val dotColor = when (tone) {
         SensorHudTone.GREEN -> Color(0xFF22C55E)
@@ -463,7 +521,9 @@ private fun PreflightStatusRow(
         SensorHudTone.RED -> Color(0xFFEF4444)
     }
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

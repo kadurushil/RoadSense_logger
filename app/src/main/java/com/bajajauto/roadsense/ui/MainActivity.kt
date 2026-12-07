@@ -204,6 +204,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshBatteryOptimizationStatus()
+    }
+
     override fun onDestroy() {
         debugUiProfReceiver?.let { receiver ->
             try {
@@ -249,7 +254,19 @@ fun RoadSenseCockpitScreen(
     var showLaunchOverlay by rememberSaveable { mutableStateOf(true) }
 
     val handleRecordTrigger: () -> Unit = {
-        if (viewModel.promptPreflightBeforeRec.value) {
+        val snap = viewModel.liveMetricsSnapshot.value
+        val preflight = SensorReadinessEvaluator.evaluatePreflightOverall(
+            radarTone = snap.radarPill.tone,
+            gpsTone = snap.gpsPill.tone,
+            cameraState = viewModel.cameraEngineState.value,
+            imuTone = if (!viewModel.imuTelemetry.value.isMonitoring) SensorHudTone.YELLOW else snap.imuPill.tone,
+            storageHealth = snap.storageStatus.health,
+            batteryPct = snap.batteryPct,
+            isCharging = snap.isCharging,
+            thermalSeverity = snap.thermalSeverity,
+            hasValidBatteryReading = snap.batteryPct > 0
+        )
+        if (viewModel.promptPreflightBeforeRec.value || preflight.shouldAutoPrompt) {
             showPreflightOverlay = true
         } else {
             viewModel.startSessionRecording()
@@ -426,10 +443,13 @@ fun RoadSenseCockpitScreen(
                     )
                 }
 
-                val storageAlertMsg by viewModel.storageAlert.collectAsState()
-                if (storageAlertMsg != null) {
+                val activeAlert by viewModel.activeSessionAlert.collectAsState()
+                if (activeAlert != null) {
+                    val alert = activeAlert!!
+                    val bannerBg = if (alert.isCritical) Color(0xFF7F1D1D) else Color(0xFF78350F)
+                    val bannerFg = if (alert.isCritical) Color(0xFFFEE2E2) else Color(0xFFFEF3C7)
                     Surface(
-                        color = Color(0xFF7F1D1D),
+                        color = bannerBg,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp, vertical = 2.dp)
@@ -442,15 +462,15 @@ fun RoadSenseCockpitScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = storageAlertMsg ?: "",
-                                color = Color(0xFFFEE2E2),
+                                text = alert.message,
+                                color = bannerFg,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
                             TextButton(
-                                onClick = { viewModel.dismissStorageAlert() },
+                                onClick = { viewModel.dismissActiveSessionAlert() },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                 modifier = Modifier.height(26.dp)
                             ) {

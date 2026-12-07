@@ -7,7 +7,7 @@ class StorageGuardTest {
 
     @Test
     fun evaluateEnforcesWarnAndCriticalStopBoundaries() {
-        assertEquals(StorageHealth.OK, StorageGuard.evaluate(-1L).health)
+        assertEquals(StorageHealth.LOW_WARN, StorageGuard.evaluate(-1L).health)
         assertEquals(StorageHealth.OK, StorageGuard.evaluate(1500L).health)
         assertEquals(StorageHealth.LOW_WARN, StorageGuard.evaluate(1499L).health)
         assertEquals(StorageHealth.LOW_WARN, StorageGuard.evaluate(500L).health)

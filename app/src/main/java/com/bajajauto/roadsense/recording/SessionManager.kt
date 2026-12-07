@@ -7,7 +7,10 @@ import com.bajajauto.roadsense.DebugToggles
 import com.bajajauto.roadsense.fusion.model.CalibrationParameters
 import com.bajajauto.roadsense.logging.AppLogger
 import java.io.File
-import java.io.FileWriter
+import java.io.FileOutputStream
+import java.io.OutputStreamWriter
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -19,14 +22,11 @@ import java.util.concurrent.Executors
  */
 class SessionManager(private val context: Context) {
 
-    companion object {
-        private const val TAG = "SessionManager"
-        const val SESSIONS_DIR_NAME = "sessions"
-        const val METADATA_FILE_NAME = "session_metadata.json"
-        const val CALIBRATION_FILE_NAME = "radar_camera_calib.json"
-    }
-
     private val timelineWriter = SessionTimelineWriter()
+
+    fun setTimelineWriteErrorListener(listener: ((sensor: String, message: String) -> Unit)?) {
+        timelineWriter.onWriteError = listener
+    }
     private val auditExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread({
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
@@ -218,16 +218,96 @@ class SessionManager(private val context: Context) {
     }
 
     /**
-     * Serializes session info to session_metadata.json.
+     * Atomically serializes session info to session_metadata.json via temp file + fd.sync() + move.
      */
     fun writeMetadata(sessionInfo: SessionInfo) {
-        try {
-            val metadataFile = File(sessionInfo.sessionDir, METADATA_FILE_NAME)
-            FileWriter(metadataFile).use { writer ->
-                writer.write(sessionInfo.toJson())
+        writeMetadataJsonAtomically(File(sessionInfo.sessionDir, METADATA_FILE_NAME), sessionInfo.toJson())
+    }
+
+    private fun writeMetadataJsonAtomically(metadataFile: File, jsonContent: String) {
+        writeTextAtomically(metadataFile, jsonContent)
+    }
+
+    /**
+     * Scans the newest recorded sessions on disk for uncleanly terminated drives
+     * (`stopTimeWallMs` missing and not already flagged) and stamps `terminatedByCrash = true`.
+     */
+    fun detectAndMarkOrphanedSessions(excludeSessionId: String? = null, maxScan: Int = 5): List<String> {
+        return detectAndMarkOrphanedSessionsInDir(sessionsBaseDir, excludeSessionId, maxScan)
+    }
+
+    companion object {
+        private const val TAG = "SessionManager"
+        const val SESSIONS_DIR_NAME = "sessions"
+        const val METADATA_FILE_NAME = "session_metadata.json"
+        const val CALIBRATION_FILE_NAME = "radar_camera_calib.json"
+
+        internal fun writeTextAtomically(metadataFile: File, jsonContent: String) {
+            val tmpFile = File(metadataFile.parentFile, "${metadataFile.name}.tmp")
+            try {
+                FileOutputStream(tmpFile).use { fos ->
+                    val writer = OutputStreamWriter(fos, Charsets.UTF_8)
+                    writer.write(jsonContent)
+                    writer.flush()
+                    fos.fd.sync()
+                }
+                try {
+                    Files.move(
+                        tmpFile.toPath(),
+                        metadataFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE
+                    )
+                } catch (_: Exception) {
+                    Files.move(tmpFile.toPath(), metadataFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+            } catch (e: Exception) {
+                try {
+                    tmpFile.delete()
+                } catch (_: Exception) {}
+                Log.e(TAG, "Failed to write session metadata to ${metadataFile.parentFile?.name}", e)
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to write session metadata to ${sessionInfo.sessionDir.name}", e)
+        }
+
+        internal fun detectAndMarkOrphanedSessionsInDir(
+            baseDir: File,
+            excludeSessionId: String? = null,
+            maxScan: Int = 5
+        ): List<String> {
+            val flagged = mutableListOf<String>()
+            val candidates = (baseDir.listFiles { file -> file.isDirectory && file.name.startsWith("session_") }
+                ?.sortedByDescending { it.name }
+                ?: emptyList())
+                .take(maxScan)
+
+            for (dir in candidates) {
+                if (dir.name == excludeSessionId) continue
+                val metaFile = File(dir, METADATA_FILE_NAME)
+                if (!metaFile.exists() || metaFile.length() == 0L) continue
+                try {
+                    val json = org.json.JSONObject(metaFile.readText(Charsets.UTF_8))
+                    val hasStop = json.has("stopTimeWallMs") && !json.isNull("stopTimeWallMs")
+                    if (hasStop) continue
+
+                    val sysHealth = json.optJSONObject("systemHealth") ?: org.json.JSONObject().also {
+                        json.put("systemHealth", it)
+                    }
+                    if (sysHealth.optBoolean("terminatedByCrash", false)) continue
+
+                    sysHealth.put("terminatedByCrash", true)
+                    sysHealth.put("orphanDetectedOnNextBoot", true)
+                    val warnings = sysHealth.optJSONArray("warnings") ?: org.json.JSONArray().also {
+                        sysHealth.put("warnings", it)
+                    }
+                    warnings.put("Unclean termination detected on next boot (possible crash/power loss)")
+                    writeTextAtomically(metaFile, json.toString(2))
+                    AppLogger.w(TAG, "ORPHAN_SESSION_DETECTED: ${dir.name} lacked stopTimeWallMs — marked terminatedByCrash=true")
+                    flagged.add(dir.name)
+                } catch (e: Exception) {
+                    AppLogger.w(TAG, "Failed checking session ${dir.name} for orphan status: ${e.message}")
+                }
+            }
+            return flagged
         }
     }
 

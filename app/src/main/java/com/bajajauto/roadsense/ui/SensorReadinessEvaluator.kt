@@ -6,8 +6,11 @@ import com.bajajauto.roadsense.camera.CameraEngineState
 import com.bajajauto.roadsense.canedge.ingestion.CanedgeSyncPlanner
 import com.bajajauto.roadsense.canedge.model.CanedgeHudPhase
 import com.bajajauto.roadsense.canedge.model.CanedgeSyncStats
+import com.bajajauto.roadsense.diagnostics.ThermalMonitor
+import com.bajajauto.roadsense.diagnostics.ThermalSeverity
 import com.bajajauto.roadsense.gnss.GnssLocationManager
 import com.bajajauto.roadsense.gnss.GnssState
+import com.bajajauto.roadsense.recording.StorageHealth
 import java.util.Locale
 
 /**
@@ -31,8 +34,18 @@ data class SensorPillStatus(
     val tone: SensorHudTone
 )
 
+@Immutable
+data class PreflightReadiness(
+    val label: String,
+    val tone: SensorHudTone,
+    val isHardBlocked: Boolean,
+    val shouldAutoPrompt: Boolean,
+    val blockReason: String? = null
+)
+
 /**
- * Pure traffic-light readiness evaluator for all 5 vehicle sensors (RADAR, CAM, GPS, IMU, CAN).
+ * Pure traffic-light readiness evaluator for all 5 vehicle sensors (RADAR, CAM, GPS, IMU, CAN)
+ * plus overall pre-flight Power & Recording gating.
  */
 object SensorReadinessEvaluator {
 
@@ -180,5 +193,85 @@ object SensorReadinessEvaluator {
             }
             CanedgeHudPhase.CONNECTED_SYNCED -> SensorPillStatus("OK", "OK", SensorHudTone.GREEN)
         }
+    }
+
+    fun evaluatePower(
+        batteryPct: Int,
+        isCharging: Boolean,
+        thermalSeverity: ThermalSeverity,
+        hasValidBatteryReading: Boolean = batteryPct > 0
+    ): SensorHudTone {
+        if (hasValidBatteryReading && ThermalMonitor.shouldAutoStopForBattery(batteryPct, isCharging)) {
+            return SensorHudTone.RED
+        }
+        if (thermalSeverity.rank >= ThermalSeverity.SEVERE.rank) {
+            return SensorHudTone.RED
+        }
+        if ((hasValidBatteryReading && batteryPct <= ThermalMonitor.BATTERY_CRITICAL_STOP_PCT) ||
+            (hasValidBatteryReading && !isCharging && batteryPct <= ThermalMonitor.BATTERY_WARN_LOW_PCT) ||
+            thermalSeverity == ThermalSeverity.MODERATE
+        ) {
+            return SensorHudTone.YELLOW
+        }
+        return SensorHudTone.GREEN
+    }
+
+    fun evaluatePreflightOverall(
+        radarTone: SensorHudTone,
+        gpsTone: SensorHudTone,
+        cameraState: CameraEngineState,
+        imuTone: SensorHudTone,
+        storageHealth: StorageHealth,
+        batteryPct: Int,
+        isCharging: Boolean,
+        thermalSeverity: ThermalSeverity,
+        hasValidBatteryReading: Boolean = batteryPct > 0
+    ): PreflightReadiness {
+        val powerTone = evaluatePower(batteryPct, isCharging, thermalSeverity, hasValidBatteryReading)
+        val batteryBlocked = hasValidBatteryReading && ThermalMonitor.shouldAutoStopForBattery(batteryPct, isCharging)
+        val thermalBlocked = thermalSeverity == ThermalSeverity.CRITICAL
+        val storageBlocked = storageHealth == StorageHealth.CRITICAL_STOP
+
+        val isHardBlocked = storageBlocked || batteryBlocked || thermalBlocked
+        val blockReason = when {
+            storageBlocked -> "Storage critical (< 500 MB free) — free space before recording"
+            batteryBlocked -> "Battery critical ($batteryPct% <= ${ThermalMonitor.BATTERY_CRITICAL_STOP_PCT}%) — connect charger to avoid MP4 loss"
+            thermalBlocked -> "Device thermal CRITICAL — let phone cool before recording"
+            else -> null
+        }
+
+        val camError = cameraState is CameraEngineState.Error
+        val imuError = imuTone == SensorHudTone.RED
+
+        val (label, tone) = when {
+            storageBlocked -> "STORAGE BLOCKED" to SensorHudTone.RED
+            batteryBlocked -> "BATTERY LOW" to SensorHudTone.RED
+            thermalBlocked -> "THERMAL CRIT" to SensorHudTone.RED
+            radarTone == SensorHudTone.GREEN &&
+                gpsTone == SensorHudTone.GREEN &&
+                storageHealth == StorageHealth.OK &&
+                !camError &&
+                !imuError &&
+                powerTone == SensorHudTone.GREEN -> "FLIGHT READY" to SensorHudTone.GREEN
+            else -> "PARTIAL READY" to SensorHudTone.YELLOW
+        }
+
+        // Auto-prompt preflight even when "Prompt before REC" is unchecked if any critical subsystem needs attention
+        val shouldAutoPrompt = isHardBlocked ||
+            powerTone == SensorHudTone.RED ||
+            (hasValidBatteryReading && !isCharging && batteryPct <= ThermalMonitor.BATTERY_WARN_LOW_PCT) ||
+            storageHealth != StorageHealth.OK ||
+            camError ||
+            imuError ||
+            radarTone == SensorHudTone.RED ||
+            gpsTone == SensorHudTone.RED
+
+        return PreflightReadiness(
+            label = label,
+            tone = tone,
+            isHardBlocked = isHardBlocked,
+            shouldAutoPrompt = shouldAutoPrompt,
+            blockReason = blockReason
+        )
     }
 }
