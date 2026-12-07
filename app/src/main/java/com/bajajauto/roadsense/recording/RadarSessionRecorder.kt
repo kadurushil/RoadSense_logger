@@ -15,8 +15,11 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 import com.bajajauto.roadsense.logging.AppLogger
@@ -39,6 +42,7 @@ class RadarSessionRecorder(
         private const val BUFFER_SIZE = 64 * 1024 // 64 KB buffer for high-throughput streaming
         private const val UI_UPDATE_INTERVAL_MS = 500L // 2 Hz UI telemetry cadence
         private const val QUEUE_BACKPRESSURE_WARN_THRESHOLD = 2048
+        private const val STOP_DRAIN_TIMEOUT_MS = 3_000L
 
         // Sync marker for framed radar binary: "ROAD" (0x52, 0x4F, 0x41, 0x44)
         val FRAME_MAGIC = byteArrayOf(0x52, 0x4F, 0x41, 0x44)
@@ -87,7 +91,10 @@ class RadarSessionRecorder(
     private var rawFos: FileOutputStream? = null
     private var rawBos: BufferedOutputStream? = null
 
+    @Volatile
     private var framesRecorded: Long = 0L
+
+    @Volatile
     private var rawBytesRecorded: Long = 0L
     private var startTimeRealtimeMs: Long = 0L
     private var lastUiUpdateMs: Long = 0L
@@ -119,12 +126,17 @@ class RadarSessionRecorder(
             backpressureWarnLogged = true
             AppLogger.w(TAG, "[DISK_BACKPRESSURE] Radar disk writer queue depth reached $depth tasks")
         }
-        executor.execute {
-            try {
-                task()
-            } finally {
-                pendingWriteTasks.decrementAndGet()
+        try {
+            executor.execute {
+                try {
+                    task()
+                } finally {
+                    pendingWriteTasks.decrementAndGet()
+                }
             }
+        } catch (_: RejectedExecutionException) {
+            pendingWriteTasks.decrementAndGet()
+            AppLogger.w(TAG, "Radar write task dropped because executor is already shut down")
         }
     }
 
@@ -191,7 +203,6 @@ class RadarSessionRecorder(
 
         val chunk = bytes
         enqueueWriteTask {
-            if (!isRecordingActive) return@enqueueWriteTask
             try {
                 rawBos?.write(chunk)
                 rawBytesRecorded += chunk.size
@@ -224,7 +235,6 @@ class RadarSessionRecorder(
 
         val payload = if (packet.fullPacketBytes.isNotEmpty()) packet.fullPacketBytes else packet.payload
         enqueueWriteTask {
-            if (!isRecordingActive) return@enqueueWriteTask
             try {
                 framesDos?.let { dos ->
                     dos.write(FRAME_MAGIC)
@@ -321,72 +331,89 @@ class RadarSessionRecorder(
         isRecordingActive = false
         val session = activeSession
         val durationMs = SystemClock.elapsedRealtime() - startTimeRealtimeMs
-        val totalFrames = framesRecorded
-        val totalBytes = rawBytesRecorded
 
         if (session != null) {
             publishState(SessionRecordingState.Finalizing(session, "SAVING"))
         }
 
-        executor.execute {
-            try {
-                // Flush and sync framed stream
-                framesDos?.flush()
-                framesFos?.fd?.sync()
-                framesDos?.close()
-                framesFos?.close()
-
-                // Flush and sync raw stream
-                rawBos?.flush()
-                rawFos?.fd?.sync()
-                rawBos?.close()
-                rawFos?.close()
-
-                if (session != null) {
-                    session.totalRadarFrames = totalFrames
-                    session.totalRadarBytes = totalBytes
-                    if (deferAudit) {
-                        sessionManager.closeSessionFiles(session)
-                    } else {
-                        sessionManager.closeSession(session)
+        val latch = CountDownLatch(1)
+        try {
+            executor.execute {
+                val totalFrames = framesRecorded
+                val totalBytes = rawBytesRecorded
+                try {
+                    // Flush and sync framed stream
+                    framesDos?.flush()
+                    try {
+                        framesFos?.fd?.sync()
+                    } catch (_: IOException) {
                     }
+                    framesDos?.close()
+                    framesFos?.close()
 
-                    publishState(
-                        SessionRecordingState.Finished(
-                            sessionInfo = session,
-                            totalFrames = totalFrames,
-                            totalBytes = totalBytes,
-                            durationMs = durationMs,
-                            totalGnssFixes = session.totalGnssFixes,
-                            totalCameraFrames = session.totalCameraFrames,
-                            totalImuFrames = session.totalImuFrames
+                    // Flush and sync raw stream
+                    rawBos?.flush()
+                    try {
+                        rawFos?.fd?.sync()
+                    } catch (_: IOException) {
+                    }
+                    rawBos?.close()
+                    rawFos?.close()
+
+                    if (session != null) {
+                        session.totalRadarFrames = totalFrames
+                        session.totalRadarBytes = totalBytes
+                        if (deferAudit) {
+                            sessionManager.closeSessionFiles(session)
+                        } else {
+                            sessionManager.closeSession(session)
+                        }
+
+                        publishState(
+                            SessionRecordingState.Finished(
+                                sessionInfo = session,
+                                totalFrames = totalFrames,
+                                totalBytes = totalBytes,
+                                durationMs = durationMs,
+                                totalGnssFixes = session.totalGnssFixes,
+                                totalCameraFrames = session.totalCameraFrames,
+                                totalImuFrames = session.totalImuFrames
+                            )
                         )
-                    )
 
-                    if (deferAudit) {
-                        sessionManager.runDeferredSessionAudit(session) { auditedSession, result ->
-                            onAuditCompleted?.invoke(auditedSession, result)
+                        if (deferAudit) {
+                            sessionManager.runDeferredSessionAudit(session) { auditedSession, result ->
+                                onAuditCompleted?.invoke(auditedSession, result)
+                            }
+                        } else {
+                            onAuditCompleted?.invoke(session, session.syncAuditResult)
                         }
                     } else {
-                        onAuditCompleted?.invoke(session, session.syncAuditResult)
+                        publishState(SessionRecordingState.Idle)
                     }
-                } else {
-                    publishState(SessionRecordingState.Idle)
+                    Log.i(TAG, "Session ${session?.sessionId} finished: $totalFrames frames, $totalBytes bytes, ${durationMs}ms")
+                } catch (e: IOException) {
+                    AppLogger.e(TAG, "Error finalizing recording session", e)
+                    publishState(SessionRecordingState.Error("Error closing session: ${e.message}"))
+                    if (session != null) {
+                        onAuditCompleted?.invoke(session, null)
+                    }
+                } finally {
+                    framesDos = null
+                    framesFos = null
+                    rawBos = null
+                    rawFos = null
+                    activeSession = null
+                    latch.countDown()
                 }
-                Log.i(TAG, "Session ${session?.sessionId} finished: $totalFrames frames, $totalBytes bytes, ${durationMs}ms")
-            } catch (e: IOException) {
-                AppLogger.e(TAG, "Error finalizing recording session", e)
-                publishState(SessionRecordingState.Error("Error closing session: ${e.message}"))
-                if (session != null) {
-                    onAuditCompleted?.invoke(session, null)
-                }
-            } finally {
-                framesDos = null
-                framesFos = null
-                rawBos = null
-                rawFos = null
-                activeSession = null
             }
+            if (!latch.await(STOP_DRAIN_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                AppLogger.w(TAG, "Timed out waiting for radar session drain after ${STOP_DRAIN_TIMEOUT_MS}ms")
+            }
+        } catch (_: RejectedExecutionException) {
+            AppLogger.w(TAG, "Radar recorder executor already shut down during stopSession()")
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
         }
 
         return session

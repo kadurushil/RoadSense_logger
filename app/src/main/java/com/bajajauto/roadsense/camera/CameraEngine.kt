@@ -1004,6 +1004,13 @@ class CameraEngine(private val context: Context) {
                         }
                         AppLogger.i(TAG, "CameraCaptureSession configured successfully with ${surfaces.size} surfaces")
                     } catch (e: Exception) {
+                        if (e is IllegalStateException && (cameraDevice == null || session !== captureSession || sessionGen != captureSessionGeneration)) {
+                            AppLogger.d(
+                                TAG,
+                                "Ignoring superseded CameraCaptureSession IllegalStateException (gen=$sessionGen, current=$captureSessionGeneration): ${e.message}"
+                            )
+                            return
+                        }
                         AppLogger.e(TAG, "Failed to start repeating capture request", e)
                         val msg = "Capture request error: ${e.message}"
                         if (isRecordingVideo || isPendingVideoRecording) {

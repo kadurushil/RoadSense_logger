@@ -37,6 +37,12 @@ class RecordingForegroundService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var adbStopReceiver: BroadcastReceiver? = null
+    private val wakeLockRenewalRunnable = object : Runnable {
+        override fun run() {
+            renewWakeLock()
+            mainHandler.postDelayed(this, WAKELOCK_RENEWAL_INTERVAL_MS)
+        }
+    }
     private val canSyncIdleTimeoutRunnable = Runnable {
         AppLogger.w(TAG, "CANedge post-drive sync idle timeout reached — stopping CAN sync FGS")
         stopForegroundSafely()
@@ -81,7 +87,16 @@ class RecordingForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP_RECORDING) {
+        if (intent == null) {
+            AppLogger.w(TAG, "RecordingForegroundService started/restarted with null intent — stopping cleanly")
+            mainHandler.removeCallbacks(canSyncIdleTimeoutRunnable)
+            mainHandler.removeCallbacks(wakeLockRenewalRunnable)
+            stopForegroundSafely()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (intent.action == ACTION_STOP_RECORDING) {
             AppLogger.i(TAG, "Stop action tapped from persistent recording notification")
             mainHandler.removeCallbacks(canSyncIdleTimeoutRunnable)
             mainHandler.post {
@@ -92,7 +107,7 @@ class RecordingForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        if (intent?.action == ACTION_STOP_CAN_SYNC) {
+        if (intent.action == ACTION_STOP_CAN_SYNC) {
             AppLogger.i(TAG, "Stop CAN sync action tapped from notification")
             mainHandler.removeCallbacks(canSyncIdleTimeoutRunnable)
             stopForegroundSafely()
@@ -100,7 +115,7 @@ class RecordingForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        if (intent?.action == ACTION_SWITCH_TO_CAN_SYNC) {
+        if (intent.action == ACTION_SWITCH_TO_CAN_SYNC) {
             val pendingCount = intent.getIntExtra(EXTRA_PENDING_COUNT, 0)
             acquireWakeLock()
             acquireWifiLock()
@@ -126,18 +141,40 @@ class RecordingForegroundService : Service() {
 
         mainHandler.removeCallbacks(canSyncIdleTimeoutRunnable)
         releaseWifiLock()
-        val sessionId = intent?.getStringExtra(EXTRA_SESSION_ID) ?: "active_session"
-        val hasRadarUsb = intent?.getBooleanExtra(EXTRA_HAS_RADAR_USB, false) ?: false
+        val sessionId = intent.getStringExtra(EXTRA_SESSION_ID) ?: "active_session"
+        val hasRadarUsb = intent.getBooleanExtra(EXTRA_HAS_RADAR_USB, false)
 
         acquireWakeLock()
         val notification = buildNotification(sessionId)
         startForegroundSafely(notification, hasRadarUsb)
         AppLogger.i(TAG, "RecordingForegroundService started for $sessionId (hasRadarUsb=$hasRadarUsb)")
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        AppLogger.w(TAG, "Task removed from Recents — requesting synchronous emergency flush before stop")
+        mainHandler.removeCallbacks(canSyncIdleTimeoutRunnable)
+        mainHandler.removeCallbacks(wakeLockRenewalRunnable)
+        val flushCallback = onEmergencyFlushRequested
+        if (flushCallback != null) {
+            try {
+                flushCallback.invoke()
+            } catch (e: Exception) {
+                AppLogger.e(TAG, "Emergency flush during onTaskRemoved failed: ${e.message}", e)
+            }
+        } else {
+            mainHandler.post {
+                onStopRequested?.invoke()
+            }
+        }
+        stopForegroundSafely()
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(canSyncIdleTimeoutRunnable)
+        mainHandler.removeCallbacks(wakeLockRenewalRunnable)
         adbStopReceiver?.let { receiver ->
             try {
                 unregisterReceiver(receiver)
@@ -209,18 +246,35 @@ class RecordingForegroundService : Service() {
 
     private fun acquireWakeLock() {
         try {
-            if (wakeLock?.isHeld == true) return
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKELOCK_TAG).apply {
-                setReferenceCounted(false)
-                acquire(MAX_WAKELOCK_TIMEOUT_MS)
+            val existing = wakeLock
+            if (existing == null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKELOCK_TAG).apply {
+                    setReferenceCounted(false)
+                    acquire(WAKELOCK_WINDOW_MS)
+                }
+            } else {
+                existing.acquire(WAKELOCK_WINDOW_MS)
             }
+            mainHandler.removeCallbacks(wakeLockRenewalRunnable)
+            mainHandler.postDelayed(wakeLockRenewalRunnable, WAKELOCK_RENEWAL_INTERVAL_MS)
         } catch (e: Exception) {
             AppLogger.w(TAG, "Could not acquire PARTIAL_WAKE_LOCK: ${e.message}")
         }
     }
 
+    private fun renewWakeLock() {
+        try {
+            val lock = wakeLock ?: return
+            lock.acquire(WAKELOCK_WINDOW_MS)
+            AppLogger.d(TAG, "Renewed PARTIAL_WAKE_LOCK for ${WAKELOCK_WINDOW_MS / 60_000L} min")
+        } catch (e: Exception) {
+            AppLogger.w(TAG, "Could not renew PARTIAL_WAKE_LOCK: ${e.message}")
+        }
+    }
+
     private fun releaseWakeLock() {
+        mainHandler.removeCallbacks(wakeLockRenewalRunnable)
         try {
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()
@@ -356,7 +410,8 @@ class RecordingForegroundService : Service() {
         private const val NOTIFICATION_ID = 4101
         private const val WAKELOCK_TAG = "RoadSense:RecordingWakeLock"
         private const val WIFILOCK_TAG = "RoadSense:CanSyncWifiLock"
-        private const val MAX_WAKELOCK_TIMEOUT_MS = 4L * 60L * 60L * 1000L // 4 hours max guard
+        private const val WAKELOCK_WINDOW_MS = 60L * 60L * 1000L // 1-hour rolling WakeLock window
+        private const val WAKELOCK_RENEWAL_INTERVAL_MS = 30L * 60L * 1000L // Renew every 30 min while active
         private const val CAN_SYNC_MAX_TIMEOUT_MS = 5L * 60L * 1000L // 5 min post-drive CAN sync guard
         private const val EXTRA_SESSION_ID = "extra_session_id"
         private const val EXTRA_HAS_RADAR_USB = "extra_has_radar_usb"
@@ -367,6 +422,9 @@ class RecordingForegroundService : Service() {
 
         @Volatile
         var onStopRequested: (() -> Unit)? = null
+
+        @Volatile
+        var onEmergencyFlushRequested: (() -> Unit)? = null
 
         fun start(context: Context, sessionId: String, hasRadarUsb: Boolean) {
             val intent = Intent(context, RecordingForegroundService::class.java).apply {

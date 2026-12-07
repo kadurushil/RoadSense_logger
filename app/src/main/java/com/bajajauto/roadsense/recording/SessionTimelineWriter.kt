@@ -6,11 +6,15 @@ import com.bajajauto.roadsense.logging.AppLogger
 import android.util.Log
 import java.io.BufferedWriter
 import java.io.File
-import java.io.FileWriter
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStreamWriter
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 
 /**
  * Master cross-sensor synchronization index writer.
@@ -32,6 +36,7 @@ class SessionTimelineWriter {
         private const val TAG = "SessionTimelineWriter"
         private const val BUFFER_SIZE = 32 * 1024 // 32 KB buffer
         private const val PERIODIC_FLUSH_MS = 5_000L // Background-only periodic flush for crash durability
+        private const val STOP_DRAIN_TIMEOUT_MS = 2_000L
         const val TIMELINE_FILE_NAME = "session_timeline.csv"
         const val CSV_HEADER = "elapsed_realtime_ns,sensor,event,sequence_id,relative_path,summary\n"
     }
@@ -53,8 +58,11 @@ class SessionTimelineWriter {
     @Volatile
     private var isWriterActive = false
 
+    private var fileOutputStream: FileOutputStream? = null
     private var bufferedWriter: BufferedWriter? = null
     private var timelineFile: File? = null
+
+    @Volatile
     private var totalEntries: Long = 0L
 
     @Volatile
@@ -76,11 +84,13 @@ class SessionTimelineWriter {
 
         try {
             val file = File(sessionDir, TIMELINE_FILE_NAME)
-            val writer = BufferedWriter(FileWriter(file, false), BUFFER_SIZE)
+            val fos = FileOutputStream(file, false)
+            val writer = BufferedWriter(OutputStreamWriter(fos, Charsets.UTF_8), BUFFER_SIZE)
             writer.write(CSV_HEADER)
             writer.flush()
 
             timelineFile = file
+            fileOutputStream = fos
             bufferedWriter = writer
             totalEntries = 0L
             lastFlushElapsedMs = android.os.SystemClock.elapsedRealtime()
@@ -110,27 +120,30 @@ class SessionTimelineWriter {
     ) {
         if (!isWriterActive) return
 
-        executor.execute {
-            if (!isWriterActive) return@execute
-            try {
-                // Clean summary string from comma/newline to preserve strict CSV column boundaries
-                val sanitizedSummary = summary.replace(",", ";").replace("\n", " ").trim()
-                bufferedWriter?.let { writer ->
-                    writer.write("$elapsedRealtimeNs,$sensor,$event,$sequenceId,$relativePath,$sanitizedSummary\n")
-                    totalEntries++
-                    val nowMs = android.os.SystemClock.elapsedRealtime()
-                    if (nowMs - lastFlushElapsedMs >= PERIODIC_FLUSH_MS) {
-                        writer.flush()
-                        lastFlushElapsedMs = nowMs
+        try {
+            executor.execute {
+                try {
+                    // Clean summary string from comma/newline to preserve strict CSV column boundaries
+                    val sanitizedSummary = summary.replace(",", ";").replace("\n", " ").trim()
+                    bufferedWriter?.let { writer ->
+                        writer.write("$elapsedRealtimeNs,$sensor,$event,$sequenceId,$relativePath,$sanitizedSummary\n")
+                        totalEntries++
+                        val nowMs = android.os.SystemClock.elapsedRealtime()
+                        if (nowMs - lastFlushElapsedMs >= PERIODIC_FLUSH_MS) {
+                            writer.flush()
+                            lastFlushElapsedMs = nowMs
+                        }
+                    }
+                } catch (e: IOException) {
+                    AppLogger.e(TAG, "Error writing timeline event: ${e.message}", e)
+                    if (!writeErrorReported) {
+                        writeErrorReported = true
+                        onWriteError?.invoke("TIMELINE", "Timeline CSV write error: ${e.message ?: "IOException"}")
                     }
                 }
-            } catch (e: IOException) {
-                AppLogger.e(TAG, "Error writing timeline event: ${e.message}", e)
-                if (!writeErrorReported) {
-                    writeErrorReported = true
-                    onWriteError?.invoke("TIMELINE", "Timeline CSV write error: ${e.message ?: "IOException"}")
-                }
             }
+        } catch (_: RejectedExecutionException) {
+            AppLogger.w(TAG, "Timeline event dropped because executor is already shut down")
         }
     }
 
@@ -141,22 +154,38 @@ class SessionTimelineWriter {
         if (!isWriterActive) return 0L
 
         isWriterActive = false
-        val count = totalEntries
+        val latch = CountDownLatch(1)
 
-        executor.execute {
-            try {
-                bufferedWriter?.flush()
-                bufferedWriter?.close()
-                Log.i(TAG, "Session timeline closed. Total synchronized events: $count")
-            } catch (e: IOException) {
-                AppLogger.e(TAG, "Error closing timeline writer", e)
-            } finally {
-                bufferedWriter = null
-                timelineFile = null
+        try {
+            executor.execute {
+                try {
+                    bufferedWriter?.flush()
+                    try {
+                        fileOutputStream?.fd?.sync()
+                    } catch (_: IOException) {
+                    }
+                    bufferedWriter?.close()
+                    fileOutputStream?.close()
+                    Log.i(TAG, "Session timeline closed. Total synchronized events: $totalEntries")
+                } catch (e: IOException) {
+                    AppLogger.e(TAG, "Error closing timeline writer", e)
+                } finally {
+                    bufferedWriter = null
+                    fileOutputStream = null
+                    timelineFile = null
+                    latch.countDown()
+                }
             }
+            if (!latch.await(STOP_DRAIN_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                AppLogger.w(TAG, "Timed out waiting for timeline writer drain after ${STOP_DRAIN_TIMEOUT_MS}ms")
+            }
+        } catch (_: RejectedExecutionException) {
+            AppLogger.w(TAG, "Timeline writer executor already shut down during stop()")
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
         }
 
-        return count
+        return totalEntries
     }
 
     fun release() {

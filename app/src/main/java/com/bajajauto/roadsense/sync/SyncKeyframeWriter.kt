@@ -6,10 +6,14 @@ import com.bajajauto.roadsense.logging.AppLogger
 import android.util.Log
 import java.io.BufferedWriter
 import java.io.File
-import java.io.FileWriter
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStreamWriter
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 
 /**
  * Dedicated high-performance asynchronous writer for `sync/sync_keyframes.csv`.
@@ -24,6 +28,7 @@ class SyncKeyframeWriter {
         private const val TAG = "SyncKeyframeWriter"
         private const val BUFFER_SIZE = 32 * 1024 // 32 KB buffer
         private const val PERIODIC_FLUSH_MS = 5_000L // Background-only periodic flush for crash durability
+        private const val STOP_DRAIN_TIMEOUT_MS = 2_000L
         const val KEYFRAMES_CSV_NAME = "sync_keyframes.csv"
     }
 
@@ -44,8 +49,11 @@ class SyncKeyframeWriter {
     @Volatile
     private var isWriterActive = false
 
+    private var fileOutputStream: FileOutputStream? = null
     private var bufferedWriter: BufferedWriter? = null
     private var targetFile: File? = null
+
+    @Volatile
     private var totalKeyframesWritten = 0L
 
     @Volatile
@@ -72,13 +80,15 @@ class SyncKeyframeWriter {
             val file = File(syncDir, KEYFRAMES_CSV_NAME)
             val isNew = !file.exists() || file.length() == 0L
 
-            val writer = BufferedWriter(FileWriter(file, true), BUFFER_SIZE)
+            val fos = FileOutputStream(file, true)
+            val writer = BufferedWriter(OutputStreamWriter(fos, Charsets.UTF_8), BUFFER_SIZE)
             if (isNew) {
                 writer.write(SyncKeyframe.CSV_HEADER)
                 writer.flush()
             }
 
             targetFile = file
+            fileOutputStream = fos
             bufferedWriter = writer
             totalKeyframesWritten = 0L
             lastFlushElapsedMs = android.os.SystemClock.elapsedRealtime()
@@ -101,25 +111,28 @@ class SyncKeyframeWriter {
     fun writeKeyframe(keyframe: SyncKeyframe) {
         if (!isWriterActive) return
 
-        executor.execute {
-            if (!isWriterActive) return@execute
-            try {
-                bufferedWriter?.let { writer ->
-                    writer.write(keyframe.toCsvRow())
-                    totalKeyframesWritten++
-                    val nowMs = android.os.SystemClock.elapsedRealtime()
-                    if (nowMs - lastFlushElapsedMs >= PERIODIC_FLUSH_MS) {
-                        writer.flush()
-                        lastFlushElapsedMs = nowMs
+        try {
+            executor.execute {
+                try {
+                    bufferedWriter?.let { writer ->
+                        writer.write(keyframe.toCsvRow())
+                        totalKeyframesWritten++
+                        val nowMs = android.os.SystemClock.elapsedRealtime()
+                        if (nowMs - lastFlushElapsedMs >= PERIODIC_FLUSH_MS) {
+                            writer.flush()
+                            lastFlushElapsedMs = nowMs
+                        }
+                    }
+                } catch (e: IOException) {
+                    AppLogger.e(TAG, "Error writing keyframe ${keyframe.keyframeId} to CSV: ${e.message}", e)
+                    if (!writeErrorReported) {
+                        writeErrorReported = true
+                        onWriteError?.invoke("KEYFRAMES", "Keyframe CSV write error: ${e.message ?: "IOException"}")
                     }
                 }
-            } catch (e: IOException) {
-                AppLogger.e(TAG, "Error writing keyframe ${keyframe.keyframeId} to CSV: ${e.message}", e)
-                if (!writeErrorReported) {
-                    writeErrorReported = true
-                    onWriteError?.invoke("KEYFRAMES", "Keyframe CSV write error: ${e.message ?: "IOException"}")
-                }
             }
+        } catch (_: RejectedExecutionException) {
+            AppLogger.w(TAG, "Keyframe dropped because executor is already shut down")
         }
     }
 
@@ -130,22 +143,38 @@ class SyncKeyframeWriter {
         if (!isWriterActive) return 0L
 
         isWriterActive = false
-        val count = totalKeyframesWritten
+        val latch = CountDownLatch(1)
 
-        executor.execute {
-            try {
-                bufferedWriter?.flush()
-                bufferedWriter?.close()
-                Log.i(TAG, "SyncKeyframeWriter closed. Total keyframes saved: $count")
-            } catch (e: IOException) {
-                AppLogger.e(TAG, "Error closing SyncKeyframeWriter", e)
-            } finally {
-                bufferedWriter = null
-                targetFile = null
+        try {
+            executor.execute {
+                try {
+                    bufferedWriter?.flush()
+                    try {
+                        fileOutputStream?.fd?.sync()
+                    } catch (_: IOException) {
+                    }
+                    bufferedWriter?.close()
+                    fileOutputStream?.close()
+                    Log.i(TAG, "SyncKeyframeWriter closed. Total keyframes saved: $totalKeyframesWritten")
+                } catch (e: IOException) {
+                    AppLogger.e(TAG, "Error closing SyncKeyframeWriter", e)
+                } finally {
+                    bufferedWriter = null
+                    fileOutputStream = null
+                    targetFile = null
+                    latch.countDown()
+                }
             }
+            if (!latch.await(STOP_DRAIN_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                AppLogger.w(TAG, "Timed out waiting for SyncKeyframeWriter drain after ${STOP_DRAIN_TIMEOUT_MS}ms")
+            }
+        } catch (_: RejectedExecutionException) {
+            AppLogger.w(TAG, "SyncKeyframeWriter executor already shut down during stop()")
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
         }
 
-        return count
+        return totalKeyframesWritten
     }
 
     fun release() {

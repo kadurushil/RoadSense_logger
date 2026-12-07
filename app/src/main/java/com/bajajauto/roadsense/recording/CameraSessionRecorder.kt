@@ -13,8 +13,11 @@ import java.io.File
 import java.io.FileWriter
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 import com.bajajauto.roadsense.logging.AppLogger
@@ -36,6 +39,7 @@ class CameraSessionRecorder(
         private const val TAG = "CameraSessionRecorder"
         private const val BUFFER_SIZE = 16 * 1024 // 16 KB buffer
         private const val UI_EMIT_FRAME_INTERVAL = 30L // ~1 Hz UI StateFlow throttle to eliminate Semantics IPC choke
+        private const val STOP_DRAIN_TIMEOUT_MS = 2_000L
         const val CAMERA_DIR_NAME = "camera"
         const val CAMERA_CSV_NAME = "camera_frames.csv"
         const val CAMERA_VIDEO_NAME = "camera_video.mp4"
@@ -117,10 +121,10 @@ class CameraSessionRecorder(
     fun recordFrame(frame: CameraFrameMetadata) {
         if (!isRecordingActive) return
 
-        executor.execute {
-            if (!isRecordingActive) return@execute
-            try {
-                // Emit explicit VIDEO_START event on the very first frame to anchor ground truth
+        try {
+            executor.execute {
+                try {
+                    // Emit explicit VIDEO_START event on the very first frame to anchor ground truth
                 if (isFirstVideoFrame) {
                     sessionManager?.recordTimelineEvent(
                         elapsedRealtimeNs = frame.shutterTimestampNs,
@@ -175,6 +179,9 @@ class CameraSessionRecorder(
                 Log.e(TAG, "Error logging camera frame", e)
             }
         }
+        } catch (_: RejectedExecutionException) {
+            AppLogger.w(TAG, "Camera frame dropped because executor is already shut down")
+        }
     }
 
     /**
@@ -185,16 +192,34 @@ class CameraSessionRecorder(
 
         isRecordingActive = false
         _isRecording.value = false
-        val total = totalFramesCounter.get()
-        _framesRecorded.value = total
-        keyframeWriter.stop()
+        val latch = CountDownLatch(1)
 
-        executor.execute {
-            Log.i(TAG, "Stopped Camera frame recording. Total frames logged: $total")
-            activeSession = null
-            videoFile = null
+        try {
+            executor.execute {
+                try {
+                    val total = totalFramesCounter.get()
+                    _framesRecorded.value = total
+                    Log.i(TAG, "Stopped Camera frame recording. Total frames logged: $total")
+                } finally {
+                    activeSession = null
+                    videoFile = null
+                    latch.countDown()
+                }
+            }
+            if (!latch.await(STOP_DRAIN_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                AppLogger.w(TAG, "Timed out waiting for camera recorder drain after ${STOP_DRAIN_TIMEOUT_MS}ms")
+            }
+        } catch (_: RejectedExecutionException) {
+            AppLogger.w(TAG, "Camera recorder executor already shut down during stopRecording()")
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
         }
 
+        // Drain keyframe writer AFTER all queued recordFrame() tasks have finished pushing keyframes
+        keyframeWriter.stop()
+
+        val total = totalFramesCounter.get()
+        _framesRecorded.value = total
         return total
     }
 

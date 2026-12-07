@@ -665,6 +665,10 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        RecordingForegroundService.onEmergencyFlushRequested = {
+            emergencyFlushActiveSession()
+        }
+
         CrashRecoveryHandler.emergencyFlushCallback = {
             emergencyFlushActiveSession()
         }
@@ -2519,12 +2523,16 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        if (sessionRecorder.currentSession != null) {
+            emergencyFlushActiveSession()
+        }
         isRadarWorkerRunning = false
         radarProcessingThread?.interrupt()
         alertFeedback.release()
         thermalMonitor.release()
         CrashRecoveryHandler.emergencyFlushCallback = null
         RecordingForegroundService.onStopRequested = null
+        RecordingForegroundService.onEmergencyFlushRequested = null
         RecordingForegroundService.stop(getApplication())
         displayPacer.release()
         imuSessionRecorder.stopRecording()

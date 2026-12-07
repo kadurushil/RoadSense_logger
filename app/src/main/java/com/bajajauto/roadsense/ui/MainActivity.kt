@@ -13,6 +13,7 @@ import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -249,9 +250,24 @@ fun RoadSenseCockpitScreen(
     val isChartFullScreen by viewModel.isChartFullScreen.collectAsState()
     val postDriveSummary by viewModel.postDriveSummary.collectAsState()
     val lastBookmarkToast by viewModel.lastBookmarkToast.collectAsState()
+    val sessionLifecyclePhase by viewModel.sessionLifecyclePhase.collectAsState()
+    val isRecordingOrWarming =
+        sessionLifecyclePhase == SessionLifecyclePhase.RECORDING ||
+            sessionLifecyclePhase == SessionLifecyclePhase.WARMING
+    var showBackWhileRecordingDialog by remember { mutableStateOf(false) }
     var showSyncDialog by remember { mutableStateOf(false) }
     var showPreflightOverlay by remember { mutableStateOf(false) }
     var showLaunchOverlay by rememberSaveable { mutableStateOf(true) }
+
+    BackHandler(enabled = isRecordingOrWarming) {
+        showBackWhileRecordingDialog = true
+    }
+
+    LaunchedEffect(isRecordingOrWarming) {
+        if (!isRecordingOrWarming) {
+            showBackWhileRecordingDialog = false
+        }
+    }
 
     val handleRecordTrigger: () -> Unit = {
         val snap = viewModel.liveMetricsSnapshot.value
@@ -555,6 +571,38 @@ fun RoadSenseCockpitScreen(
             PostDriveSummaryOverlay(
                 summary = summary,
                 onDismiss = { viewModel.dismissPostDriveSummary() }
+            )
+        }
+
+        if (showBackWhileRecordingDialog) {
+            AlertDialog(
+                onDismissRequest = { showBackWhileRecordingDialog = false },
+                title = {
+                    Text(
+                        text = "Recording Active",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text("A sensor recording session is active. Stop and save before leaving, or keep recording?")
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showBackWhileRecordingDialog = false
+                            viewModel.stopSessionRecording()
+                        }
+                    ) {
+                        Text("Stop & Save", maxLines = 1, softWrap = false)
+                    }
+                },
+                dismissButton = {
+                    OutlinedButton(
+                        onClick = { showBackWhileRecordingDialog = false }
+                    ) {
+                        Text("Keep Recording", maxLines = 1, softWrap = false)
+                    }
+                }
             )
         }
 
