@@ -30,6 +30,15 @@ import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
+ * Structured outcome of finalizing and stopping [MediaRecorder] video capture.
+ */
+data class VideoStopResult(
+    val framesLogged: Long,
+    val stopSucceeded: Boolean,
+    val errorMessage: String? = null
+)
+
+/**
  * Operating mode for vehicular Auto-Exposure metering.
  */
 enum class RoadAeMode {
@@ -68,6 +77,7 @@ class CameraEngine(private val context: Context) {
         private const val VIDEO_BITRATE_480P = 2_500_000   // 2.5 Mbps
         private const val VIDEO_BITRATE_720P = 6_000_000   // 6.0 Mbps
         private const val VIDEO_BITRATE_1080P = 12_000_000 // 12.0 Mbps
+        private const val MAX_MP4_FILE_SIZE_BYTES = 3_500_000_000L // 3.5 GB safe guard below 4 GB MP4 cliff
     }
 
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -113,6 +123,10 @@ class CameraEngine(private val context: Context) {
     val isOisSupported: StateFlow<Boolean> = _isOisSupported.asStateFlow()
 
     var onRecorderErrorListener: ((String) -> Unit)? = null
+    var onRecorderInfoListener: ((String) -> Unit)? = null
+    private val recorderLifecycleLock = Any()
+    @Volatile
+    private var maxSizeStopTriggered: Boolean = false
 
     // Hardware Static Road Auto-Exposure State (Option A: 0% CPU/GPU)
     private val _roadAeMode = MutableStateFlow(RoadAeMode.FULL_MATRIX)
@@ -728,7 +742,14 @@ class CameraEngine(private val context: Context) {
                     isRepeatingActive = false
                     camera.close()
                     cameraDevice = null
-                    _engineState.value = CameraEngineState.Closed
+                    if (isRecordingVideo || isPendingVideoRecording) {
+                        handleMidRecordingCameraFailure(
+                            reason = "CameraDevice disconnected mid-recording (id=${camera.id})",
+                            attemptRecorderStop = true
+                        )
+                    } else {
+                        _engineState.value = CameraEngineState.Closed
+                    }
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
@@ -736,7 +757,15 @@ class CameraEngine(private val context: Context) {
                     isRepeatingActive = false
                     camera.close()
                     cameraDevice = null
-                    _engineState.value = CameraEngineState.Error("CameraDevice error code: $error")
+                    val reason = "CameraDevice error code: $error"
+                    if (isRecordingVideo || isPendingVideoRecording) {
+                        handleMidRecordingCameraFailure(
+                            reason = "$reason (id=${camera.id})",
+                            attemptRecorderStop = true
+                        )
+                    } else {
+                        _engineState.value = CameraEngineState.Error(reason)
+                    }
                 }
             }, backgroundHandler)
         } catch (e: Exception) {
@@ -810,17 +839,31 @@ class CameraEngine(private val context: Context) {
             setVideoSize(res.width, res.height)
             setVideoEncoder(MediaRecorder.VideoEncoder.H264)
             setOrientationHint(rotationHint)
+            setMaxFileSize(MAX_MP4_FILE_SIZE_BYTES)
+            maxSizeStopTriggered = false
             setOnErrorListener { _, what, extra ->
                 val msg = "MediaRecorder error what=$what extra=$extra"
                 AppLogger.e(TAG, msg)
-                isRecordingVideo = false
-                isPendingVideoRecording = false
-                isMediaRecorderActive = false
-                _engineState.value = CameraEngineState.Error(msg)
-                onRecorderErrorListener?.invoke(msg)
+                handleMidRecordingCameraFailure(reason = msg, attemptRecorderStop = false)
             }
             setOnInfoListener { _, what, extra ->
                 AppLogger.w(TAG, "MediaRecorder info what=$what extra=$extra")
+                when (what) {
+                    MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_APPROACHING -> {
+                        val warnMsg = "MP4 approaching 3.5 GB limit — prepare to stop or wait for clean auto-stop"
+                        AppLogger.w(TAG, warnMsg)
+                        onRecorderInfoListener?.invoke(warnMsg)
+                    }
+                    MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED,
+                    MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED -> {
+                        if (!maxSizeStopTriggered && (isRecordingVideo || isPendingVideoRecording)) {
+                            maxSizeStopTriggered = true
+                            val limitMsg = "Max MP4 file size (3.5 GB) reached — stopping & saving cleanly"
+                            AppLogger.w(TAG, limitMsg)
+                            onRecorderErrorListener?.invoke(limitMsg)
+                        }
+                    }
+                }
             }
             prepare()
         }
@@ -876,6 +919,11 @@ class CameraEngine(private val context: Context) {
                                 AppLogger.i(TAG, "MediaRecorder started synchronously inside onConfigured")
                             } catch (e: Exception) {
                                 AppLogger.e(TAG, "Failed to start MediaRecorder in onConfigured", e)
+                                handleMidRecordingCameraFailure(
+                                    reason = "MediaRecorder start failed: ${e.message ?: "unknown"}",
+                                    attemptRecorderStop = false
+                                )
+                                return
                             }
                         }
 
@@ -957,7 +1005,12 @@ class CameraEngine(private val context: Context) {
                         AppLogger.i(TAG, "CameraCaptureSession configured successfully with ${surfaces.size} surfaces")
                     } catch (e: Exception) {
                         AppLogger.e(TAG, "Failed to start repeating capture request", e)
-                        _engineState.value = CameraEngineState.Error("Capture request error: ${e.message}")
+                        val msg = "Capture request error: ${e.message}"
+                        if (isRecordingVideo || isPendingVideoRecording) {
+                            handleMidRecordingCameraFailure(reason = msg, attemptRecorderStop = isMediaRecorderActive)
+                        } else {
+                            _engineState.value = CameraEngineState.Error(msg)
+                        }
                     }
                 }
 
@@ -969,14 +1022,24 @@ class CameraEngine(private val context: Context) {
                         return
                     }
                     AppLogger.e(TAG, "CameraCaptureSession configuration failed")
-                    _engineState.value = CameraEngineState.Error("Camera configuration failed")
+                    val msg = "Camera configuration failed"
+                    if (isRecordingVideo || isPendingVideoRecording) {
+                        handleMidRecordingCameraFailure(reason = msg, attemptRecorderStop = false)
+                    } else {
+                        _engineState.value = CameraEngineState.Error(msg)
+                    }
                 }
             }
 
             device.createCaptureSession(surfaces, sessionCallback, backgroundHandler)
         } catch (e: Exception) {
             AppLogger.e(TAG, "Failed to create camera capture session", e)
-            _engineState.value = CameraEngineState.Error("Session error: ${e.message}")
+            val msg = "Session error: ${e.message}"
+            if (isRecordingVideo || isPendingVideoRecording) {
+                handleMidRecordingCameraFailure(reason = msg, attemptRecorderStop = isMediaRecorderActive)
+            } else {
+                _engineState.value = CameraEngineState.Error(msg)
+            }
         }
     }
 
@@ -1443,9 +1506,9 @@ class CameraEngine(private val context: Context) {
             synchronized(warmupLock) {
                 releaseWarmupReaderLocked()
             }
-            mediaRecorder?.release()
-            mediaRecorder = null
-            recorderSurface = null
+            synchronized(recorderLifecycleLock) {
+                releaseMediaRecorderLocked(shouldCallStop = false)
+            }
             if (previewSurfaceTexture != null) {
                 previewSurface?.release()
                 previewSurfaceTexture?.release()
@@ -1493,52 +1556,129 @@ class CameraEngine(private val context: Context) {
             return true
         } catch (e: Exception) {
             AppLogger.e(TAG, "Failed to start video recording", e)
+            releaseMediaRecorderLocked(shouldCallStop = false)
             isRecordingVideo = false
             isPendingVideoRecording = false
             isMediaRecorderActive = false
+            _engineState.value = CameraEngineState.Error("Failed to start video recording: ${e.message}")
             return false
         }
     }
 
     /**
-     * Stops video recording and always releases MediaRecorder & reconfigures/closes CameraDevice,
-     * even if `MediaRecorder.stop()` throws (e.g. accidental < 1s stop before frame #1).
+     * Safely stops repeating requests, stops/releases [MediaRecorder], and clears state on any
+     * mid-recording HAL disconnect, configuration failure, or recorder error, then notifies listeners.
      */
-    fun stopVideoRecording(): Long {
-        if (!isRecordingVideo && !isPendingVideoRecording) return 0L
-
-        isRecordingVideo = false
-        isPendingVideoRecording = false
-        isMediaRecorderActive = false
-        val total = _totalFramesLogged.value
-
-        try {
-            mediaRecorder?.stop()
-            AppLogger.i(TAG, "Stopped video recording. Total frames captured: $total")
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Error stopping MediaRecorder (frames=$total) — cleaning up resources safely", e)
-        } finally {
+    private fun handleMidRecordingCameraFailure(reason: String, attemptRecorderStop: Boolean) {
+        val stopErr: String?
+        synchronized(recorderLifecycleLock) {
+            val shouldStop = attemptRecorderStop && isMediaRecorderActive
+            isRecordingVideo = false
+            isPendingVideoRecording = false
+            isMediaRecorderActive = false
+            maxSizeStopTriggered = false
+            isRepeatingActive = false
             try {
-                mediaRecorder?.reset()
+                captureSession?.stopRepeating()
             } catch (_: Exception) {}
-            try {
-                mediaRecorder?.release()
-            } catch (_: Exception) {}
-            mediaRecorder = null
-            recorderSurface = null
+            stopErr = releaseMediaRecorderLocked(shouldCallStop = shouldStop)
+        }
+        val fullReason = if (stopErr != null) "$reason ($stopErr)" else reason
+        _engineState.value = CameraEngineState.Error(fullReason)
+        onRecorderErrorListener?.invoke(fullReason)
+    }
 
-            try {
-                if (isPreviewActive && previewSurface != null && previewSurface?.isValid == true) {
-                    restartSession()
-                } else {
-                    closeCamera()
+    private fun releaseMediaRecorderLocked(shouldCallStop: Boolean): String? {
+        var stopError: String? = null
+        val recorder = mediaRecorder
+        if (recorder != null) {
+            if (shouldCallStop) {
+                try {
+                    recorder.stop()
+                } catch (e: Exception) {
+                    stopError = "MediaRecorder.stop failed: ${e.message ?: e::class.java.simpleName}"
+                    AppLogger.e(TAG, "Error stopping MediaRecorder during cleanup: $stopError", e)
                 }
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Error restoring camera after MediaRecorder stop", e)
             }
+            try {
+                recorder.reset()
+            } catch (_: Exception) {}
+            try {
+                recorder.release()
+            } catch (_: Exception) {}
+        }
+        mediaRecorder = null
+        recorderSurface = null
+        return stopError
+    }
+
+    /**
+     * Stops video recording safely: halts Camera2 repeating requests before stopping [MediaRecorder]
+     * so trailing buffers never race teardown, and reports whether `MediaRecorder.stop()` succeeded.
+     */
+    fun stopVideoRecording(): VideoStopResult {
+        val wasStarted: Boolean
+        synchronized(recorderLifecycleLock) {
+            if (!isRecordingVideo && !isPendingVideoRecording && !isMediaRecorderActive && mediaRecorder == null) {
+                return VideoStopResult(
+                    framesLogged = _totalFramesLogged.value,
+                    stopSucceeded = true,
+                    errorMessage = null
+                )
+            }
+            wasStarted = isMediaRecorderActive
+            isRecordingVideo = false
+            isPendingVideoRecording = false
+            isMediaRecorderActive = false
+            maxSizeStopTriggered = false
         }
 
-        return total
+        val total = _totalFramesLogged.value
+        var stopSucceeded = true
+        var stopErrorMsg: String? = null
+
+        synchronized(recorderLifecycleLock) {
+            // Stop repeating Camera2 requests BEFORE stopping MediaRecorder to prevent buffer-queue races
+            isRepeatingActive = false
+            try {
+                captureSession?.stopRepeating()
+            } catch (e: Exception) {
+                AppLogger.d(TAG, "stopRepeating before MediaRecorder.stop note: ${e.message}")
+            }
+
+            if (wasStarted && mediaRecorder != null) {
+                try {
+                    mediaRecorder?.stop()
+                    AppLogger.i(TAG, "Stopped video recording cleanly. Total frames captured: $total")
+                } catch (e: Exception) {
+                    stopSucceeded = false
+                    stopErrorMsg = e.message ?: e::class.java.simpleName
+                    AppLogger.e(TAG, "Error stopping MediaRecorder (frames=$total) — cleaning up resources safely", e)
+                }
+            } else {
+                stopSucceeded = false
+                stopErrorMsg = "MediaRecorder was not active before stop (frames=$total)"
+                AppLogger.w(TAG, stopErrorMsg!!)
+            }
+
+            releaseMediaRecorderLocked(shouldCallStop = false)
+        }
+
+        try {
+            if (isPreviewActive && previewSurface != null && previewSurface?.isValid == true) {
+                restartSession()
+            } else {
+                closeCamera()
+            }
+        } catch (e: Exception) {
+            AppLogger.e(TAG, "Error restoring camera after MediaRecorder stop", e)
+        }
+
+        return VideoStopResult(
+            framesLogged = total,
+            stopSucceeded = stopSucceeded,
+            errorMessage = stopErrorMsg
+        )
     }
 
     fun release() {
