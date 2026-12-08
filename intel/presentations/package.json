@@ -7,7 +7,8 @@
   "scripts": {
     "build": "node generate_roadsense_deck.js",
     "build:week2": "node generate_roadsense_week2_deck.js",
-    "build:week3": "node generate_roadsense_week3_deck.js"
+    "build:week3": "node generate_roadsense_week3_deck.js",
+    "build:v1_1": "node generate_roadsense_v1_1_leadership_deck.js"
   },
   "dependencies": {
     "katex": "^0.18.10",
