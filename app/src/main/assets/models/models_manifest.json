@@ -299,6 +299,44 @@
       "embedded_labels_count": 0,
       "source": "tools/vision/models/yolo26n.pt",
       "architecture": "YOLO26n FP16 Weights (320x320, FP32 I/O)"
+    },
+    "yolov8n_fp16": {
+      "file": "yolov8n_fp16.tflite",
+      "size_bytes": 6399388,
+      "size_mb": 6.103,
+      "inputs": [
+        {
+          "index": 0,
+          "name": "serving_default_images:0",
+          "shape": [
+            1,
+            320,
+            320,
+            3
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        }
+      ],
+      "outputs": [
+        {
+          "index": 547,
+          "name": "PartitionedCall:0",
+          "shape": [
+            1,
+            84,
+            2100
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        }
+      ],
+      "embedded_labels_preview": [],
+      "embedded_labels_count": 0,
+      "source": "tools/vision/models/yolov8n.pt",
+      "architecture": "YOLOv8n FP16 Weights (320x320, FP32 I/O, Attention-Free)"
     }
   }
 }

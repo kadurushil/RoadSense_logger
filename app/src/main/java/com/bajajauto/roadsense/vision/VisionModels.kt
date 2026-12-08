@@ -54,6 +54,14 @@ enum class VisionModelSpec(
         displayName = "YOLO26n FP16",
         inputSize = 320,
         decoderType = VisionDecoderType.YOLO_AUTO
+    ),
+    YOLOV8N_FP16(
+        id = "yolov8n_fp16",
+        assetPath = "models/yolov8n_fp16.tflite",
+        shortLabel = "YOLOv8n-FP16",
+        displayName = "YOLOv8n FP16",
+        inputSize = 320,
+        decoderType = VisionDecoderType.YOLO_AUTO
     )
 }
 
@@ -72,6 +80,14 @@ enum class VisionThermalMode(
     NOMINAL_10HZ(100L, "10 Hz"),
     THROTTLED_5HZ(200L, "5 Hz THRM"),
     PAUSED_HOT(Long.MAX_VALUE, "PAUSED HOT")
+}
+
+enum class VisionInputSource(
+    val id: String,
+    val shortLabel: String
+) {
+    LIVE_CAMERA("live", "Live Cam"),
+    REPLAY_MP4("mp4", "Replay MP4")
 }
 
 @Immutable
@@ -154,15 +170,20 @@ data class VisionBenchmarkResult(
 @Immutable
 data class VisionUiState(
     val isEnabled: Boolean = false,
-    val selectedModel: VisionModelSpec = VisionModelSpec.EFFICIENTDET_LITE0,
-    val selectedDelegate: VisionDelegateMode = VisionDelegateMode.XNNPACK_CPU_4T,
+    val inputSource: VisionInputSource = VisionInputSource.LIVE_CAMERA,
+    val replayVideoAvailable: Boolean = false,
+    val replayVideoLabel: String = "bench_road.mp4",
+    val selectedModel: VisionModelSpec = VisionModelSpec.YOLOV8N_FP16,
+    val selectedDelegate: VisionDelegateMode = VisionDelegateMode.GPU_DELEGATE_V2,
     val activeDelegateLabel: String = "Idle",
-    val confidenceThreshold: Float = 0.30f,
+    val confidenceThreshold: Float = 0.40f,
     val thermalMode: VisionThermalMode = VisionThermalMode.NOMINAL_10HZ,
-    val bypassThermalGuard: Boolean = true,
-    val debugLogsEnabled: Boolean = true,
+    val bypassThermalGuard: Boolean = false,
+    val debugLogsEnabled: Boolean = false,
     val batteryTempC: Float = 0f,
     val isLoadingModel: Boolean = false,
+    val isSuiteRunning: Boolean = false,
+    val suiteStatusText: String? = null,
     val errorMessage: String? = null,
     val benchmarkSnapshot: VisionBenchmarkSnapshot = VisionBenchmarkSnapshot(),
     val completedRuns: List<VisionBenchmarkResult> = emptyList(),

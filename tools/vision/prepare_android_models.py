@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ASSETS_MODELS_DIR = REPO_ROOT / "app" / "src" / "main" / "assets" / "models"
 YOLO_PT_PATH = REPO_ROOT / "tools" / "vision" / "models" / "yolo26n.pt"
+YOLOV8_PT_PATH = REPO_ROOT / "tools" / "vision" / "models" / "yolov8n.pt"
 MANIFEST_PATH = ASSETS_MODELS_DIR / "models_manifest.json"
 
 EFFICIENTDET_URL = (
@@ -275,6 +276,65 @@ def prepare_yolo26n_variants() -> tuple[Dict[str, Any], Dict[str, Any]]:
     return info_int8, info_fp16
 
 
+def prepare_yolov8n_fp16() -> Dict[str, Any]:
+    dest_fp16 = ASSETS_MODELS_DIR / "yolov8n_fp16.tflite"
+    if not dest_fp16.exists() or dest_fp16.stat().st_size < 100_000:
+        if not YOLOV8_PT_PATH.exists():
+            raise FileNotFoundError(f"Missing local YOLOv8 checkpoint: {YOLOV8_PT_PATH}")
+
+        import cv2  # type: ignore
+        import numpy as np  # type: ignore
+        import onnx2tf  # type: ignore
+        import onnx2tf.onnx2tf as o2t_mod  # type: ignore
+        import tensorflow as tf  # type: ignore
+        import ultralytics  # type: ignore
+        from ultralytics import YOLO  # type: ignore
+
+        print(f"[Export] Exporting {YOLOV8_PT_PATH} -> ONNX -> TFLite FP16 (imgsz=320, zero BATCH_MATMUL)...")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            tmp_pt = tmp / YOLOV8_PT_PATH.name
+            shutil.copy2(YOLOV8_PT_PATH, tmp_pt)
+            model = YOLO(str(tmp_pt))
+            onnx_path = Path(str(model.export(format="onnx", imgsz=320, simplify=True)))
+            if not onnx_path.exists():
+                raise RuntimeError(f"ONNX export failed: {onnx_path}")
+
+            assets_dir = Path(ultralytics.__file__).parent / "assets"
+            base_imgs = []
+            for img_file in sorted(assets_dir.glob("*.jpg")):
+                bgr = cv2.imread(str(img_file))
+                if bgr is not None:
+                    base_imgs.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+            calib_arr = np.stack(
+                [cv2.resize(base_imgs[i % len(base_imgs)], (320, 320)).astype(np.float32) / 255.0 for i in range(16)],
+                axis=0,
+            )
+            if hasattr(o2t_mod, "download_test_image_data"):
+                o2t_mod.download_test_image_data = lambda: calib_arr
+
+            sm_dir = tmp / "saved_model"
+            onnx2tf.convert(
+                input_onnx_file_path=str(onnx_path),
+                output_folder_path=str(sm_dir),
+                output_signaturedefs=True,
+                not_use_opname_auto_generate=True,
+                non_verbose=True,
+            )
+
+            conv_fp16 = tf.lite.TFLiteConverter.from_saved_model(str(sm_dir))
+            conv_fp16.optimizations = [tf.lite.Optimize.DEFAULT]
+            conv_fp16.target_spec.supported_types = [tf.float16]
+            tb_fp16 = conv_fp16.convert()
+            dest_fp16.write_bytes(tb_fp16)
+            print(f"[Export] Wrote {dest_fp16} ({len(tb_fp16) / (1024 * 1024):.2f} MB)")
+
+    info = inspect_tflite(dest_fp16)
+    info["source"] = str(YOLOV8_PT_PATH.relative_to(REPO_ROOT)).replace("\\", "/")
+    info["architecture"] = "YOLOv8n FP16 Weights (320x320, FP32 I/O, Attention-Free)"
+    return info
+
+
 def main() -> None:
     ASSETS_MODELS_DIR.mkdir(parents=True, exist_ok=True)
     manifest: Dict[str, Any] = {
@@ -286,6 +346,7 @@ def main() -> None:
     manifest["models"]["mobilenet_ssd"] = prepare_mobilenet_ssd()
     manifest["models"]["mobilenet_v1_quant"] = prepare_mobilenet_v1_quant()
     manifest["models"]["yolo26n"], manifest["models"]["yolo26n_fp16"] = prepare_yolo26n_variants()
+    manifest["models"]["yolov8n_fp16"] = prepare_yolov8n_fp16()
 
     MANIFEST_PATH.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(f"[Done] Wrote model manifest -> {MANIFEST_PATH}")

@@ -128,4 +128,31 @@ class YuvLetterboxPreprocessorTest {
         assertTrue("Expected dark top-left after 180 rot, got $tlR", tlR < 0.15f)
         assertTrue("Expected bright bottom-right after 180 rot, got $brR", brR > 0.90f)
     }
+
+    @Test
+    fun `float32 1280x720 rot180 matches uint8 output divided by 255`() {
+        val w = 1280
+        val h = 720
+        val y = ByteArray(w * h) { idx -> ((idx * 37) % 256).toByte() }
+        val u = ByteArray((w / 2) * (h / 2) * 2) { idx -> ((idx * 19 + 64) % 256).toByte() }
+        val v = ByteArray((w / 2) * (h / 2) * 2) { idx -> ((idx * 23 + 96) % 256).toByte() }
+
+        val prepU8 = YuvLetterboxPreprocessor(320, TensorInputFormat.UINT8)
+        val prepF32 = YuvLetterboxPreprocessor(320, TensorInputFormat.FLOAT32)
+
+        val tU8 = prepU8.process(y, u, v, w, h, w, w, 2, 180)
+        val tF32 = prepF32.process(y, u, v, w, h, w, w, 2, 180)
+        assertEquals(tU8, tF32)
+
+        val u8Buf = prepU8.outputBuffer
+        val f32Buf = prepF32.outputBuffer.asFloatBuffer()
+        assertEquals(320 * 320 * 3, u8Buf.remaining())
+        assertEquals(320 * 320 * 3, f32Buf.remaining())
+
+        for (i in 0 until 320 * 320 * 3) {
+            val expected = (u8Buf.get(i).toInt() and 0xFF) / 255f
+            val actual = f32Buf.get(i)
+            assertEquals("Mismatch at float element $i", expected, actual, 1e-6f)
+        }
+    }
 }

@@ -12,6 +12,8 @@ import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.CompatibilityList
 import org.tensorflow.lite.gpu.GpuDelegate
+import org.tensorflow.lite.gpu.GpuDelegateFactory
+import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -100,22 +102,34 @@ class TfliteVisionDetector(
         if (requestedDelegate == VisionDelegateMode.GPU_DELEGATE_V2) {
             var delegate: GpuDelegate? = null
             try {
-                val compatList = CompatibilityList()
-                val gpuOpts = compatList.bestOptionsForThisDevice.apply {
-                    setQuantizedModelsAllowed(true)
+                return CompatibilityList().use { compatList ->
+                    val cacheDir = File(context.codeCacheDir, "vision_gpu_cache").apply { mkdirs() }
+                    val gpuOpts = compatList.bestOptionsForThisDevice.apply {
+                        setQuantizedModelsAllowed(true)
+                        setInferencePreference(
+                            GpuDelegateFactory.Options.INFERENCE_PREFERENCE_SUSTAINED_SPEED
+                        )
+                        setSerializationParams(
+                            cacheDir.absolutePath,
+                            "${modelSpec.id}_${requestedDelegate.id}"
+                        )
+                    }
+                    delegate = GpuDelegate(gpuOpts)
+                    val opts = Interpreter.Options().apply {
+                        addDelegate(delegate)
+                    }
+                    val interp = Interpreter(modelBuffer, opts)
+                    gpuDelegate = delegate
+                    val supported = compatList.isDelegateSupportedOnThisDevice
+                    activeDelegateLabel = if (supported) "GPU v2" else "GPU v2 (Unlisted)"
+                    AppLogger.i(
+                        TAG,
+                        "GPU Delegate configured | req=${requestedDelegate.id} | supported=$supported | " +
+                            "precisionLoss=${gpuOpts.isPrecisionLossAllowed} | quantAllowed=${gpuOpts.areQuantizedModelsAllowed()} | " +
+                            "pref=${gpuOpts.inferencePreference}"
+                    )
+                    interp
                 }
-                delegate = GpuDelegate(gpuOpts)
-                val opts = Interpreter.Options().apply {
-                    addDelegate(delegate)
-                }
-                val interp = Interpreter(modelBuffer, opts)
-                gpuDelegate = delegate
-                activeDelegateLabel = if (compatList.isDelegateSupportedOnThisDevice) {
-                    "GPU v2"
-                } else {
-                    "GPU v2 (Unlisted)"
-                }
-                return interp
             } catch (t: Throwable) {
                 AppLogger.w(
                     TAG,

@@ -1,6 +1,7 @@
 package com.bajajauto.roadsense.vision
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
@@ -18,12 +19,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Orchestrates the Phase 0 live-camera Vision inference and benchmark pipeline:
- * - Zero overhead when disabled (no ImageReader, no Interpreter, no Camera2 extra surface).
- * - Runs inference on a dedicated [HandlerThread] at `THREAD_PRIORITY_BACKGROUND`.
- * - Enforces [VisionThermalGuard] cadence throttling and auto-pause.
+ * Orchestrates the Phase 0 Vision inference & benchmark pipeline across either:
+ * - Live Camera2 YUV_420_888 tap ([VisionFrameTap]), or
+ * - Deterministic MP4 hardware decode replay ([VisionVideoReplaySource]).
  */
 class VisionPipelineController(
     private val context: Context,
@@ -31,13 +32,31 @@ class VisionPipelineController(
 ) {
     companion object {
         private const val TAG = "VisionPipeline"
+        private val TOP3_SUITE = listOf(
+            VisionModelSpec.YOLOV8N_FP16 to VisionDelegateMode.GPU_DELEGATE_V2,
+            VisionModelSpec.YOLOV8N_FP16 to VisionDelegateMode.XNNPACK_CPU_4T,
+            VisionModelSpec.MOBILENET_SSD to VisionDelegateMode.XNNPACK_CPU_4T
+        )
     }
 
-    private val _uiState = MutableStateFlow(VisionUiState())
+    private val replayVideoFile: File by lazy {
+        val baseDir = context.getExternalFilesDir(null) ?: context.filesDir
+        File(File(baseDir, "vision_bench"), "bench_road.mp4")
+    }
+
+    private val _uiState = MutableStateFlow(
+        VisionUiState(
+            replayVideoAvailable = replayVideoFile.exists(),
+            replayVideoLabel = replayVideoFile.name
+        )
+    )
     val uiState: StateFlow<VisionUiState> = _uiState.asStateFlow()
 
     private val _latestResult = MutableStateFlow<VisionFrameResult?>(null)
     val latestResult: StateFlow<VisionFrameResult?> = _latestResult.asStateFlow()
+
+    private val _replayPreviewBitmap = MutableStateFlow<Bitmap?>(null)
+    val replayPreviewBitmap: StateFlow<Bitmap?> = _replayPreviewBitmap.asStateFlow()
 
     private val lifecycleLock = Any()
     private val benchmarkRunner = VisionBenchmarkRunner()
@@ -45,6 +64,7 @@ class VisionPipelineController(
     private var inferThread: HandlerThread? = null
     private var inferHandler: Handler? = null
     private var frameTap: VisionFrameTap? = null
+    private var videoReplaySource: VisionVideoReplaySource? = null
     private var detector: VisionDetector? = null
 
     @Volatile
@@ -54,27 +74,57 @@ class VisionPipelineController(
     @Volatile
     private var currentThermalMode = VisionThermalMode.NOMINAL_10HZ
     @Volatile
-    private var bypassThermalGuard = true
+    private var bypassThermalGuard = false
     @Volatile
-    private var debugLogsEnabled = true
+    private var debugLogsEnabled = false
     @Volatile
-    private var confidenceThreshold = 0.30f
+    private var confidenceThreshold = 0.40f
 
     private var fpsWindowStartNs = 0L
     private var fpsWindowFrames = 0
     private var currentFps = 0f
     private var lastBenchSnapshotEmitNs = 0L
 
+    private val suiteCancelled = AtomicBoolean(false)
+    private var suiteThread: Thread? = null
+
     private val csvOutputFile: File by lazy {
         val baseDir = context.getExternalFilesDir(null) ?: context.filesDir
         File(File(baseDir, "app_logs"), "vision_benchmark_results.csv")
+    }
+
+    fun refreshReplayAvailability() {
+        val exists = replayVideoFile.exists() && replayVideoFile.length() > 0L
+        if (_uiState.value.replayVideoAvailable != exists) {
+            _uiState.update { it.copy(replayVideoAvailable = exists) }
+        }
     }
 
     fun setEnabled(enabled: Boolean) {
         if (enabled) {
             startPipeline()
         } else {
+            stopSuite()
             stopPipeline()
+        }
+    }
+
+    fun selectInputSource(source: VisionInputSource) {
+        if (_uiState.value.inputSource == source) return
+        if (source == VisionInputSource.REPLAY_MP4 && !replayVideoFile.exists()) {
+            _uiState.update { it.copy(errorMessage = "Missing replay MP4: ${replayVideoFile.absolutePath}") }
+            return
+        }
+        val wasEnabled = _uiState.value.isEnabled
+        if (_uiState.value.benchmarkSnapshot.isRunning) {
+            stopBenchmark()
+        }
+        if (wasEnabled) {
+            stopPipeline()
+        }
+        _uiState.update { it.copy(inputSource = source, errorMessage = null) }
+        if (wasEnabled) {
+            startPipeline()
         }
     }
 
@@ -176,7 +226,7 @@ class VisionPipelineController(
         }
         val state = _uiState.value
         val nowNs = SystemClock.elapsedRealtimeNanos()
-        val dropped = frameTap?.droppedBusyFrames ?: 0L
+        val dropped = activeDroppedBusy()
         benchmarkRunner.start(
             modelSpec = state.selectedModel,
             delegateMode = state.selectedDelegate,
@@ -193,8 +243,8 @@ class VisionPipelineController(
             )
         }
         AppLogger.i(
-            TAG,
-            "Started Vision benchmark: model=${state.selectedModel.id}, delegate=${state.selectedDelegate.id}, duration=${durationSec}s, startTemp=${currentBatteryTempC}C"
+            "VisionBenchmark",
+            "BENCH_START | src=${state.inputSource.id} | model=${state.selectedModel.id} | delegate=${state.selectedDelegate.id} | duration=${durationSec}s | startTemp=${currentBatteryTempC}C"
         )
     }
 
@@ -209,45 +259,227 @@ class VisionPipelineController(
         }
     }
 
+    fun startTop3Suite(durationSec: Int = 300, cooldownSec: Int = 30, useMp4: Boolean = true) {
+        if (_uiState.value.isSuiteRunning) return
+        if (useMp4 && !replayVideoFile.exists()) {
+            _uiState.update { it.copy(errorMessage = "Missing replay MP4: ${replayVideoFile.absolutePath}") }
+            return
+        }
+
+        suiteCancelled.set(false)
+        if (useMp4 && _uiState.value.inputSource != VisionInputSource.REPLAY_MP4) {
+            selectInputSource(VisionInputSource.REPLAY_MP4)
+        } else if (!useMp4 && _uiState.value.inputSource != VisionInputSource.LIVE_CAMERA) {
+            selectInputSource(VisionInputSource.LIVE_CAMERA)
+        }
+
+        _uiState.update {
+            it.copy(
+                isSuiteRunning = true,
+                suiteStatusText = "Suite starting (${TOP3_SUITE.size}x${durationSec}s)...",
+                errorMessage = null
+            )
+        }
+
+        suiteThread = Thread({
+            val suiteResults = ArrayList<VisionBenchmarkResult>(TOP3_SUITE.size)
+            try {
+                for ((idx, pair) in TOP3_SUITE.withIndex()) {
+                    if (suiteCancelled.get()) break
+                    val (model, delegate) = pair
+                    val label = "${idx + 1}/${TOP3_SUITE.size}: ${model.shortLabel} (${delegate.shortLabel})"
+                    AppLogger.i("VisionBenchmark", "SUITE_STEP_START | $label | duration=${durationSec}s | temp=${currentBatteryTempC}C")
+
+                    _uiState.update {
+                        it.copy(
+                            selectedModel = model,
+                            selectedDelegate = delegate,
+                            suiteStatusText = "Suite $label"
+                        )
+                    }
+
+                    if (!_uiState.value.isEnabled) {
+                        startPipeline()
+                    } else {
+                        reloadDetectorAsync()
+                    }
+
+                    // Wait up to 8s for detector load
+                    val loadDeadline = SystemClock.elapsedRealtime() + 8000L
+                    while (!suiteCancelled.get() && _uiState.value.isLoadingModel && SystemClock.elapsedRealtime() < loadDeadline) {
+                        Thread.sleep(100)
+                    }
+                    if (suiteCancelled.get() || _uiState.value.errorMessage != null) break
+
+                    val prevHead = _uiState.value.completedRuns.firstOrNull()
+                    startBenchmark(durationSec)
+
+                    while (!suiteCancelled.get() && _uiState.value.benchmarkSnapshot.isRunning) {
+                        Thread.sleep(500)
+                    }
+
+                    val latestRun = _uiState.value.completedRuns.firstOrNull()
+                    if (latestRun != null && latestRun !== prevHead) {
+                        suiteResults.add(latestRun)
+                    }
+
+                    if (!suiteCancelled.get() && idx < TOP3_SUITE.lastIndex && cooldownSec > 0) {
+                        stopPipeline()
+                        for (rem in cooldownSec downTo 1) {
+                            if (suiteCancelled.get()) break
+                            _uiState.update {
+                                it.copy(suiteStatusText = "Cooldown ${rem}s -> ${idx + 2}/${TOP3_SUITE.size}")
+                            }
+                            if (rem == cooldownSec || rem % 10 == 0) {
+                                AppLogger.i(
+                                    "VisionBenchmark",
+                                    "SUITE_COOLDOWN | remaining=${rem}s | temp=${currentBatteryTempC}C"
+                                )
+                            }
+                            Thread.sleep(1000)
+                        }
+                    }
+                }
+
+                if (!suiteCancelled.get()) {
+                    stopPipeline()
+                    val summary = suiteResults.joinToString(" || ") { r ->
+                        String.format(
+                            Locale.US,
+                            "%s(%s):mean=%.1fms,p95=%.1fms,fps=%.1f,dets=%.2f,dT=%.2fC",
+                            r.modelSpec.id,
+                            r.activeDelegateLabel,
+                            r.meanTotalMs,
+                            r.p95TotalMs,
+                            r.effectiveFps,
+                            r.avgDetections,
+                            r.deltaTempC
+                        )
+                    }
+                    AppLogger.i("VisionBenchmark", "SUITE_COMPLETE | runs=${suiteResults.size} | $summary")
+                    _uiState.update {
+                        it.copy(
+                            isSuiteRunning = false,
+                            suiteStatusText = "Suite Complete (${suiteResults.size}/${TOP3_SUITE.size})"
+                        )
+                    }
+                }
+            } catch (_: InterruptedException) {
+            } catch (e: Exception) {
+                AppLogger.e(TAG, "Suite runner error: ${e.message}", e)
+                _uiState.update {
+                    it.copy(
+                        isSuiteRunning = false,
+                        suiteStatusText = "Suite Error",
+                        errorMessage = "Suite failed: ${e.message}"
+                    )
+                }
+            } finally {
+                if (suiteCancelled.get()) {
+                    _uiState.update {
+                        it.copy(
+                            isSuiteRunning = false,
+                            suiteStatusText = "Suite Cancelled"
+                        )
+                    }
+                }
+            }
+        }, "Vision-Suite").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    fun stopSuite() {
+        suiteCancelled.set(true)
+        val t = suiteThread
+        suiteThread = null
+        t?.interrupt()
+        if (_uiState.value.benchmarkSnapshot.isRunning) {
+            stopBenchmark()
+        }
+        _uiState.update {
+            it.copy(
+                isSuiteRunning = false,
+                suiteStatusText = null
+            )
+        }
+    }
+
     private fun startPipeline() {
         synchronized(lifecycleLock) {
-            if (_uiState.value.isEnabled && frameTap != null) return
+            if (_uiState.value.isEnabled && (frameTap != null || videoReplaySource != null)) return
 
-            val tapSize = cameraEngine.querySupportedVisionTapSize(640, 360)
+            val sourceMode = _uiState.value.inputSource
             val thread = HandlerThread("Vision-Infer", Process.THREAD_PRIORITY_DEFAULT).apply { start() }
             val handler = Handler(thread.looper)
 
-            val tap = VisionFrameTap(
-                width = tapSize.width,
-                height = tapSize.height,
-                rotationProvider = { cameraEngine.getCurrentEffectiveSensorRotation() },
-                minIntervalNsProvider = {
-                    val ms = currentThermalMode.targetIntervalMs
-                    if (ms == Long.MAX_VALUE) Long.MAX_VALUE else ms * 1_000_000L
-                },
-                isPausedProvider = { currentThermalMode == VisionThermalMode.PAUSED_HOT },
-                onFrameReady = { scratch ->
-                    handler.post { processFrameOnInferThread(scratch) }
+            if (sourceMode == VisionInputSource.REPLAY_MP4) {
+                cameraEngine.setVisionAnalysisSurface(null)
+                val replay = VisionVideoReplaySource(
+                    videoFile = replayVideoFile,
+                    minIntervalNsProvider = {
+                        val ms = currentThermalMode.targetIntervalMs
+                        if (ms == Long.MAX_VALUE) Long.MAX_VALUE else ms * 1_000_000L
+                    },
+                    isPausedProvider = { currentThermalMode == VisionThermalMode.PAUSED_HOT },
+                    onFrameReady = { scratch ->
+                        handler.post { processFrameOnInferThread(scratch) }
+                    },
+                    onPreviewBitmapReady = { bmp ->
+                        _replayPreviewBitmap.value = bmp
+                    }
+                )
+                try {
+                    replay.start()
+                } catch (e: Exception) {
+                    thread.quitSafely()
+                    _uiState.update {
+                        it.copy(
+                            isEnabled = false,
+                            errorMessage = "Replay start failed: ${e.message}"
+                        )
+                    }
+                    return
                 }
-            )
+                videoReplaySource = replay
+                frameTap = null
+            } else {
+                _replayPreviewBitmap.value = null
+                val tapSize = cameraEngine.querySupportedVisionTapSize(640, 360)
+                val tap = VisionFrameTap(
+                    width = tapSize.width,
+                    height = tapSize.height,
+                    rotationProvider = { cameraEngine.getCurrentEffectiveSensorRotation() },
+                    minIntervalNsProvider = {
+                        val ms = currentThermalMode.targetIntervalMs
+                        if (ms == Long.MAX_VALUE) Long.MAX_VALUE else ms * 1_000_000L
+                    },
+                    isPausedProvider = { currentThermalMode == VisionThermalMode.PAUSED_HOT },
+                    onFrameReady = { scratch ->
+                        handler.post { processFrameOnInferThread(scratch) }
+                    }
+                )
 
-            val surface = tap.start()
-            val attached = cameraEngine.setVisionAnalysisSurface(surface)
-            if (!attached) {
-                tap.stop()
-                thread.quitSafely()
-                _uiState.update {
-                    it.copy(
-                        isEnabled = false,
-                        errorMessage = "Cannot start Vision while video recording is active"
-                    )
+                val surface = tap.start()
+                val attached = cameraEngine.setVisionAnalysisSurface(surface)
+                if (!attached) {
+                    tap.stop()
+                    thread.quitSafely()
+                    _uiState.update {
+                        it.copy(
+                            isEnabled = false,
+                            errorMessage = "Cannot start Vision while video recording is active"
+                        )
+                    }
+                    return
                 }
-                return
+                frameTap = tap
+                videoReplaySource = null
             }
 
             inferThread = thread
             inferHandler = handler
-            frameTap = tap
             fpsWindowStartNs = 0L
             fpsWindowFrames = 0
             currentFps = 0f
@@ -282,12 +514,11 @@ class VisionPipelineController(
                 fpsWindowFrames = 0
                 currentFps = 0f
 
-                if (debugLogsEnabled) {
-                    AppLogger.i(
-                        "VisionTrace",
-                        "MODEL_LOAD | model=${model.id} | reqDel=${delegate.id} | activeDel=${nextDetector.activeDelegateLabel} | cores=${Runtime.getRuntime().availableProcessors()} | tap=${frameTap?.width}x${frameTap?.height}"
-                    )
-                }
+                val tapDesc = if (videoReplaySource != null) "mp4:${replayVideoFile.name}" else "${frameTap?.width}x${frameTap?.height}"
+                AppLogger.i(
+                    "VisionTrace",
+                    "MODEL_LOAD | model=${model.id} | reqDel=${delegate.id} | activeDel=${nextDetector.activeDelegateLabel} | cores=${Runtime.getRuntime().availableProcessors()} | tap=$tapDesc"
+                )
 
                 _uiState.update {
                     it.copy(
@@ -311,7 +542,6 @@ class VisionPipelineController(
     }
 
     private fun processFrameOnInferThread(scratch: YuvFrameScratchBuffer) {
-        val tap = frameTap
         try {
             val activeDetector = detector ?: return
             if (!_uiState.value.isEnabled || currentThermalMode == VisionThermalMode.PAUSED_HOT) return
@@ -332,7 +562,7 @@ class VisionPipelineController(
                 }
             }
 
-            val dropped = tap?.droppedBusyFrames ?: 0L
+            val dropped = activeDroppedBusy()
             if (debugLogsEnabled) {
                 val topDet = out.detections.maxByOrNull { it.confidence }
                 val topStr = if (topDet != null) {
@@ -350,20 +580,20 @@ class VisionPipelineController(
                         scratch.width,
                         scratch.height,
                         scratch.rotationDeg,
-                        tap?.lastCopyMs ?: 0f,
+                        activeCopyMs(),
                         out.preprocessMs,
                         out.inferMs,
                         out.postprocessMs,
                         out.totalMs,
-                        tap?.lastFrameGapMs ?: 0f,
+                        activeGapMs(),
                         currentFps,
                         out.detections.size,
                         topStr,
-                        tap?.totalCallbacks ?: 0L,
-                        tap?.dispatchedFrames ?: 0L,
+                        activeTotalCallbacks(),
+                        activeDispatchedFrames(),
                         dropped,
-                        tap?.droppedCadenceFrames ?: 0L,
-                        tap?.droppedPausedFrames ?: 0L,
+                        activeDroppedCadence(),
+                        activeDroppedPaused(),
                         currentThermalMode.name,
                         currentBatteryTempC
                     )
@@ -416,7 +646,7 @@ class VisionPipelineController(
                 it.copy(errorMessage = "Inference error: ${t.message ?: t::class.java.simpleName}")
             }
         } finally {
-            tap?.markInferenceComplete()
+            markActiveInferenceComplete()
         }
     }
 
@@ -431,8 +661,9 @@ class VisionPipelineController(
             "VisionBenchmark",
             String.format(
                 Locale.US,
-                "BENCH_%s | model=%s | req=%s | active=%s | frames=%d | mean=%.2fms | p50=%.2fms | p95=%.2fms | max=%.2fms | fps=%.1f | dT=%.2fC | passLat=%s | passTherm=%s",
+                "BENCH_%s | src=%s | model=%s | req=%s | active=%s | frames=%d | mean=%.2fms | p50=%.2fms | p95=%.2fms | max=%.2fms | fps=%.1f | dets=%.2f | dT=%.2fC | passLat=%s | passTherm=%s",
                 reason.uppercase(Locale.US),
+                _uiState.value.inputSource.id,
                 result.modelSpec.id,
                 result.requestedDelegate.id,
                 result.activeDelegateLabel,
@@ -442,6 +673,7 @@ class VisionPipelineController(
                 result.p95TotalMs,
                 result.maxTotalMs,
                 result.effectiveFps,
+                result.avgDetections,
                 result.deltaTempC,
                 result.passLatency30ms,
                 result.passThermal2C
@@ -463,6 +695,8 @@ class VisionPipelineController(
             cameraEngine.setVisionAnalysisSurface(null)
             frameTap?.stop()
             frameTap = null
+            videoReplaySource?.stop()
+            videoReplaySource = null
 
             val handler = inferHandler
             val thread = inferThread
@@ -488,6 +722,7 @@ class VisionPipelineController(
             }
 
             _latestResult.value = null
+            _replayPreviewBitmap.value = null
             _uiState.update {
                 it.copy(
                     isEnabled = false,
@@ -503,7 +738,20 @@ class VisionPipelineController(
         }
     }
 
+    private fun activeDroppedBusy(): Long = frameTap?.droppedBusyFrames ?: videoReplaySource?.droppedBusyFrames ?: 0L
+    private fun activeCopyMs(): Float = frameTap?.lastCopyMs ?: videoReplaySource?.lastCopyMs ?: 0f
+    private fun activeGapMs(): Float = frameTap?.lastFrameGapMs ?: videoReplaySource?.lastFrameGapMs ?: 0f
+    private fun activeTotalCallbacks(): Long = frameTap?.totalCallbacks ?: videoReplaySource?.totalCallbacks ?: 0L
+    private fun activeDispatchedFrames(): Long = frameTap?.dispatchedFrames ?: videoReplaySource?.dispatchedFrames ?: 0L
+    private fun activeDroppedCadence(): Long = frameTap?.droppedCadenceFrames ?: videoReplaySource?.droppedCadenceFrames ?: 0L
+    private fun activeDroppedPaused(): Long = frameTap?.droppedPausedFrames ?: videoReplaySource?.droppedPausedFrames ?: 0L
+    private fun markActiveInferenceComplete() {
+        frameTap?.markInferenceComplete()
+        videoReplaySource?.markInferenceComplete()
+    }
+
     fun release() {
+        stopSuite()
         stopPipeline()
     }
 }

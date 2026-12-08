@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val ACTION_SET_UI_PROFILING = "com.bajajauto.roadsense.action.SET_UI_PROFILING"
+        private const val ACTION_START_VISION_SUITE = "com.bajajauto.roadsense.action.START_VISION_SUITE"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -186,19 +187,31 @@ class MainActivity : ComponentActivity() {
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action == ACTION_SET_UI_PROFILING) {
-                    val enabled = intent.getBooleanExtra("enabled", false)
-                    DebugToggles.setUiPerfProfilingLogs(enabled)
-                    RecompAudit.reset()
-                    AppLogger.i("UiPerf", "[UI_PERF_TOGGLE] ADB SET_UI_PROFILING enabled=$enabled")
+                when (intent?.action) {
+                    ACTION_SET_UI_PROFILING -> {
+                        val enabled = intent.getBooleanExtra("enabled", false)
+                        DebugToggles.setUiPerfProfilingLogs(enabled)
+                        RecompAudit.reset()
+                        AppLogger.i("UiPerf", "[UI_PERF_TOGGLE] ADB SET_UI_PROFILING enabled=$enabled")
+                    }
+                    ACTION_START_VISION_SUITE -> {
+                        val durationSec = intent.getIntExtra("durationSec", 300)
+                        val cooldownSec = intent.getIntExtra("cooldownSec", 30)
+                        val useMp4 = intent.getBooleanExtra("useMp4", true)
+                        AppLogger.i("VisionBenchmark", "ADB START_VISION_SUITE duration=${durationSec}s cooldown=${cooldownSec}s useMp4=$useMp4")
+                        viewModel.startVisionTop3Suite(durationSec = durationSec, cooldownSec = cooldownSec, useMp4 = useMp4)
+                    }
                 }
             }
         }
         try {
+            val filter = IntentFilter(ACTION_SET_UI_PROFILING).apply {
+                addAction(ACTION_START_VISION_SUITE)
+            }
             ContextCompat.registerReceiver(
                 this,
                 receiver,
-                IntentFilter(ACTION_SET_UI_PROFILING),
+                filter,
                 ContextCompat.RECEIVER_EXPORTED
             )
             debugUiProfReceiver = receiver

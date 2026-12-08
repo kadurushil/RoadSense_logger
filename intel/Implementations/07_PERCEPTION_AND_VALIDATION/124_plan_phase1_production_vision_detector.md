@@ -2,8 +2,8 @@
 
 > **Plan ID:** `124` (implements Phase 1 of [Spec 122](122_spec_on_device_vision_ipm_sensor_fusion.md))  
 > **Branch:** `Vision`  
-> **Depends On:** Phase 0 Benchmark Winner (`<= 30.0 ms` latency, `< +2.0°C` / 5 min on `SM-M325F`)  
-> **Status:** Drafted — Awaiting Phase 0 Results & User Approval  
+> **Depends On:** Phase 0 Finalized Winner — **`YOLOv8n FP16 (GPU v2)`** (`63.4–65.4 ms`, `~7 FPS` @ `10 Hz` target, `5–10 FPS` stability envelope on `SM-M325F`)  
+> **Status:** Ready for Approval — Phase 0 Finalized (`YOLOv8n FP16 GPU v2`, `conf = 0.40f`)  
 
 ---
 
@@ -25,8 +25,11 @@ Promote the Phase 0 benchmarked Vision pipeline into a **production, cockpit-wid
 > * If **AI Vision is OFF when tapping Record**, Camera2 binds only 2 surfaces (`0%` HAL overhead). Tapping AI Vision ON mid-recording will **not** restart the Camera2 session (which would break `MediaRecorder`); instead it shows a brief non-blocking status banner: `"Enable AI Vision before REC to protect MP4"`.
 
 > [!NOTE]
-> **Phase 0 Winner Lock-In:**
-> Once your `SM-M325F` benchmark runs finish, we will set `DEFAULT_VISION_MODEL` and `DEFAULT_VISION_DELEGATE` in `AppPreferences` to the winning `(model, delegate)` pair while retaining the `Vision` card for live diagnostics and future model comparisons.
+> **Phase 0 Winner Locked In (`D-18`):**
+> * `DEFAULT_VISION_MODEL = VisionModelSpec.YOLOV8N_FP16` (`models/yolov8n_fp16.tflite`)
+> * `DEFAULT_VISION_DELEGATE = VisionDelegateMode.GPU_DELEGATE_V2` (`OpenCL FP16` + shader cache)
+> * `DEFAULT_VISION_CONF_THRESHOLD = 0.40f`
+> * Expected cadence on `SM-M325F`: **`5–10 FPS`** (`63–65 ms` total at `10 Hz` nominal / `5 Hz` thermally throttled), with `MobileNetV3-SSD (XNNPACK 4T)` retained in the `Vision` card as CPU fallback.
 
 ---
 
@@ -81,7 +84,7 @@ var visionDelegateMode: VisionDelegateMode
     set(value) = prefs.edit().putString(KEY_VISION_DELEGATE, value.name).apply()
 
 var visionConfidenceThreshold: Float
-    get() = prefs.getFloat(KEY_VISION_CONF_THRESHOLD, 0.30f).coerceIn(0.15f, 0.85f)
+    get() = prefs.getFloat(KEY_VISION_CONF_THRESHOLD, 0.40f).coerceIn(0.15f, 0.85f)
     set(value) = prefs.edit().putFloat(KEY_VISION_CONF_THRESHOLD, value.coerceIn(0.15f, 0.85f)).apply()
 ```
 

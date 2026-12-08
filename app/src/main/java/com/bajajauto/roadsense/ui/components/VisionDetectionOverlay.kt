@@ -1,5 +1,6 @@
 package com.bajajauto.roadsense.ui.components
 
+import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -16,6 +17,38 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.bajajauto.roadsense.vision.VisionFrameResult
 import com.bajajauto.roadsense.vision.VisionThermalMode
 import java.util.Locale
+
+/**
+ * Direct-Canvas video frame renderer for deterministic MP4 replay mode (zero Compose recomposition).
+ */
+@Composable
+fun ReplayVideoCanvas(
+    bitmapState: State<Bitmap?>,
+    modifier: Modifier = Modifier
+) {
+    val dstRect = remember { RectF() }
+    val bgPaint = remember {
+        Paint().apply {
+            color = 0xFF0B0E14.toInt()
+            style = Paint.Style.FILL
+        }
+    }
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .clearAndSetSemantics {}
+            .graphicsLayer()
+    ) {
+        val nc = drawContext.canvas.nativeCanvas
+        dstRect.set(0f, 0f, size.width, size.height)
+        val bmp = bitmapState.value
+        if (bmp != null && !bmp.isRecycled) {
+            nc.drawBitmap(bmp, null, dstRect, null)
+        } else {
+            nc.drawRect(dstRect, bgPaint)
+        }
+    }
+}
 
 /**
  * Zero-recomposition Direct Canvas overlay for Phase 0 live vehicle detection boxes & timing HUD.

@@ -54,10 +54,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bajajauto.roadsense.ui.RadarViewModel
+import com.bajajauto.roadsense.ui.components.ReplayVideoCanvas
 import com.bajajauto.roadsense.ui.components.VisionDetectionOverlay
 import com.bajajauto.roadsense.ui.components.bindPersistentCameraViewport
 import com.bajajauto.roadsense.vision.VisionBenchmarkResult
 import com.bajajauto.roadsense.vision.VisionDelegateMode
+import com.bajajauto.roadsense.vision.VisionInputSource
 import com.bajajauto.roadsense.vision.VisionModelSpec
 import com.bajajauto.roadsense.vision.VisionThermalMode
 import com.bajajauto.roadsense.vision.VisionUiState
@@ -76,10 +78,17 @@ fun VisionDashboardCard(
 
     val visionState by viewModel.visionUiState.collectAsState()
     val visionResultState = viewModel.latestVisionResult.collectAsState()
+    val replayBitmapState = viewModel.visionReplayBitmap.collectAsState()
     val selectedRes by viewModel.selectedResolution.collectAsState()
     val isPreviewMutedByUser by viewModel.isCameraPreviewMuted.collectAsState()
     val isCameraFullScreen by viewModel.isCameraFullScreen.collectAsState()
     val isCalibrationFullScreen by viewModel.isCalibrationFullScreen.collectAsState()
+
+    val isReplayMode = visionState.inputSource == VisionInputSource.REPLAY_MP4
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        viewModel.refreshVisionReplayAvailability()
+    }
 
     var hasCameraPermission by remember { mutableStateOf(viewModel.hasCameraPermission()) }
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -93,6 +102,7 @@ fun VisionDashboardCard(
     val displayRotation = windowManager.defaultDisplay.rotation
 
     val shouldRenderPreview by remember(
+        isReplayMode,
         isCameraFullScreen,
         isCalibrationFullScreen,
         isPreviewMutedByUser,
@@ -100,7 +110,7 @@ fun VisionDashboardCard(
         isCurrentTabProvider
     ) {
         derivedStateOf {
-            !isCameraFullScreen && !isCalibrationFullScreen && !isPreviewMutedByUser && hasCameraPermission && isCurrentTabProvider()
+            !isReplayMode && !isCameraFullScreen && !isCalibrationFullScreen && !isPreviewMutedByUser && hasCameraPermission && isCurrentTabProvider()
         }
     }
 
@@ -124,7 +134,22 @@ fun VisionDashboardCard(
                     .background(if (shouldRenderPreview) Color.Transparent else Color.Black),
                 contentAlignment = Alignment.Center
             ) {
-                if (shouldRenderPreview) {
+                if (isReplayMode) {
+                    Box(
+                        modifier = Modifier
+                            .aspectRatio(16f / 9f)
+                    ) {
+                        ReplayVideoCanvas(
+                            bitmapState = replayBitmapState,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        VisionDetectionOverlay(
+                            visionResultState = visionResultState,
+                            isVisionEnabled = visionState.isEnabled,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                } else if (shouldRenderPreview) {
                     val cameraAspect = selectedRes.width.toFloat() / selectedRes.height.toFloat()
                     Box(
                         modifier = Modifier
@@ -183,18 +208,34 @@ fun VisionDashboardCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Box(
-                    modifier = Modifier
-                        .height(340.dp)
-                        .aspectRatio(selectedRes.height.toFloat() / selectedRes.width.toFloat())
-                        .align(Alignment.CenterHorizontally)
-                        .bindPersistentCameraViewport(
-                            slotId = "VisionPortrait",
-                            active = shouldRenderPreview,
-                            displayRotation = displayRotation
-                        ),
+                    modifier = if (isReplayMode) {
+                        Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                    } else {
+                        Modifier
+                            .height(340.dp)
+                            .aspectRatio(selectedRes.height.toFloat() / selectedRes.width.toFloat())
+                            .align(Alignment.CenterHorizontally)
+                            .bindPersistentCameraViewport(
+                                slotId = "VisionPortrait",
+                                active = shouldRenderPreview,
+                                displayRotation = displayRotation
+                            )
+                    },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (shouldRenderPreview) {
+                    if (isReplayMode) {
+                        ReplayVideoCanvas(
+                            bitmapState = replayBitmapState,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        VisionDetectionOverlay(
+                            visionResultState = visionResultState,
+                            isVisionEnabled = visionState.isEnabled,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (shouldRenderPreview) {
                         Spacer(modifier = Modifier.fillMaxSize())
                         VisionDetectionOverlay(
                             visionResultState = visionResultState,
@@ -258,12 +299,13 @@ private fun VisionControlsColumn(
                     overflow = TextOverflow.Ellipsis
                 )
                 val statusSubtitle = when {
-                    !hasCameraPermission -> "Camera permission required"
+                    visionState.isSuiteRunning -> visionState.suiteStatusText ?: "Suite Running..."
+                    !hasCameraPermission && visionState.inputSource == VisionInputSource.LIVE_CAMERA -> "Camera permission required"
                     visionState.isLoadingModel -> "Loading ${visionState.selectedModel.shortLabel}..."
                     visionState.thermalMode == VisionThermalMode.PAUSED_HOT -> "Paused: Thermal >= 43°C"
                     bench.isRunning -> "Bench ${bench.elapsedSec}/${bench.durationSec}s (${bench.measuredFrames}f)"
-                    visionState.isEnabled -> "LIVE • ${visionState.activeDelegateLabel}"
-                    else -> "OFF • 0% Camera/CPU Overhead"
+                    visionState.isEnabled -> "${visionState.inputSource.shortLabel} • ${visionState.activeDelegateLabel}"
+                    else -> visionState.suiteStatusText ?: "OFF • 0% Camera/CPU Overhead"
                 }
                 Text(
                     text = statusSubtitle,
@@ -316,7 +358,48 @@ private fun VisionControlsColumn(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "MODEL (300/320 INT8)",
+                text = "INPUT SOURCE",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.Gray,
+                fontWeight = FontWeight.Bold
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                VisionInputSource.entries.forEach { src ->
+                    val selected = visionState.inputSource == src
+                    val enabled = !bench.isRunning && !visionState.isSuiteRunning &&
+                        (src != VisionInputSource.REPLAY_MP4 || visionState.replayVideoAvailable)
+                    if (selected) {
+                        Button(
+                            onClick = {},
+                            enabled = enabled,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(src.shortLabel, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { viewModel.selectVisionInputSource(src) },
+                            enabled = enabled,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            val lbl = if (src == VisionInputSource.REPLAY_MP4 && !visionState.replayVideoAvailable) {
+                                "No MP4"
+                            } else {
+                                src.shortLabel
+                            }
+                            Text(lbl, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = "MODEL (300/320 INT8/FP16)",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.Gray,
                 fontWeight = FontWeight.Bold
@@ -518,9 +601,11 @@ private fun VisionControlsColumn(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                val canStart = (hasCameraPermission || visionState.inputSource == VisionInputSource.REPLAY_MP4) &&
+                    !bench.isRunning && !visionState.isSuiteRunning && !visionState.isLoadingModel
                 Button(
                     onClick = { viewModel.startVisionBenchmark(60) },
-                    enabled = hasCameraPermission && !bench.isRunning && !visionState.isLoadingModel,
+                    enabled = canStart,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -528,23 +613,48 @@ private fun VisionControlsColumn(
                 }
                 Button(
                     onClick = { viewModel.startVisionBenchmark(300) },
-                    enabled = hasCameraPermission && !bench.isRunning && !visionState.isLoadingModel,
+                    enabled = canStart,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("5m Gate", fontSize = 11.sp, maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
-                    onClick = { viewModel.stopVisionBenchmark() },
-                    enabled = bench.isRunning,
-                    border = BorderStroke(1.dp, if (bench.isRunning) MaterialTheme.colorScheme.error else Color.Gray),
+                    onClick = {
+                        if (visionState.isSuiteRunning) viewModel.stopVisionSuite() else viewModel.stopVisionBenchmark()
+                    },
+                    enabled = bench.isRunning || visionState.isSuiteRunning,
+                    border = BorderStroke(1.dp, if (bench.isRunning || visionState.isSuiteRunning) MaterialTheme.colorScheme.error else Color.Gray),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = if (bench.isRunning) MaterialTheme.colorScheme.error else Color.Gray
+                        contentColor = if (bench.isRunning || visionState.isSuiteRunning) MaterialTheme.colorScheme.error else Color.Gray
                     ),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                     modifier = Modifier.weight(0.8f)
                 ) {
                     Text("Stop", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val canSuite = visionState.replayVideoAvailable && !bench.isRunning && !visionState.isSuiteRunning && !visionState.isLoadingModel
+                OutlinedButton(
+                    onClick = { viewModel.startVisionTop3Suite(durationSec = 60, cooldownSec = 15, useMp4 = true) },
+                    enabled = canSuite,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Suite 3×60s", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = { viewModel.startVisionTop3Suite(durationSec = 300, cooldownSec = 30, useMp4 = true) },
+                    enabled = canSuite,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Suite 3×5m", fontSize = 11.sp, maxLines = 1, softWrap = false)
                 }
             }
 

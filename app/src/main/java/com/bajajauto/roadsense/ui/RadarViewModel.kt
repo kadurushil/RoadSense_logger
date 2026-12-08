@@ -14,6 +14,7 @@ import com.bajajauto.roadsense.camera.CameraFrameRate
 import com.bajajauto.roadsense.camera.CameraResolution
 import com.bajajauto.roadsense.vision.VisionDelegateMode
 import com.bajajauto.roadsense.vision.VisionFrameResult
+import com.bajajauto.roadsense.vision.VisionInputSource
 import com.bajajauto.roadsense.vision.VisionModelSpec
 import com.bajajauto.roadsense.vision.VisionPipelineController
 import com.bajajauto.roadsense.vision.VisionUiState
@@ -195,6 +196,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     private val visionController = VisionPipelineController(application, cameraEngine)
     val visionUiState: StateFlow<VisionUiState> = visionController.uiState
     val latestVisionResult: StateFlow<VisionFrameResult?> = visionController.latestResult
+    val visionReplayBitmap: StateFlow<android.graphics.Bitmap?> = visionController.replayPreviewBitmap
     private val cameraSessionRecorder = CameraSessionRecorder(sessionManager, syncAssociator)
     val imuManager = ImuManager(application)
     val imuSessionRecorder = ImuSessionRecorder(sessionManager, syncAssociator)
@@ -2563,8 +2565,24 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         visionController.stopBenchmark()
     }
 
+    fun selectVisionInputSource(source: VisionInputSource) {
+        visionController.selectInputSource(source)
+    }
+
+    fun refreshVisionReplayAvailability() {
+        visionController.refreshReplayAvailability()
+    }
+
+    fun startVisionTop3Suite(durationSec: Int = 300, cooldownSec: Int = 30, useMp4: Boolean = true) {
+        visionController.startTop3Suite(durationSec = durationSec, cooldownSec = cooldownSec, useMp4 = useMp4)
+    }
+
+    fun stopVisionSuite() {
+        visionController.stopSuite()
+    }
+
     fun onVisionTabActiveChanged(active: Boolean) {
-        if (!active && visionController.uiState.value.isEnabled) {
+        if (!active && visionController.uiState.value.isEnabled && !visionController.uiState.value.isSuiteRunning) {
             visionController.setEnabled(false)
         }
     }
