@@ -1,0 +1,21 @@
+timestamp_iso,model_id,model_name,requested_delegate,active_delegate,duration_sec,measured_frames,dropped_busy_frames,mean_pre_ms,mean_infer_ms,mean_post_ms,mean_total_ms,p50_total_ms,p95_total_ms,max_total_ms,effective_fps,avg_detections,start_temp_c,end_temp_c,peak_temp_c,delta_temp_c,thermal_throttle_events,thermal_pause_events,pass_latency_30ms,pass_thermal_2c,passed_all
+2026-12-08T11:29:47,mobilenet_ssd,MobileNet-SSD INT8,xnnpack_4t,XNNPACK 4T,3,7,19,33.19,78.48,0.10,111.76,98.04,176.86,176.86,1.98,4.43,30.4,30.4,30.4,0.00,0,0,false,true,false
+2026-12-08T11:35:13,mobilenet_ssd,MobileNet-SSD INT8,gpu_v2,GPU v2,60,459,346,56.28,45.63,0.09,102.00,105.68,114.79,182.41,7.63,1.80,31.0,31.0,31.0,0.00,0,0,false,true,false
+2026-12-08T11:48:59,mobilenet_ssd,MobileNet-SSD INT8,xnnpack_4t,XNNPACK 4T,60,316,89,35.94,78.06,0.05,114.05,109.93,170.26,193.26,5.25,0.54,35.2,35.2,35.2,0.00,1,0,false,true,false
+2026-12-08T11:52:15,mobilenet_ssd,MobileNet-SSD INT8,xnnpack_4t,XNNPACK 4T,70,273,0,38.65,85.41,0.16,124.22,120.99,168.61,192.13,3.87,12.58,35.2,36.1,36.1,0.90,0,1,false,true,false
+2026-12-08T11:54:12,mobilenet_ssd,MobileNet-SSD INT8,xnnpack_4t,XNNPACK 4T,2,0,0,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,36.1,36.1,36.1,0.00,0,0,false,true,false
+2026-12-08T12:09:55,mobilenet_ssd,MobileNet-SSD INT8,xnnpack_4t,XNNPACK 4T,60,278,0,32.35,68.96,0.16,101.46,96.53,172.14,185.90,4.62,2.27,37.8,36.5,37.8,0.00,0,0,false,true,false
+2026-12-08T12:10:35,mobilenet_ssd,MobileNet-SSD INT8,gpu_v2,GPU v2,12,0,0,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,37.1,37.0,37.1,0.00,0,1,false,true,false
+2026-12-08T12:18:25,efficientdet_lite0,EfficientDet-Lite0 INT8,xnnpack_4t,XNNPACK 4T,60,280,883,34.04,143.00,0.15,177.19,174.36,198.55,228.39,4.66,1.86,35.9,35.8,35.9,0.00,0,0,false,true,false
+2026-12-08T12:19:43,mobilenet_ssd,MobileNet-SSD INT8,xnnpack_4t,XNNPACK 4T,60,487,258,31.90,65.64,0.09,97.63,96.03,121.92,137.99,8.10,2.77,35.8,35.8,35.8,0.00,0,0,false,true,false
+2026-12-08T12:21:03,yolo26n,YOLO26n INT8,xnnpack_4t,XNNPACK 4T,60,264,928,65.16,124.33,1.65,191.14,190.36,217.58,245.36,4.39,1.58,35.8,36.1,36.1,0.30,0,0,false,true,false
+2026-12-08T12:22:29,yolo26n,YOLO26n INT8,gpu_v2,GPU v2,60,345,688,70.05,70.48,1.90,142.43,141.39,159.93,195.02,5.74,1.06,36.1,36.3,36.3,0.20,0,0,false,true,false
+2026-12-08T12:23:48,mobilenet_ssd,MobileNet-SSD INT8,gpu_v2,GPU v2,60,564,26,34.08,41.24,0.07,75.39,74.12,94.42,129.05,9.39,1.97,36.4,36.6,36.6,0.20,0,0,false,true,false
+2026-12-08T12:33:57,mobilenet_ssd,MobileNetV3-SSD INT8,xnnpack_4t,XNNPACK 4T,60,573,0,2.05,51.24,0.08,53.36,52.33,61.48,79.38,9.54,2.33,34.2,34.2,34.2,0.00,0,0,false,true,false
+2026-12-08T12:35:09,mobilenet_ssd,MobileNetV3-SSD INT8,gpu_v2,GPU v2,60,572,0,5.75,49.51,0.13,55.39,53.85,73.55,78.00,9.53,2.25,34.0,34.0,34.0,0.00,0,0,false,true,false
+2026-12-08T12:36:34,mobilenet_v1_quant,SSD-MobileNetV1 Quant,xnnpack_4t,XNNPACK 4T,60,340,701,2.02,132.39,0.07,134.48,133.81,140.22,180.02,5.66,2.00,34.0,33.9,34.0,0.00,0,0,false,true,false
+2026-12-08T12:37:44,mobilenet_v1_quant,SSD-MobileNetV1 Quant,gpu_v2,GPU v2,60,563,30,6.32,66.66,0.13,73.11,70.34,93.14,117.68,9.37,1.98,33.9,33.9,33.9,0.00,0,0,false,true,false
+2026-12-08T12:47:16,yolo26n,YOLO26n INT8,gpu_v2,GPU v2,4,0,70,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,34.0,34.0,34.0,0.00,0,0,false,true,false
+2026-12-08T12:48:22,yolo26n,YOLO26n INT8,gpu_v2,GPU v2,60,553,59,6.60,67.34,3.62,77.56,75.39,106.38,130.35,9.22,0.12,34.0,34.0,34.0,0.00,0,0,false,true,false
+2026-12-08T14:05:12,yolo26n_fp16,YOLO26n FP16,gpu_v2,GPU v2,60,564,28,7.70,47.86,4.71,60.27,57.04,83.38,128.75,9.39,1.51,31.8,31.8,31.8,0.00,0,0,false,true,false
+2026-12-08T14:06:33,yolo26n,YOLO26n INT8,gpu_v2,GPU v2,60,568,15,7.91,46.59,4.53,59.03,57.08,77.56,123.36,9.45,1.01,31.8,31.8,31.8,0.00,0,0,false,true,false

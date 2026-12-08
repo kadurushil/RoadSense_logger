@@ -12,6 +12,11 @@ import com.bajajauto.roadsense.acquisition.RadarConnectionState
 import com.bajajauto.roadsense.camera.CameraEngine
 import com.bajajauto.roadsense.camera.CameraFrameRate
 import com.bajajauto.roadsense.camera.CameraResolution
+import com.bajajauto.roadsense.vision.VisionDelegateMode
+import com.bajajauto.roadsense.vision.VisionFrameResult
+import com.bajajauto.roadsense.vision.VisionModelSpec
+import com.bajajauto.roadsense.vision.VisionPipelineController
+import com.bajajauto.roadsense.vision.VisionUiState
 import com.bajajauto.roadsense.chart.ChartLayoutMode
 import com.bajajauto.roadsense.chart.ChartPreset
 import com.bajajauto.roadsense.chart.ChartSignal
@@ -187,6 +192,9 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     private val gnssLocationManager = GnssLocationManager(application)
     private val gnssSessionRecorder = GnssSessionRecorder(sessionManager)
     val cameraEngine = CameraEngine(application)
+    private val visionController = VisionPipelineController(application, cameraEngine)
+    val visionUiState: StateFlow<VisionUiState> = visionController.uiState
+    val latestVisionResult: StateFlow<VisionFrameResult?> = visionController.latestResult
     private val cameraSessionRecorder = CameraSessionRecorder(sessionManager, syncAssociator)
     val imuManager = ImuManager(application)
     val imuSessionRecorder = ImuSessionRecorder(sessionManager, syncAssociator)
@@ -644,6 +652,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         currentThermalSeverity = severity
+        visionController.updateThermalState(severity, _batteryTempC.value)
     }
 
     @Volatile private var radarFramesThisSec = 0
@@ -964,6 +973,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                     } catch (_: Exception) {}
                 }
                 val resolvedTherm = thermalMonitor.currentSeverity(batTemp)
+                visionController.updateThermalState(resolvedTherm, batTemp)
                 if (resolvedTherm != currentThermalSeverity) {
                     if (sessionRecorder.currentSession != null) {
                         com.bajajauto.roadsense.logging.AppLogger.w(
@@ -2521,6 +2531,44 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         imuManager.auditSensors()
     }
 
+    fun setVisionEnabled(enabled: Boolean) {
+        visionController.setEnabled(enabled)
+    }
+
+    fun selectVisionModel(model: VisionModelSpec) {
+        visionController.selectModel(model)
+    }
+
+    fun selectVisionDelegate(delegate: VisionDelegateMode) {
+        visionController.selectDelegate(delegate)
+    }
+
+    fun setVisionConfidenceThreshold(threshold: Float) {
+        visionController.setConfidenceThreshold(threshold)
+    }
+
+    fun setVisionBypassThermalGuard(bypass: Boolean) {
+        visionController.setBypassThermalGuard(bypass)
+    }
+
+    fun setVisionDebugLogsEnabled(enabled: Boolean) {
+        visionController.setVisionDebugLogsEnabled(enabled)
+    }
+
+    fun startVisionBenchmark(durationSec: Int) {
+        visionController.startBenchmark(durationSec)
+    }
+
+    fun stopVisionBenchmark() {
+        visionController.stopBenchmark()
+    }
+
+    fun onVisionTabActiveChanged(active: Boolean) {
+        if (!active && visionController.uiState.value.isEnabled) {
+            visionController.setEnabled(false)
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         if (sessionRecorder.currentSession != null) {
@@ -2540,6 +2588,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         canedgeIngestionManager.shutdown()
         canedgeDiscovery.disconnect()
         cameraEngine.release()
+        visionController.release()
         cameraSessionRecorder.release()
         gnssLocationManager.release()
         gnssSessionRecorder.release()

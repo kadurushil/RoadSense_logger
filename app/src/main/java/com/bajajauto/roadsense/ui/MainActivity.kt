@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -95,6 +96,7 @@ import com.bajajauto.roadsense.ui.screens.ImuDashboardCard
 import com.bajajauto.roadsense.ui.screens.RadarDashboardCard
 import com.bajajauto.roadsense.ui.screens.SbsDashboardCard
 import com.bajajauto.roadsense.ui.screens.SessionDeckCard
+import com.bajajauto.roadsense.ui.screens.VisionDashboardCard
 import com.bajajauto.roadsense.ui.theme.RoadSenseTheme
 
 class MainActivity : ComponentActivity() {
@@ -231,6 +233,7 @@ enum class CockpitTab(val title: String, val icon: ImageVector) {
     GNSS("GNSS", Icons.Default.MyLocation),
     IMU("IMU", Icons.Default.Explore),
     CAMERA("Camera", Icons.Default.Videocam),
+    VISION("Vision", Icons.Default.Visibility),
     CANEDGE("CANedge", Icons.Default.DirectionsCar),
     SBS("SBS", Icons.Default.Splitscreen),
     CHART("Chart", Icons.AutoMirrored.Filled.ShowChart),
@@ -526,6 +529,10 @@ fun RoadSenseCockpitScreen(
                         CockpitTab.CAMERA -> CameraDashboardCard(
                             viewModel = viewModel,
                             isCurrentTabProvider = { currentTabIndex == CockpitTab.CAMERA.ordinal }
+                        )
+                        CockpitTab.VISION -> VisionDashboardCard(
+                            viewModel = viewModel,
+                            isCurrentTabProvider = { currentTabIndex == CockpitTab.VISION.ordinal }
                         )
                         CockpitTab.CANEDGE -> CanedgeDashboardCard(viewModel = viewModel)
                         CockpitTab.SBS -> SbsDashboardCard(

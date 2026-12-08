@@ -1,0 +1,304 @@
+{
+  "generated_by": "tools/vision/prepare_android_models.py",
+  "models": {
+    "efficientdet_lite0": {
+      "file": "efficientdet_lite0_int8.tflite",
+      "size_bytes": 4563519,
+      "size_mb": 4.352,
+      "inputs": [
+        {
+          "index": 0,
+          "name": "serving_default_images:0",
+          "shape": [
+            1,
+            320,
+            320,
+            3
+          ],
+          "dtype": "uint8",
+          "quantization_scale": 0.0078125,
+          "quantization_zero_point": 127
+        }
+      ],
+      "outputs": [
+        {
+          "index": 598,
+          "name": "StatefulPartitionedCall:3",
+          "shape": [
+            1,
+            25,
+            4
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        },
+        {
+          "index": 599,
+          "name": "StatefulPartitionedCall:2",
+          "shape": [
+            1,
+            25
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        },
+        {
+          "index": 600,
+          "name": "StatefulPartitionedCall:1",
+          "shape": [
+            1,
+            25
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        },
+        {
+          "index": 601,
+          "name": "StatefulPartitionedCall:0",
+          "shape": [
+            1
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        }
+      ],
+      "embedded_labels_preview": [
+        "person",
+        "bicycle",
+        "car",
+        "motorcycle",
+        "airplane",
+        "bus",
+        "train",
+        "truck",
+        "boat",
+        "traffic light",
+        "fire hydrant",
+        "???"
+      ],
+      "embedded_labels_count": 90,
+      "source": "https://storage.googleapis.com/download.tensorflow.org/models/tflite/task_library/object_detection/rpi/lite-model_efficientdet_lite0_detection_metadata_1.tflite",
+      "architecture": "EfficientDet-Lite0 INT8"
+    },
+    "mobilenet_ssd": {
+      "file": "ssd_mobilenet_v3_int8.tflite",
+      "size_bytes": 7196152,
+      "size_mb": 6.863,
+      "inputs": [
+        {
+          "index": 383,
+          "name": "normalized_input_image_tensor",
+          "shape": [
+            1,
+            320,
+            320,
+            3
+          ],
+          "dtype": "uint8",
+          "quantization_scale": 0.0078125,
+          "quantization_zero_point": 128
+        }
+      ],
+      "outputs": [
+        {
+          "index": 375,
+          "name": "TFLite_Detection_PostProcess",
+          "shape": [
+            1,
+            100,
+            4
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        },
+        {
+          "index": 376,
+          "name": "TFLite_Detection_PostProcess:1",
+          "shape": [
+            1,
+            100
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        },
+        {
+          "index": 377,
+          "name": "TFLite_Detection_PostProcess:2",
+          "shape": [
+            1,
+            100
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        },
+        {
+          "index": 378,
+          "name": "TFLite_Detection_PostProcess:3",
+          "shape": [
+            1
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        }
+      ],
+      "embedded_labels_preview": [],
+      "embedded_labels_count": 0,
+      "source": "http://download.tensorflow.org/models/object_detection/ssd_mobilenet_v3_small_coco_2020_01_14.tar.gz",
+      "architecture": "SSD-MobileNetV3-Small INT8/UINT8"
+    },
+    "mobilenet_v1_quant": {
+      "file": "ssd_mobilenet_v1_quant.tflite",
+      "size_bytes": 4183312,
+      "size_mb": 3.99,
+      "inputs": [
+        {
+          "index": 175,
+          "name": "normalized_input_image_tensor",
+          "shape": [
+            1,
+            300,
+            300,
+            3
+          ],
+          "dtype": "uint8",
+          "quantization_scale": 0.0078125,
+          "quantization_zero_point": 128
+        }
+      ],
+      "outputs": [
+        {
+          "index": 167,
+          "name": "TFLite_Detection_PostProcess",
+          "shape": [
+            1,
+            10,
+            4
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        },
+        {
+          "index": 168,
+          "name": "TFLite_Detection_PostProcess:1",
+          "shape": [
+            1,
+            10
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        },
+        {
+          "index": 169,
+          "name": "TFLite_Detection_PostProcess:2",
+          "shape": [
+            1,
+            10
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        },
+        {
+          "index": 170,
+          "name": "TFLite_Detection_PostProcess:3",
+          "shape": [
+            1
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        }
+      ],
+      "embedded_labels_preview": [],
+      "embedded_labels_count": 0,
+      "source": "https://storage.googleapis.com/download.tensorflow.org/models/tflite/coco_ssd_mobilenet_v1_1.0_quant_2018_06_29.zip",
+      "architecture": "SSD-MobileNetV1 Quantized UINT8 (300x300)"
+    },
+    "yolo26n": {
+      "file": "yolo26n_int8.tflite",
+      "size_bytes": 2673312,
+      "size_mb": 2.549,
+      "inputs": [
+        {
+          "index": 0,
+          "name": "serving_default_images:0",
+          "shape": [
+            1,
+            320,
+            320,
+            3
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        }
+      ],
+      "outputs": [
+        {
+          "index": 638,
+          "name": "StatefulPartitionedCall:0",
+          "shape": [
+            1,
+            84,
+            2100
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        }
+      ],
+      "embedded_labels_preview": [],
+      "embedded_labels_count": 0,
+      "source": "tools/vision/models/yolo26n.pt",
+      "architecture": "YOLO26n Dynamic-Range INT8 Weights (320x320, FP32 I/O)"
+    },
+    "yolo26n_fp16": {
+      "file": "yolo26n_fp16.tflite",
+      "size_bytes": 4959876,
+      "size_mb": 4.73,
+      "inputs": [
+        {
+          "index": 0,
+          "name": "serving_default_images:0",
+          "shape": [
+            1,
+            320,
+            320,
+            3
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        }
+      ],
+      "outputs": [
+        {
+          "index": 846,
+          "name": "StatefulPartitionedCall:0",
+          "shape": [
+            1,
+            84,
+            2100
+          ],
+          "dtype": "float32",
+          "quantization_scale": 0.0,
+          "quantization_zero_point": 0
+        }
+      ],
+      "embedded_labels_preview": [],
+      "embedded_labels_count": 0,
+      "source": "tools/vision/models/yolo26n.pt",
+      "architecture": "YOLO26n FP16 Weights (320x320, FP32 I/O)"
+    }
+  }
+}

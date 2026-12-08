@@ -96,6 +96,8 @@ class CameraEngine(private val context: Context) {
     private var previewSurfaceTexture: SurfaceTexture? = null
     private var previewSurface: Surface? = null
     private var recorderSurface: Surface? = null
+    @Volatile
+    private var visionAnalysisSurface: Surface? = null
 
     private var repeatingRequestBuilder: CaptureRequest.Builder? = null
     private var repeatingCaptureCallback: CameraCaptureSession.CaptureCallback? = null
@@ -698,6 +700,72 @@ class CameraEngine(private val context: Context) {
     }
 
     /**
+     * Queries CameraCharacteristics for a supported YUV_420_888 ImageReader size near [targetWidth]x[targetHeight]
+     * (preferring exact 640x360 16:9, otherwise closest <= 720x540).
+     */
+    fun querySupportedVisionTapSize(targetWidth: Int = 640, targetHeight: Int = 360): android.util.Size {
+        val targetCameraId = _selectedCamera.value?.id ?: getBackCameraId() ?: "0"
+        return try {
+            val chars = cameraManager.getCameraCharacteristics(targetCameraId)
+            val hwLevel = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
+            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val yuvSizes = map?.getOutputSizes(ImageFormat.YUV_420_888) ?: emptyArray()
+            val exact = yuvSizes.firstOrNull { it.width == targetWidth && it.height == targetHeight }
+            val chosen = exact
+                ?: yuvSizes
+                    .filter { it.width in 320..720 && it.height in 240..540 }
+                    .minByOrNull {
+                        kotlin.math.abs(it.width - targetWidth) + kotlin.math.abs(it.height - targetHeight)
+                    }
+                ?: android.util.Size(targetWidth, targetHeight)
+            AppLogger.i(
+                TAG,
+                "Vision tap YUV size for cam=$targetCameraId (hwLevel=$hwLevel): ${chosen.width}x${chosen.height}"
+            )
+            chosen
+        } catch (e: Exception) {
+            AppLogger.w(TAG, "Failed to query YUV_420_888 sizes; using ${targetWidth}x${targetHeight}: ${e.message}")
+            android.util.Size(targetWidth, targetHeight)
+        }
+    }
+
+    /**
+     * Returns the current sensor-to-display rotation in degrees (0, 90, 180, 270) for the active camera.
+     */
+    fun getCurrentEffectiveSensorRotation(): Int {
+        val targetCameraId = _selectedCamera.value?.id ?: getBackCameraId() ?: "0"
+        val chars = try {
+            cameraManager.getCameraCharacteristics(targetCameraId)
+        } catch (_: Exception) {
+            null
+        }
+        return getEffectiveSensorRotation(chars)
+    }
+
+    /**
+     * Attaches or detaches an optional non-blocking YUV analysis Surface for on-device Vision inference.
+     * Refuses to reconfigure the Camera2 session while recording is active or pending to protect MediaRecorder.
+     */
+    fun setVisionAnalysisSurface(surface: Surface?): Boolean {
+        if (isRecordingVideo || isPendingVideoRecording) {
+            AppLogger.w(TAG, "Ignoring setVisionAnalysisSurface while recording is active/pending")
+            return false
+        }
+        if (visionAnalysisSurface === surface) return true
+        val hadSurface = visionAnalysisSurface != null
+        visionAnalysisSurface = surface
+        AppLogger.i(TAG, "Vision analysis surface updated: attached=${surface != null && surface.isValid}")
+        if (cameraDevice != null && (isPreviewActive || hadSurface || surface != null)) {
+            backgroundHandler?.post {
+                if (!isRecordingVideo && !isPendingVideoRecording && cameraDevice != null) {
+                    restartSession()
+                }
+            }
+        }
+        return true
+    }
+
+    /**
      * Starts camera device acquisition.
      */
     @SuppressLint("MissingPermission")
@@ -886,6 +954,7 @@ class CameraEngine(private val context: Context) {
         previewSurface?.takeIf { it.isValid }?.let { surfaces.add(it) }
         activeWarmupSurface?.let { surfaces.add(it) }
         recorderSurface?.let { surfaces.add(it) }
+        visionAnalysisSurface?.takeIf { it.isValid }?.let { surfaces.add(it) }
 
         if (surfaces.isEmpty()) {
             AppLogger.i(TAG, "No surfaces attached yet; waiting for preview or recording")
@@ -934,6 +1003,7 @@ class CameraEngine(private val context: Context) {
                         previewSurface?.takeIf { it.isValid }?.let { requestBuilder.addTarget(it) }
                         activeWarmupSurface?.let { requestBuilder.addTarget(it) }
                         recorderSurface?.let { requestBuilder.addTarget(it) }
+                        visionAnalysisSurface?.takeIf { it.isValid }?.let { requestBuilder.addTarget(it) }
 
                         val targetFps = _selectedFps.value.fps
                         requestBuilder.set(

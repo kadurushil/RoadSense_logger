@@ -1,0 +1,786 @@
+package com.bajajauto.roadsense.ui.screens
+
+import android.Manifest
+import android.content.Context
+import android.content.res.Configuration
+import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.bajajauto.roadsense.ui.RadarViewModel
+import com.bajajauto.roadsense.ui.components.VisionDetectionOverlay
+import com.bajajauto.roadsense.ui.components.bindPersistentCameraViewport
+import com.bajajauto.roadsense.vision.VisionBenchmarkResult
+import com.bajajauto.roadsense.vision.VisionDelegateMode
+import com.bajajauto.roadsense.vision.VisionModelSpec
+import com.bajajauto.roadsense.vision.VisionThermalMode
+import com.bajajauto.roadsense.vision.VisionUiState
+import java.util.Locale
+
+@Composable
+fun VisionDashboardCard(
+    viewModel: RadarViewModel,
+    isCurrentTab: Boolean = true,
+    isCurrentTabProvider: () -> Boolean = { isCurrentTab },
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    val visionState by viewModel.visionUiState.collectAsState()
+    val visionResultState = viewModel.latestVisionResult.collectAsState()
+    val selectedRes by viewModel.selectedResolution.collectAsState()
+    val isPreviewMutedByUser by viewModel.isCameraPreviewMuted.collectAsState()
+    val isCameraFullScreen by viewModel.isCameraFullScreen.collectAsState()
+    val isCalibrationFullScreen by viewModel.isCalibrationFullScreen.collectAsState()
+
+    var hasCameraPermission by remember { mutableStateOf(viewModel.hasCameraPermission()) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted
+    }
+
+    val windowManager = remember { context.getSystemService(Context.WINDOW_SERVICE) as WindowManager }
+    @Suppress("DEPRECATION")
+    val displayRotation = windowManager.defaultDisplay.rotation
+
+    val shouldRenderPreview by remember(
+        isCameraFullScreen,
+        isCalibrationFullScreen,
+        isPreviewMutedByUser,
+        hasCameraPermission,
+        isCurrentTabProvider
+    ) {
+        derivedStateOf {
+            !isCameraFullScreen && !isCalibrationFullScreen && !isPreviewMutedByUser && hasCameraPermission && isCurrentTabProvider()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.onVisionTabActiveChanged(false)
+        }
+    }
+
+    if (isLandscape) {
+        Row(
+            modifier = modifier
+                .fillMaxSize()
+                .padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(0.55f)
+                    .fillMaxHeight()
+                    .background(if (shouldRenderPreview) Color.Transparent else Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                if (shouldRenderPreview) {
+                    val cameraAspect = selectedRes.width.toFloat() / selectedRes.height.toFloat()
+                    Box(
+                        modifier = Modifier
+                            .aspectRatio(cameraAspect)
+                            .bindPersistentCameraViewport(
+                                slotId = "VisionLandscape",
+                                active = shouldRenderPreview,
+                                displayRotation = displayRotation
+                            )
+                    ) {
+                        Spacer(modifier = Modifier.fillMaxSize())
+                        VisionDetectionOverlay(
+                            visionResultState = visionResultState,
+                            isVisionEnabled = visionState.isEnabled,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                } else {
+                    VisionPreviewPlaceholder(
+                        hasPermission = hasCameraPermission,
+                        isMuted = isPreviewMutedByUser,
+                        onGrantPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                        onResume = { viewModel.setCameraPreviewMuted(false) }
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(0.45f)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                VisionControlsColumn(
+                    viewModel = viewModel,
+                    visionState = visionState,
+                    hasCameraPermission = hasCameraPermission,
+                    onGrantPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) }
+                )
+            }
+        }
+    } else {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Card(
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (shouldRenderPreview) Color.Transparent else Color.Black
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .height(340.dp)
+                        .aspectRatio(selectedRes.height.toFloat() / selectedRes.width.toFloat())
+                        .align(Alignment.CenterHorizontally)
+                        .bindPersistentCameraViewport(
+                            slotId = "VisionPortrait",
+                            active = shouldRenderPreview,
+                            displayRotation = displayRotation
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (shouldRenderPreview) {
+                        Spacer(modifier = Modifier.fillMaxSize())
+                        VisionDetectionOverlay(
+                            visionResultState = visionResultState,
+                            isVisionEnabled = visionState.isEnabled,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        VisionPreviewPlaceholder(
+                            hasPermission = hasCameraPermission,
+                            isMuted = isPreviewMutedByUser,
+                            onGrantPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                            onResume = { viewModel.setCameraPreviewMuted(false) }
+                        )
+                    }
+                }
+            }
+
+            VisionControlsColumn(
+                viewModel = viewModel,
+                visionState = visionState,
+                hasCameraPermission = hasCameraPermission,
+                onGrantPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun VisionControlsColumn(
+    viewModel: RadarViewModel,
+    visionState: VisionUiState,
+    hasCameraPermission: Boolean,
+    onGrantPermission: () -> Unit
+) {
+    val bench = visionState.benchmarkSnapshot
+
+    // 1. Header & Master Toggle
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = when {
+                visionState.thermalMode == VisionThermalMode.PAUSED_HOT -> MaterialTheme.colorScheme.errorContainer
+                visionState.isEnabled -> MaterialTheme.colorScheme.primaryContainer
+                else -> MaterialTheme.colorScheme.surfaceVariant
+            }
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Vision Benchmark (Phase 0)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val statusSubtitle = when {
+                    !hasCameraPermission -> "Camera permission required"
+                    visionState.isLoadingModel -> "Loading ${visionState.selectedModel.shortLabel}..."
+                    visionState.thermalMode == VisionThermalMode.PAUSED_HOT -> "Paused: Thermal >= 43°C"
+                    bench.isRunning -> "Bench ${bench.elapsedSec}/${bench.durationSec}s (${bench.measuredFrames}f)"
+                    visionState.isEnabled -> "LIVE • ${visionState.activeDelegateLabel}"
+                    else -> "OFF • 0% Camera/CPU Overhead"
+                }
+                Text(
+                    text = statusSubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (!hasCameraPermission) {
+                Button(
+                    onClick = onGrantPermission,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text("Grant", maxLines = 1, softWrap = false, fontSize = 11.sp)
+                }
+            } else {
+                Switch(
+                    checked = visionState.isEnabled,
+                    onCheckedChange = { viewModel.setVisionEnabled(it) }
+                )
+            }
+        }
+    }
+
+    visionState.errorMessage?.let { err ->
+        Surface(
+            color = MaterialTheme.colorScheme.errorContainer,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = err,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                fontSize = 11.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+            )
+        }
+    }
+
+    // 2. Model & Delegate Selector
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "MODEL (300/320 INT8)",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.Gray,
+                fontWeight = FontWeight.Bold
+            )
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                VisionModelSpec.entries.chunked(2).forEach { rowSpecs ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        rowSpecs.forEach { spec ->
+                            val selected = visionState.selectedModel == spec
+                            if (selected) {
+                                Button(
+                                    onClick = {},
+                                    enabled = !bench.isRunning,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(spec.shortLabel, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { viewModel.selectVisionModel(spec) },
+                                    enabled = !bench.isRunning,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(spec.shortLabel, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                        if (rowSpecs.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "DELEGATE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.Gray,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(4.dp)
+                ) {
+                    Text(
+                        text = visionState.activeDelegateLabel,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                VisionDelegateMode.entries.forEach { mode ->
+                    val selected = visionState.selectedDelegate == mode
+                    if (selected) {
+                        Button(
+                            onClick = {},
+                            enabled = !bench.isRunning,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(mode.shortLabel, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { viewModel.selectVisionDelegate(mode) },
+                            enabled = !bench.isRunning,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(mode.shortLabel, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = String.format(Locale.US, "Conf: %.2f", visionState.confidenceThreshold),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Slider(
+                    value = visionState.confidenceThreshold,
+                    onValueChange = { viewModel.setVisionConfidenceThreshold(it) },
+                    valueRange = 0.20f..0.60f,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+
+    // 3. Live Latency & Thermal Strip
+    VisionLiveTelemetryCard(viewModel = viewModel, visionState = visionState)
+
+    // 4. Phase 0 Benchmark Runner & Results Table
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "BENCHMARK GATE (<=30ms, <+2°C)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.Gray,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = if (visionState.bypassThermalGuard) "THRM BYPASS" else visionState.thermalMode.label,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = when {
+                        visionState.bypassThermalGuard -> Color(0xFF38BDF8)
+                        visionState.thermalMode == VisionThermalMode.NOMINAL_10HZ -> Color(0xFF22C55E)
+                        else -> Color(0xFFF59E0B)
+                    },
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Bypass >43°C Thermal Pause (Bench)",
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = visionState.bypassThermalGuard,
+                    onCheckedChange = { viewModel.setVisionBypassThermalGuard(it) }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Debug Frame Trace Logs (VisionTrace)",
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = visionState.debugLogsEnabled,
+                    onCheckedChange = { viewModel.setVisionDebugLogsEnabled(it) }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button(
+                    onClick = { viewModel.startVisionBenchmark(60) },
+                    enabled = hasCameraPermission && !bench.isRunning && !visionState.isLoadingModel,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("60s Quick", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = { viewModel.startVisionBenchmark(300) },
+                    enabled = hasCameraPermission && !bench.isRunning && !visionState.isLoadingModel,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("5m Gate", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                    onClick = { viewModel.stopVisionBenchmark() },
+                    enabled = bench.isRunning,
+                    border = BorderStroke(1.dp, if (bench.isRunning) MaterialTheme.colorScheme.error else Color.Gray),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = if (bench.isRunning) MaterialTheme.colorScheme.error else Color.Gray
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(0.8f)
+                ) {
+                    Text("Stop", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                }
+            }
+
+            if (bench.isRunning) {
+                val progress = (bench.elapsedSec.toFloat() / bench.durationSec.coerceAtLeast(1)).coerceIn(0f, 1f)
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                val statusMsg = if (bench.warmupFramesRemaining > 0) {
+                    "Warming up (${bench.warmupFramesRemaining} frames left)..."
+                } else {
+                    String.format(
+                        Locale.US,
+                        "Mean %.1fms | P95 %.1fms | %.1f FPS | ΔT %+.2f°C",
+                        bench.meanTotalMs,
+                        bench.p95TotalMs,
+                        bench.effectiveFps,
+                        bench.deltaTempC
+                    )
+                }
+                Text(
+                    text = statusMsg,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (visionState.completedRuns.isNotEmpty()) {
+                Text(
+                    text = "COMPLETED RUNS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.Gray,
+                    fontWeight = FontWeight.Bold
+                )
+                visionState.completedRuns.forEach { run ->
+                    BenchmarkRunRow(run = run)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VisionLiveTelemetryCard(
+    viewModel: RadarViewModel,
+    visionState: VisionUiState
+) {
+    // Throttle Compose text recomposition to ~2 Hz while Direct-Canvas overlay renders at full rate
+    var latest by remember { mutableStateOf<com.bajajauto.roadsense.vision.VisionFrameResult?>(null) }
+    androidx.compose.runtime.LaunchedEffect(viewModel, visionState.isEnabled) {
+        if (!visionState.isEnabled) {
+            latest = null
+            return@LaunchedEffect
+        }
+        var lastEmitMs = 0L
+        viewModel.latestVisionResult.collect { frame ->
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (frame == null || (nowMs - lastEmitMs) >= 500L) {
+                lastEmitMs = nowMs
+                latest = frame
+            }
+        }
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val totalMs = latest?.totalMs ?: 0f
+            val totalColor = when {
+                latest == null -> Color.Gray
+                totalMs <= 30f -> Color(0xFF22C55E)
+                totalMs <= 40f -> Color(0xFFF59E0B)
+                else -> Color(0xFFEF4444)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (latest == null) {
+                        "Pre -- | Infer -- | Post --"
+                    } else {
+                        String.format(
+                            Locale.US,
+                            "Pre %.1f | Inf %.1f | Post %.1f ms",
+                            latest!!.preprocessMs,
+                            latest!!.inferMs,
+                            latest!!.postprocessMs
+                        )
+                    },
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = if (latest == null) "-- ms" else String.format(Locale.US, "%.1f ms", totalMs),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = totalColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "FPS: %.1f | Drop: %d | Obj: %d",
+                        latest?.effectiveFps ?: 0f,
+                        latest?.droppedBusyFrames ?: 0L,
+                        latest?.detections?.size ?: 0
+                    ),
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = Color.LightGray,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = String.format(Locale.US, "Bat: %.1f°C", visionState.batteryTempC),
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = Color.LightGray,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BenchmarkRunRow(run: VisionBenchmarkResult) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(6.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${run.modelSpec.shortLabel} • ${run.activeDelegateLabel}",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "Mean %.1fms | P95 %.1fms | %.1f FPS | ΔT %+.2f°C (%ds)",
+                        run.meanTotalMs,
+                        run.p95TotalMs,
+                        run.effectiveFps,
+                        run.deltaTempC,
+                        run.durationSec
+                    ),
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                color = if (run.passedAll) Color(0xFF14532D) else Color(0xFF7F1D1D),
+                shape = RoundedCornerShape(4.dp)
+            ) {
+                Text(
+                    text = if (run.passedAll) "PASS" else "FAIL",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VisionPreviewPlaceholder(
+    hasPermission: Boolean,
+    isMuted: Boolean,
+    onGrantPermission: () -> Unit,
+    onResume: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(16.dp)
+    ) {
+        Text(
+            text = when {
+                !hasPermission -> "Camera Permission Required"
+                isMuted -> "Camera Preview Muted"
+                else -> "Camera Standby"
+            },
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false
+        )
+        if (!hasPermission) {
+            Button(onClick = onGrantPermission) {
+                Text("Grant Camera", maxLines = 1, softWrap = false)
+            }
+        } else if (isMuted) {
+            OutlinedButton(onClick = onResume) {
+                Text("Resume Preview", maxLines = 1, softWrap = false)
+            }
+        }
+    }
+}
