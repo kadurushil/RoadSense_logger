@@ -44,6 +44,10 @@ import com.bajajauto.roadsense.ui.components.gl.BevProjectionMath
 import com.bajajauto.roadsense.ui.components.gl.BevTrackAssociator
 import com.bajajauto.roadsense.ui.components.gl.RadarGlBevView
 import com.bajajauto.roadsense.ui.components.gl.isOpenGlEs3Supported
+import com.bajajauto.roadsense.vision.VisionInputSource
+import com.bajajauto.roadsense.vision.tracking.VisionTrackStatus
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -79,6 +83,7 @@ private val BEV_COLOR_TRACK_DEFAULT_FILL = Color(0x40FFB300)
 private val BEV_COLOR_VEC_FCW = Color(0xFFFF5252)
 private val BEV_COLOR_VEC_ACC = Color(0xFF80D8FF)
 private val BEV_COLOR_VEC_DEFAULT = Color(0xFFFFD54F)
+private val BEV_COLOR_VISION_WIRE = Color(0xFFD946EF)
 
 private fun createBevPointPaint(argbColor: Int): Paint = Paint().apply {
     color = argbColor
@@ -937,6 +942,17 @@ private fun RadarBevCanvas(
     }
     val geometry = remember { BevGeometryCache() }
     val timingState = remember { BevDrawTimingState() }
+    val isVisionActiveForBev by remember(viewModel) {
+        viewModel.visionUiState
+            .map {
+                it.isEnabled &&
+                    !it.isRecordingLocked &&
+                    !it.isSoftPaused &&
+                    it.inputSource == VisionInputSource.LIVE_CAMERA
+            }
+            .distinctUntilChanged()
+    }.collectAsState(initial = false)
+    val visionResultState = if (isVisionActiveForBev) viewModel.latestVisionResult.collectAsState() else null
 
     Box(modifier = modifier.clipToBounds()) {
         Canvas(
@@ -1312,6 +1328,35 @@ private fun RadarBevCanvas(
                         originX,
                         24f,
                         bannerPaint
+                    )
+                }
+            }
+
+            // 8.7 Optional unclutttered Electric Violet wireframe boxes for confirmed Vision IPM tracks
+            val visionTracks = visionResultState?.value?.tracks
+            if (visionTracks != null) {
+                for (trk in visionTracks) {
+                    if (trk.status == VisionTrackStatus.TENTATIVE || !trk.hasGroundProjection) continue
+                    val tx = originX + trk.xM * scale
+                    val ty = originY - trk.yM * scale
+                    if (ty !in 0f..originY || tx !in 0f..canvasWidth) continue
+
+                    val halfW: Float
+                    val halfL: Float
+                    when (trk.label.lowercase()) {
+                        "truck", "bus" -> { halfW = 1.25f; halfL = 4.0f }
+                        "motorcycle", "bicycle" -> { halfW = 0.45f; halfL = 1.0f }
+                        "person" -> { halfW = 0.35f; halfL = 0.35f }
+                        else -> { halfW = 0.90f; halfL = 2.1f }
+                    }
+                    val boxW = maxOf(16f, halfW * 2f * scale)
+                    val boxH = maxOf(20f, halfL * 2f * scale)
+                    val boxAlpha = if (trk.status == VisionTrackStatus.COASTING) 0.50f else 0.90f
+                    drawRect(
+                        color = BEV_COLOR_VISION_WIRE.copy(alpha = boxAlpha),
+                        topLeft = Offset(tx - boxW * 0.5f, ty - boxH * 0.5f),
+                        size = Size(boxW, boxH),
+                        style = BEV_STROKE_TRACK_NORMAL
                     )
                 }
             }

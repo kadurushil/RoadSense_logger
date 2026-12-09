@@ -3,7 +3,7 @@
 > **Plan ID:** `126` (implements Phase 2 of [Spec 122](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/intel/Implementations/07_PERCEPTION_AND_VALIDATION/122_spec_on_device_vision_ipm_sensor_fusion.md))  
 > **Branch:** `Vision`  
 > **Depends On:** Phase 1 Complete (`YOLOv8n FP16 GPU v2` @ `10 Hz` nominal, `53–65 ms` latency, `0` errors across 30 min continuous run)  
-> **Status:** Proposed — Awaiting User Review & Approval  
+> **Status:** Approved & In Implementation
 > **Brain Artifact Mirror:** `phase2_implementation_plan.md`
 
 ---
@@ -33,10 +33,11 @@ Upgrade Phase 1's raw 2D bounding boxes into **metric ground-plane spatial perce
 
 ---
 
-## 3. Open Questions
+## 3. Finalized Decisions
 
-1. **BEV Plot IPM Markers (`SBS` / `Radar` Scope):** Do you want monocular IPM vehicle markers (e.g., hollow cyan diamond + `#ID 14.2m` label) rendered on the BEV Scope when AI Vision is ON so you can compare Vision IPM distance vs TI Radar track distance live side-by-side during Phase 2? *(Recommended: Yes, controlled by a lightweight toggle in SBS/BEV settings, defaulting ON whenever AI Vision is active.)*
-2. **Track Confirmation Threshold (`TENTATIVE -> CONFIRMED`):** Spec 122 specifies `hits >= 3` (`~300 ms` at `10 Hz`) for `CONFIRMED` status. Should raw bounding boxes still draw immediately on frame 1 (`hits = 1..2`, thinner box without `#ID`/speed) so detection feels instantaneous, while persistent `#ID`, `m`, and `km/h` badges appear once `CONFIRMED` (`hits >= 3`)? *(Recommended: Yes — shows zero lag on frame 1 while suppressing single-frame false positives from entering tracked metrics.)*
+1. **BEV Plot IPM Markers (Uncluttered Comparison):** Confirmed & Coasting Vision tracks render as **simple Electric Violet (`#D946EF`) wireframe boxes** (2D rectangle in 2D BEV, 3D wireframe box in 3D BEV) with **no extra BEV text labels**, automatically shown when AI Vision is ON and hidden when OFF.
+2. **Track Confirmation Threshold (`TENTATIVE -> CONFIRMED`):** Instant visual feedback on Frame 1 (`TENTATIVE`, `hits = 1..2`) with a thin box + class/`%` only; `#ID`, ground range (`m`), and speed (`km/h`) / `TTC` badges appear once `CONFIRMED` (`hits >= 3` within `500 ms`).
+3. **Kalman Process Noise (`q_x`, `q_y`) Derivation:** Both `DEFAULT_PROCESS_NOISE_X = 1.2f` ($\text{m}^2/\text{s}^4$, $\sigma_{a_x} \approx 1.1\text{ m/s}^2$ for lateral cut-ins/lane shifts) and `DEFAULT_PROCESS_NOISE_Y = 2.5f` ($\text{m}^2/\text{s}^4$, $\sigma_{a_y} \approx 1.6\text{ m/s}^2 \approx 0.16g$ RMS for longitudinal braking/acceleration) are tunable continuous white-noise acceleration variances injected via discrete $Q = \sigma_a^2 \begin{bmatrix} \Delta t^4/4 & \Delta t^3/2 \\ \Delta t^3/2 & \Delta t^2 \end{bmatrix}$.
 
 ---
 

@@ -193,7 +193,21 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     private val gnssLocationManager = GnssLocationManager(application)
     private val gnssSessionRecorder = GnssSessionRecorder(sessionManager)
     val cameraEngine = CameraEngine(application)
-    private val visionController = VisionPipelineController(application, cameraEngine, appPreferences)
+    private val visionController = VisionPipelineController(
+        context = application,
+        cameraEngine = cameraEngine,
+        appPreferences = appPreferences,
+        calibrationProvider = { _calibrationParams.value },
+        intrinsicsProvider = { _activeIntrinsics.value },
+        imuPitchDeltaProvider = {
+            val imuState = imuManager.telemetryState.value
+            if (_isLiveImuHorizonEnabled.value && imuState.isMonitoring) {
+                (imuState.pitchDeg - _calibrationParams.value.pitchDeg).coerceIn(-8f, 8f)
+            } else {
+                0f
+            }
+        }
+    )
     val visionUiState: StateFlow<VisionUiState> = visionController.uiState
     val latestVisionResult: StateFlow<VisionFrameResult?> = visionController.latestResult
     val visionReplayBitmap: StateFlow<android.graphics.Bitmap?> = visionController.replayPreviewBitmap

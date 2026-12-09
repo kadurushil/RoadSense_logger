@@ -25,6 +25,9 @@ import com.bajajauto.roadsense.DebugToggleSnapshot
 import com.bajajauto.roadsense.diagnostics.TrackRecomposition
 import com.bajajauto.roadsense.models.RadarFrame
 import com.bajajauto.roadsense.ui.RadarViewModel
+import com.bajajauto.roadsense.vision.VisionInputSource
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -268,6 +271,30 @@ fun RadarGlBevView(
             view.maxRangeMeters = maxRangeMeters
             view.syncModifiedState()
             view.requestRender()
+        }
+    }
+
+    // Forward live tracked Vision IPM objects to GL BEV ONLY when AI Vision is actively running
+    val isVisionActiveForBev by remember(viewModel) {
+        viewModel.visionUiState
+            .map {
+                it.isEnabled &&
+                    !it.isRecordingLocked &&
+                    !it.isSoftPaused &&
+                    it.inputSource == VisionInputSource.LIVE_CAMERA
+            }
+            .distinctUntilChanged()
+    }.collectAsState(initial = false)
+
+    LaunchedEffect(isVisionActiveForBev, renderer) {
+        if (!isVisionActiveForBev) {
+            renderer.updateVisionTracks(emptyList())
+            glViewRef.get()?.requestRender()
+            return@LaunchedEffect
+        }
+        viewModel.latestVisionResult.collect { res ->
+            renderer.updateVisionTracks(res?.tracks ?: emptyList())
+            glViewRef.get()?.requestRender()
         }
     }
 

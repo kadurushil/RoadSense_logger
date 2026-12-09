@@ -1,6 +1,7 @@
 package com.bajajauto.roadsense.vision
 
 import androidx.compose.runtime.Immutable
+import com.bajajauto.roadsense.vision.tracking.VisionTrackedObject
 
 enum class VisionDecoderType {
     SSD_POSTPROCESS,
@@ -121,7 +122,10 @@ data class VisionFrameResult(
     val activeDelegateLabel: String,
     val thermalMode: VisionThermalMode,
     val batteryTempC: Float,
-    val droppedBusyFrames: Long
+    val droppedBusyFrames: Long,
+    val tracks: List<VisionTrackedObject> = emptyList(),
+    val trackingMs: Float = 0f,
+    val imuPitchDeltaDeg: Float = 0f
 )
 
 @Immutable
@@ -192,6 +196,7 @@ data class VisionUiState(
     val isSoftPaused: Boolean = false,
     val softPauseReason: String? = null,
     val isSuiteRunning: Boolean = false,
+    val confirmedTrackCount: Int = 0,
     val suiteStatusText: String? = null,
     val errorMessage: String? = null,
     val benchmarkSnapshot: VisionBenchmarkSnapshot = VisionBenchmarkSnapshot(),

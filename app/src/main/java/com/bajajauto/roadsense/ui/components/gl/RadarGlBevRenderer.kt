@@ -4,6 +4,7 @@ import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import com.bajajauto.roadsense.logging.AppLogger
 import com.bajajauto.roadsense.models.RadarFrame
+import com.bajajauto.roadsense.vision.tracking.VisionTrackedObject
 import java.nio.FloatBuffer
 import java.util.Arrays
 import java.util.Locale
@@ -59,6 +60,7 @@ class RadarGlBevRenderer(
     }
 
     private val latestFrameRef = AtomicReference<RadarFrame?>(null)
+    private val latestVisionTracksRef = AtomicReference<List<VisionTrackedObject>>(emptyList())
     private val configRef = AtomicReference(BevRenderConfig())
 
     private val packer = BevGlVertexPacker()
@@ -133,6 +135,10 @@ class RadarGlBevRenderer(
 
     fun updateFrame(frame: RadarFrame?) {
         latestFrameRef.set(frame)
+    }
+
+    fun updateVisionTracks(tracks: List<VisionTrackedObject>) {
+        latestVisionTracksRef.set(tracks)
     }
 
     fun updateConfig(config: BevRenderConfig) {
@@ -354,7 +360,8 @@ class RadarGlBevRenderer(
             colorMap = cfg.colorMap,
             hideOutliers = cfg.hideOutliers,
             showRoadLanes = cfg.showRoadLanes,
-            flipZ = cfg.flipZ
+            flipZ = cfg.flipZ,
+            visionTracks = latestVisionTracksRef.get()
         )
 
         if (packer.solidVertexCount > 0) {
@@ -480,7 +487,8 @@ class RadarGlBevRenderer(
             stixelsEnabled = cfg.stixelsEnabled,
             hideOutliers = cfg.hideOutliers,
             showRoadLanes = cfg.showRoadLanes,
-            flipZ = cfg.flipZ
+            flipZ = cfg.flipZ,
+            visionTracks = latestVisionTracksRef.get()
         )
 
         if (packer.grid3dVertexCount > 0) {

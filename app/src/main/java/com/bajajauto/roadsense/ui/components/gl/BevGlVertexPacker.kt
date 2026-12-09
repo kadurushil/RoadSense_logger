@@ -1,6 +1,8 @@
 package com.bajajauto.roadsense.ui.components.gl
 
 import com.bajajauto.roadsense.models.RadarFrame
+import com.bajajauto.roadsense.vision.tracking.VisionTrackStatus
+import com.bajajauto.roadsense.vision.tracking.VisionTrackedObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -311,7 +313,8 @@ class BevGlVertexPacker(
         colorMap: BevColorMap = BevColorMap.TURBO,
         hideOutliers: Boolean = false,
         showRoadLanes: Boolean = false,
-        flipZ: Boolean = false
+        flipZ: Boolean = false,
+        visionTracks: List<VisionTrackedObject> = emptyList()
     ) {
         resetCounts()
         val effectiveDecayFrames = decayFrameCount.coerceIn(1, MAX_TRAIL_FRAMES)
@@ -524,6 +527,8 @@ class BevGlVertexPacker(
             }
         }
 
+        packVisionTracks2D(visionTracks, originX, originY, scale, metrics.widthPx)
+
         finalizeCountsAndCommit()
     }
 
@@ -555,7 +560,8 @@ class BevGlVertexPacker(
         stixelsEnabled: Boolean = true,
         hideOutliers: Boolean = false,
         showRoadLanes: Boolean = true,
-        flipZ: Boolean = false
+        flipZ: Boolean = false,
+        visionTracks: List<VisionTrackedObject> = emptyList()
     ) {
         resetCounts()
         val effectiveDecayFrames = decayFrameCount.coerceIn(1, MAX_TRAIL_FRAMES)
@@ -777,7 +783,79 @@ class BevGlVertexPacker(
             }
         }
 
+        packVisionTracks3D(visionTracks)
+
         finalizeCountsAndCommit()
+    }
+
+    private fun packVisionTracks2D(
+        visionTracks: List<VisionTrackedObject>,
+        originX: Float,
+        originY: Float,
+        scale: Float,
+        canvasWidth: Float
+    ) {
+        for (idx in visionTracks.indices) {
+            val trk = visionTracks[idx]
+            if (trk.status == VisionTrackStatus.TENTATIVE || !trk.hasGroundProjection) continue
+            val tx = originX + trk.xM * scale
+            val ty = originY - trk.yM * scale
+            if (ty !in 0f..originY || tx !in 0f..canvasWidth) continue
+
+            val halfW: Float
+            val halfL: Float
+            when (trk.label.lowercase()) {
+                "truck", "bus" -> { halfW = 1.25f; halfL = 4.0f }
+                "motorcycle", "bicycle" -> { halfW = 0.45f; halfL = 1.0f }
+                "person" -> { halfW = 0.35f; halfL = 0.35f }
+                else -> { halfW = 0.90f; halfL = 2.1f }
+            }
+            val pxHalfW = maxOf(8f, halfW * scale)
+            val pxHalfL = maxOf(10f, halfL * scale)
+            val alpha = if (trk.status == VisionTrackStatus.COASTING) 0.50f else 0.90f
+            val r = 0.851f
+            val g = 0.275f
+            val b = 0.937f
+
+            val xL = tx - pxHalfW
+            val xR = tx + pxHalfW
+            val yT = ty - pxHalfL
+            val yB = ty + pxHalfL
+            pushThickSegment2D(xL, yT, xR, yT, 0.9f, r, g, b, alpha)
+            pushThickSegment2D(xR, yT, xR, yB, 0.9f, r, g, b, alpha)
+            pushThickSegment2D(xR, yB, xL, yB, 0.9f, r, g, b, alpha)
+            pushThickSegment2D(xL, yB, xL, yT, 0.9f, r, g, b, alpha)
+        }
+    }
+
+    private fun packVisionTracks3D(visionTracks: List<VisionTrackedObject>) {
+        for (idx in visionTracks.indices) {
+            val trk = visionTracks[idx]
+            if (trk.status == VisionTrackStatus.TENTATIVE || !trk.hasGroundProjection) continue
+
+            val halfW: Float
+            val halfL: Float
+            val boxH: Float
+            when (trk.label.lowercase()) {
+                "truck", "bus" -> { halfW = 1.25f; halfL = 4.0f; boxH = 2.60f }
+                "motorcycle", "bicycle" -> { halfW = 0.45f; halfL = 1.0f; boxH = 1.25f }
+                "person" -> { halfW = 0.35f; halfL = 0.35f; boxH = 1.70f }
+                else -> { halfW = 0.90f; halfL = 2.1f; boxH = 1.45f }
+            }
+            val alpha = if (trk.status == VisionTrackStatus.COASTING) 0.50f else 0.90f
+            pushWireBox3D(
+                cx = trk.xM,
+                cy = trk.yM,
+                halfW = halfW,
+                halfL = halfL,
+                height = boxH,
+                yawRad = 0f,
+                r = 0.851f,
+                g = 0.275f,
+                b = 0.937f,
+                a = alpha
+            )
+        }
     }
 
     private fun packPoints2D(

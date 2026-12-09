@@ -8,12 +8,17 @@ import android.os.Process
 import android.os.SystemClock
 import com.bajajauto.roadsense.camera.CameraEngine
 import com.bajajauto.roadsense.diagnostics.ThermalSeverity
+import com.bajajauto.roadsense.fusion.engine.CameraIntrinsics
+import com.bajajauto.roadsense.fusion.engine.PrecomputedIpmTransform
+import com.bajajauto.roadsense.fusion.model.CalibrationParameters
 import com.bajajauto.roadsense.logging.AppLogger
 import com.bajajauto.roadsense.storage.AppPreferences
 import com.bajajauto.roadsense.vision.benchmark.VisionBenchmarkRunner
 import com.bajajauto.roadsense.vision.detector.TfliteVisionDetector
 import com.bajajauto.roadsense.vision.detector.VisionDetector
 import com.bajajauto.roadsense.vision.preprocess.YuvFrameScratchBuffer
+import com.bajajauto.roadsense.vision.tracking.VisionTrackManager
+import com.bajajauto.roadsense.vision.tracking.VisionTrackStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,7 +35,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 class VisionPipelineController(
     private val context: Context,
     private val cameraEngine: CameraEngine,
-    private val appPreferences: AppPreferences? = null
+    private val appPreferences: AppPreferences? = null,
+    private val calibrationProvider: () -> CalibrationParameters = { CalibrationParameters() },
+    private val intrinsicsProvider: () -> CameraIntrinsics? = { null },
+    private val imuPitchDeltaProvider: () -> Float = { 0f }
 ) {
     companion object {
         private const val TAG = "VisionPipeline"
@@ -71,6 +79,7 @@ class VisionPipelineController(
 
     private val lifecycleLock = Any()
     private val benchmarkRunner = VisionBenchmarkRunner()
+    private val trackManager = VisionTrackManager()
 
     private var inferThread: HandlerThread? = null
     private var inferHandler: Handler? = null
@@ -674,6 +683,17 @@ class VisionPipelineController(
                 }
             }
 
+            val tTrack0 = System.nanoTime()
+            val imuDelta = imuPitchDeltaProvider()
+            val ipmTransform = PrecomputedIpmTransform(
+                params = calibrationProvider(),
+                intrinsics = intrinsicsProvider(),
+                imuPitchDeltaDeg = imuDelta
+            )
+            val trackedObjects = trackManager.update(out.detections, ipmTransform, scratch.timestampNs)
+            val trackingMs = (System.nanoTime() - tTrack0) / 1_000_000f
+            val confirmedCount = trackedObjects.count { it.status == VisionTrackStatus.CONFIRMED }
+
             val dropped = activeDroppedBusy()
             if (debugLogsEnabled) {
                 val topDet = out.detections.maxByOrNull { it.confidence }
@@ -686,7 +706,7 @@ class VisionPipelineController(
                     "VisionTrace",
                     String.format(
                         Locale.US,
-                        "FRAME | model=%s | del=%s | src=%dx%d@%d | copy=%.2f | pre=%.2f | inf=%.2f | post=%.2f | tot=%.2f | gap=%.1f | fps=%.1f | dets=%d | top=%s | cb=%d | disp=%d | dBusy=%d | dCad=%d | dPaus=%d | thrm=%s | temp=%.1f",
+                        "FRAME | model=%s | del=%s | src=%dx%d@%d | copy=%.2f | pre=%.2f | inf=%.2f | post=%.2f | trk=%.2f | tot=%.2f | gap=%.1f | fps=%.1f | dets=%d | trks=%d | top=%s | cb=%d | disp=%d | dBusy=%d | dCad=%d | dPaus=%d | thrm=%s | temp=%.1f",
                         activeDetector.modelSpec.id,
                         out.activeDelegateLabel,
                         scratch.width,
@@ -696,10 +716,12 @@ class VisionPipelineController(
                         out.preprocessMs,
                         out.inferMs,
                         out.postprocessMs,
+                        trackingMs,
                         out.totalMs,
                         activeGapMs(),
                         currentFps,
                         out.detections.size,
+                        confirmedCount,
                         topStr,
                         activeTotalCallbacks(),
                         activeDispatchedFrames(),
@@ -724,9 +746,15 @@ class VisionPipelineController(
                 activeDelegateLabel = out.activeDelegateLabel,
                 thermalMode = currentThermalMode,
                 batteryTempC = currentBatteryTempC,
-                droppedBusyFrames = dropped
+                droppedBusyFrames = dropped,
+                tracks = trackedObjects,
+                trackingMs = trackingMs,
+                imuPitchDeltaDeg = imuDelta
             )
             _latestResult.value = result
+            if (_uiState.value.confirmedTrackCount != confirmedCount) {
+                _uiState.update { it.copy(confirmedTrackCount = confirmedCount) }
+            }
 
             if (lastHealthLogNs == 0L || (nowNs - lastHealthLogNs) >= HEALTH_LOG_INTERVAL_NS) {
                 lastHealthLogNs = nowNs
@@ -734,12 +762,14 @@ class VisionPipelineController(
                     "VisionHealth",
                     String.format(
                         Locale.US,
-                        "model=%s | del=%s | fps=%.1f | tot=%.1fms | dets=%d | dBusy=%d | thrm=%s | temp=%.1fC",
+                        "model=%s | del=%s | fps=%.1f | tot=%.1fms | dets=%d | trk=%d | trkMs=%.2f | dBusy=%d | thrm=%s | temp=%.1fC",
                         activeDetector.modelSpec.id,
                         out.activeDelegateLabel,
                         currentFps,
                         out.totalMs,
                         out.detections.size,
+                        confirmedCount,
+                        trackingMs,
                         dropped,
                         currentThermalMode.name,
                         currentBatteryTempC
@@ -854,12 +884,14 @@ class VisionPipelineController(
 
             _latestResult.value = null
             _replayPreviewBitmap.value = null
+            trackManager.reset()
             _uiState.update {
                 it.copy(
                     isEnabled = false,
                     isLoadingModel = false,
                     isSoftPaused = false,
                     softPauseReason = null,
+                    confirmedTrackCount = 0,
                     activeDelegateLabel = "Idle",
                     benchmarkSnapshot = VisionBenchmarkSnapshot()
                 )
@@ -908,6 +940,10 @@ class VisionPipelineController(
             }
             if (paused) {
                 _latestResult.value = null
+                trackManager.reset()
+                if (state.confirmedTrackCount != 0) {
+                    _uiState.update { it.copy(confirmedTrackCount = 0) }
+                }
             }
         }
     }
