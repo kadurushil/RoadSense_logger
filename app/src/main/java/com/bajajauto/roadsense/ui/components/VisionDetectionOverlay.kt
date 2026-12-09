@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.bajajauto.roadsense.ui.RadarViewModel
+import com.bajajauto.roadsense.vision.VisionExtrinsicsMode
 import com.bajajauto.roadsense.vision.VisionFrameResult
 import com.bajajauto.roadsense.vision.VisionInputSource
 import com.bajajauto.roadsense.vision.VisionThermalMode
@@ -297,28 +298,35 @@ fun VisionDetectionOverlay(
 
         if (showHudPill) {
             // Top-left live inference HUD pill
+            val handheldSuffix = if (res.extrinsicsMode == VisionExtrinsicsMode.HANDHELD_DYNAMIC && res.estimatedHeightM > 0f) {
+                String.format(Locale.US, " | HH %.2fm", res.estimatedHeightM)
+            } else {
+                ""
+            }
             val hudStr = when {
                 res.thermalMode == VisionThermalMode.PAUSED_HOT ->
                     String.format(Locale.US, "AI PAUSED (%.1f°C)", res.batteryTempC)
                 compactHud ->
                     String.format(
                         Locale.US,
-                        "AI: %.1f FPS (%.0fms) | %d obj",
+                        "AI: %.1f FPS (%.0fms) | %d obj%s",
                         res.effectiveFps,
                         res.totalMs,
-                        res.detections.size
+                        res.detections.size,
+                        handheldSuffix
                     )
                 else ->
                     String.format(
                         Locale.US,
-                        "%s | %.1f FPS | %.1fms (%.1f+%.1f+%.1f) | %d obj",
+                        "%s | %.1f FPS | %.1fms (%.1f+%.1f+%.1f) | %d obj%s",
                         res.modelSpec.shortLabel,
                         res.effectiveFps,
                         res.totalMs,
                         res.preprocessMs,
                         res.inferMs,
                         res.postprocessMs,
-                        res.detections.size
+                        res.detections.size,
+                        handheldSuffix
                     )
             }
             val hudW = hudTextPaint.measureText(hudStr)

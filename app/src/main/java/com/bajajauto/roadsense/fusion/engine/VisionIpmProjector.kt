@@ -7,6 +7,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Metric ground-plane intersection result for a monocular camera detection
@@ -32,9 +33,16 @@ data class VisionGroundProjection(
  * contact point `(u_b, v_b)` with the road plane (`Z_world = 0`, `y0 = +H_cam`).
  */
 class PrecomputedIpmTransform(
-    private val params: CalibrationParameters,
+    params: CalibrationParameters,
     intrinsics: CameraIntrinsics? = null,
-    imuPitchDeltaDeg: Float = 0f
+    imuPitchDeltaDeg: Float = 0f,
+    pitchDegOverride: Float? = null,
+    rollDegOverride: Float? = null,
+    yawDegOverride: Float? = null,
+    heightMOverride: Float? = null,
+    zeroOffsets: Boolean = false,
+    private val pitchSigmaRad: Float = 0f,
+    private val heightSigmaM: Float = 0f
 ) {
     companion object {
         const val MIN_RANGE_M = 1.5f
@@ -47,7 +55,11 @@ class PrecomputedIpmTransform(
         private const val HORIZON_RAY_EPS = 1e-4f
     }
 
-    private val hCam: Float
+    val effectiveHeightM: Float
+    val effectivePitchRad: Float
+    val effectiveRollRad: Float
+    private val effectiveLatOffsetM: Float
+    private val effectiveSetbackM: Float
     private val isValidGeometry: Boolean
 
     // Rows of R^T (= columns of SpatialProjectionEngine's R = R_roll * R_pitch * R_yaw)
@@ -62,27 +74,33 @@ class PrecomputedIpmTransform(
     private val rt22: Float
 
     // Resolution-independent normalized intrinsics for active video bounds [0..1]
-    private val fxNorm: Float
-    private val fyNorm: Float
-    private val cxNorm: Float
-    private val cyNorm: Float
-    private val fxStreamPx: Float
-    private val fyStreamPx: Float
+    val fxNorm: Float
+    val fyNorm: Float
+    val cxNorm: Float
+    val cyNorm: Float
+    val fxStreamPx: Float
+    val fyStreamPx: Float
 
     init {
         val radarH = params.radarHeightM.takeIf { it > 0.1f } ?: 0.95f
-        hCam = radarH + params.heightOffsetM
+        effectiveHeightM = heightMOverride ?: (radarH + params.heightOffsetM)
+        effectiveLatOffsetM = if (zeroOffsets) 0f else params.lateralOffsetM
+        effectiveSetbackM = if (zeroOffsets) 0f else params.setbackM
 
-        val pitchRad = Math.toRadians((params.effectivePitchDeg + imuPitchDeltaDeg).toDouble()).toFloat()
-        val yawRad = Math.toRadians(params.effectiveYawDeg.toDouble()).toFloat()
-        val rollRad = Math.toRadians(params.rollDeg.toDouble()).toFloat()
+        val effPitchDeg = (pitchDegOverride ?: params.effectivePitchDeg) + imuPitchDeltaDeg
+        val effYawDeg = yawDegOverride ?: params.effectiveYawDeg
+        val effRollDeg = rollDegOverride ?: params.rollDeg
+
+        effectivePitchRad = Math.toRadians(effPitchDeg.toDouble()).toFloat()
+        val yawRad = Math.toRadians(effYawDeg.toDouble()).toFloat()
+        effectiveRollRad = Math.toRadians(effRollDeg.toDouble()).toFloat()
 
         val cosY = cos(yawRad)
         val sinY = sin(yawRad)
-        val cosP = cos(pitchRad)
-        val sinP = sin(pitchRad)
-        val cosR = cos(rollRad)
-        val sinR = sin(rollRad)
+        val cosP = cos(effectivePitchRad)
+        val sinP = sin(effectivePitchRad)
+        val cosR = cos(effectiveRollRad)
+        val sinR = sin(effectiveRollRad)
 
         // Forward R = R_roll * R_pitch * R_yaw
         val r00 = cosY * cosR - sinY * sinP * sinR
@@ -125,7 +143,18 @@ class PrecomputedIpmTransform(
             fyStreamPx = safeFy
         }
 
-        isValidGeometry = hCam > 0.2f && fxNorm > 0.05f && fyNorm > 0.05f
+        isValidGeometry = effectiveHeightM > 0.2f && fxNorm > 0.05f && fyNorm > 0.05f
+    }
+
+    /**
+     * Exact normalized vertical horizon coordinate `vNorm` at normalized horizontal coordinate [uNorm],
+     * solved directly from `d0y = rt10 * rayX + rt11 * rayY + rt12 = 0`.
+     */
+    fun normalizedHorizonVAt(uNorm: Float): Float? {
+        if (kotlin.math.abs(rt11) < 1e-4f) return null
+        val rayX = (uNorm - cxNorm) / fxNorm
+        val rayYHor = -(rt10 * rayX + rt12) / rt11
+        return cyNorm + fyNorm * rayYHor
     }
 
     /**
@@ -156,17 +185,20 @@ class PrecomputedIpmTransform(
         // Must point downward toward asphalt (+y0 is down)
         if (d0y <= HORIZON_RAY_EPS) return null
 
-        val scale = hCam / d0y
+        val scale = effectiveHeightM / d0y
         if (!scale.isFinite() || scale <= 0f) return null
 
-        val xRadar = scale * d0x + params.lateralOffsetM
-        val yRadar = scale * d0z + params.setbackM
+        val xRadar = scale * d0x + effectiveLatOffsetM
+        val yRadar = scale * d0z + effectiveSetbackM
         if (!xRadar.isFinite() || !yRadar.isFinite()) return null
         if (yRadar < MIN_RANGE_M || yRadar > MAX_RANGE_M) return null
 
         val isClipped = vNorm >= BOTTOM_CLIP_THRESHOLD
-        val baseSigmaY = max(MIN_SIGMA_Y_M, (yRadar * yRadar / (fyStreamPx * hCam)) * SIGMA_V_PX)
-        val sigmaY = if (isClipped) baseSigmaY * 2.0f else baseSigmaY
+        val baseSigmaY = max(MIN_SIGMA_Y_M, (yRadar * yRadar / (fyStreamPx * effectiveHeightM)) * SIGMA_V_PX)
+        val pitchTerm = if (pitchSigmaRad > 0f) (yRadar * yRadar / effectiveHeightM) * pitchSigmaRad else 0f
+        val heightTerm = if (heightSigmaM > 0f) (yRadar / effectiveHeightM) * heightSigmaM else 0f
+        val combinedSigmaY = sqrt(baseSigmaY * baseSigmaY + pitchTerm * pitchTerm + heightTerm * heightTerm)
+        val sigmaY = if (isClipped) combinedSigmaY * 2.0f else combinedSigmaY
         val sigmaX = max(MIN_SIGMA_X_M, (yRadar / fxStreamPx) * SIGMA_U_PX)
 
         return VisionGroundProjection(

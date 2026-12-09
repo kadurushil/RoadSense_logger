@@ -14,12 +14,16 @@ import com.bajajauto.roadsense.ui.components.gl.BevDecayPreset
 import com.bajajauto.roadsense.ui.components.gl.BevPointColorMode
 import com.bajajauto.roadsense.ui.components.gl.BevPointShape
 import com.bajajauto.roadsense.ui.components.gl.BevPointSizePreset
+import com.bajajauto.roadsense.vision.DEFAULT_HANDHELD_HEIGHT_PRESET
 import com.bajajauto.roadsense.vision.DEFAULT_VISION_CONF_THRESHOLD
 import com.bajajauto.roadsense.vision.DEFAULT_VISION_DELEGATE
+import com.bajajauto.roadsense.vision.DEFAULT_VISION_EXTRINSICS_MODE
 import com.bajajauto.roadsense.vision.DEFAULT_VISION_MODEL
+import com.bajajauto.roadsense.vision.HandheldHeightPreset
 import com.bajajauto.roadsense.vision.MAX_VISION_CONF_THRESHOLD
 import com.bajajauto.roadsense.vision.MIN_VISION_CONF_THRESHOLD
 import com.bajajauto.roadsense.vision.VisionDelegateMode
+import com.bajajauto.roadsense.vision.VisionExtrinsicsMode
 import com.bajajauto.roadsense.vision.VisionModelSpec
 
 /**
@@ -76,6 +80,8 @@ class AppPreferences(context: Context) {
         private const val KEY_VISION_MODEL = "vision_selected_model"
         private const val KEY_VISION_DELEGATE = "vision_selected_delegate"
         private const val KEY_VISION_CONF_THRESHOLD = "vision_conf_threshold"
+        private const val KEY_VISION_EXTRINSICS_MODE = "vision_extrinsics_mode"
+        private const val KEY_VISION_HANDHELD_HEIGHT_PRESET = "vision_handheld_height_preset"
     }
 
     var canedgeLastIp: String
@@ -332,4 +338,26 @@ class AppPreferences(context: Context) {
             KEY_VISION_CONF_THRESHOLD,
             value.coerceIn(MIN_VISION_CONF_THRESHOLD, MAX_VISION_CONF_THRESHOLD)
         ).apply()
+
+    var visionExtrinsicsMode: VisionExtrinsicsMode
+        get() {
+            val name = prefs.getString(KEY_VISION_EXTRINSICS_MODE, DEFAULT_VISION_EXTRINSICS_MODE.name)
+            return try {
+                VisionExtrinsicsMode.valueOf(name ?: DEFAULT_VISION_EXTRINSICS_MODE.name)
+            } catch (_: Exception) {
+                DEFAULT_VISION_EXTRINSICS_MODE
+            }
+        }
+        set(value) = prefs.edit().putString(KEY_VISION_EXTRINSICS_MODE, value.name).apply()
+
+    var visionHandheldHeightPreset: HandheldHeightPreset
+        get() {
+            val name = prefs.getString(KEY_VISION_HANDHELD_HEIGHT_PRESET, DEFAULT_HANDHELD_HEIGHT_PRESET.name)
+            return try {
+                HandheldHeightPreset.valueOf(name ?: DEFAULT_HANDHELD_HEIGHT_PRESET.name)
+            } catch (_: Exception) {
+                DEFAULT_HANDHELD_HEIGHT_PRESET
+            }
+        }
+        set(value) = prefs.edit().putString(KEY_VISION_HANDHELD_HEIGHT_PRESET, value.name).apply()
 }

@@ -206,7 +206,11 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 0f
             }
-        }
+        },
+        attitudeControlProvider = { enable ->
+            if (enable) imuManager.startVisionAttitudeTracking() else imuManager.stopVisionAttitudeTracking()
+        },
+        attitudeSnapshotProvider = { imuManager.readVisionAttitudeSnapshot() }
     )
     val visionUiState: StateFlow<VisionUiState> = visionController.uiState
     val latestVisionResult: StateFlow<VisionFrameResult?> = visionController.latestResult
@@ -2573,6 +2577,14 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setVisionConfidenceThreshold(threshold: Float) {
         visionController.setConfidenceThreshold(threshold)
+    }
+
+    fun selectVisionExtrinsicsMode(mode: com.bajajauto.roadsense.vision.VisionExtrinsicsMode) {
+        visionController.selectExtrinsicsMode(mode)
+    }
+
+    fun selectVisionHandheldHeightPreset(preset: com.bajajauto.roadsense.vision.HandheldHeightPreset) {
+        visionController.selectHandheldHeightPreset(preset)
     }
 
     fun setVisionBypassThermalGuard(bypass: Boolean) {

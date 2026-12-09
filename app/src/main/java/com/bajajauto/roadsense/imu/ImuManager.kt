@@ -131,6 +131,28 @@ class ImuManager(private val context: Context) {
     @Volatile
     private var hasAccelDriver: Boolean = true
 
+    // Lightweight attitude-only Vision handheld tracking (zero StateFlow churn)
+    data class VisionAttitudeSnapshot(
+        val valid: Boolean,
+        val pitchDeg: Float,
+        val rollDeg: Float
+    )
+
+    @Volatile
+    var liveVisionPitchDeg: Float = 0f
+        private set
+    @Volatile
+    var liveVisionRollDeg: Float = 0f
+        private set
+    @Volatile
+    var hasValidVisionAttitude: Boolean = false
+        private set
+    @Volatile
+    private var isVisionAttitudeActive: Boolean = false
+    private val visionAttitudeQuat = floatArrayOf(0f, 0f, 0f, 1f)
+    private val visionAttitudeMat = FloatArray(9)
+    private var lastVisionRotCheckMonoNs: Long = 0L
+
     private fun getDisplayRotation(): Int {
         return try {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
@@ -472,6 +494,9 @@ class ImuManager(private val context: Context) {
                         currentEulerAngles[0] = cameraPitchDeg
                         currentEulerAngles[1] = lateralRollDeg
                         currentEulerAngles[2] = yawDeg
+                        liveVisionPitchDeg = cameraPitchDeg
+                        liveVisionRollDeg = lateralRollDeg
+                        hasValidVisionAttitude = true
                     } catch (_: Exception) {
                     }
 
@@ -553,11 +578,90 @@ class ImuManager(private val context: Context) {
         this.onFrameListener = listener
     }
 
+    private val visionAttitudeListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            if (!isVisionAttitudeActive || event.sensor.type != Sensor.TYPE_GAME_ROTATION_VECTOR) return
+            if (isMonitoring) return // Live telemetry listener already updates pitch/roll
+            val deliveryNs = SystemClock.elapsedRealtimeNanos()
+            if (deliveryNs - lastVisionRotCheckMonoNs >= 2_000_000_000L) {
+                lastVisionRotCheckMonoNs = deliveryNs
+                cachedDisplayRotation = getDisplayRotation()
+            }
+            val qx = event.values[0]
+            val qy = event.values[1]
+            val qz = event.values[2]
+            val qw = if (event.values.size >= 4 && event.values[3] != 0f) {
+                event.values[3]
+            } else {
+                val sumSq = qx * qx + qy * qy + qz * qz
+                if (sumSq < 1f) sqrt(1f - sumSq) else 0f
+            }
+            visionAttitudeQuat[0] = qx
+            visionAttitudeQuat[1] = qy
+            visionAttitudeQuat[2] = qz
+            visionAttitudeQuat[3] = qw
+            try {
+                SensorManager.getRotationMatrixFromVector(visionAttitudeMat, visionAttitudeQuat)
+                val pitchRad = asin(visionAttitudeMat[8].coerceIn(-1f, 1f))
+                val rollRad = when (cachedDisplayRotation) {
+                    Surface.ROTATION_270 -> asin(visionAttitudeMat[7].coerceIn(-1f, 1f))
+                    Surface.ROTATION_90 -> -asin(visionAttitudeMat[7].coerceIn(-1f, 1f))
+                    Surface.ROTATION_180 -> -asin(visionAttitudeMat[6].coerceIn(-1f, 1f))
+                    else -> asin(visionAttitudeMat[6].coerceIn(-1f, 1f))
+                }
+                liveVisionPitchDeg = Math.toDegrees(pitchRad.toDouble()).toFloat()
+                liveVisionRollDeg = Math.toDegrees(rollRad.toDouble()).toFloat()
+                hasValidVisionAttitude = true
+            } catch (_: Exception) {
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
+    /**
+     * Starts lightweight gravity-referenced pitch/roll tracking (`~15–20 Hz`) for handheld Vision IPM.
+     * Incurs zero Compose StateFlow emissions and leaves 104 Hz recording paths untouched.
+     */
+    fun startVisionAttitudeTracking(): Boolean {
+        if (isVisionAttitudeActive) return true
+        val gameRot = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+        if (gameRot == null) {
+            Log.w(TAG, "TYPE_GAME_ROTATION_VECTOR unavailable for handheld Vision attitude")
+            return false
+        }
+        cachedDisplayRotation = getDisplayRotation()
+        lastVisionRotCheckMonoNs = SystemClock.elapsedRealtimeNanos()
+        isVisionAttitudeActive = true
+        sensorManager.registerListener(
+            visionAttitudeListener,
+            gameRot,
+            SensorManager.SENSOR_DELAY_UI,
+            backgroundHandler
+        )
+        Log.i(TAG, "Started lightweight Vision attitude tracking (SENSOR_DELAY_UI)")
+        return true
+    }
+
+    fun stopVisionAttitudeTracking() {
+        if (!isVisionAttitudeActive) return
+        isVisionAttitudeActive = false
+        sensorManager.unregisterListener(visionAttitudeListener)
+        if (!isMonitoring) {
+            hasValidVisionAttitude = false
+        }
+        Log.i(TAG, "Stopped lightweight Vision attitude tracking")
+    }
+
+    fun readVisionAttitudeSnapshot(): VisionAttitudeSnapshot =
+        VisionAttitudeSnapshot(hasValidVisionAttitude, liveVisionPitchDeg, liveVisionRollDeg)
+
     /**
      * Connects an active recording session and ensures native 104 Hz sensor acquisition is running.
      * Direct zero-allocation ring buffer integration.
      */
     fun startSessionRecording(recorder: com.bajajauto.roadsense.recording.ImuSessionRecorder) {
+        stopVisionAttitudeTracking()
         this.activeRecorder = recorder
         if (!isMonitoring || currentSamplingDelayUs != DEFAULT_SAMPLING_DELAY_US) {
             startLiveMonitoring(delayUs = DEFAULT_SAMPLING_DELAY_US)
@@ -577,6 +681,7 @@ class ImuManager(private val context: Context) {
      */
     fun release() {
         stopBenchmark()
+        stopVisionAttitudeTracking()
         stopLiveMonitoring()
         setOnFrameListener(null)
         handlerThread.quitSafely()

@@ -59,7 +59,9 @@ import com.bajajauto.roadsense.ui.components.ReplayVideoCanvas
 import com.bajajauto.roadsense.ui.components.VisionDetectionOverlay
 import com.bajajauto.roadsense.ui.components.bindPersistentCameraViewport
 import com.bajajauto.roadsense.vision.VisionBenchmarkResult
+import com.bajajauto.roadsense.vision.HandheldHeightPreset
 import com.bajajauto.roadsense.vision.VisionDelegateMode
+import com.bajajauto.roadsense.vision.VisionExtrinsicsMode
 import com.bajajauto.roadsense.vision.VisionInputSource
 import com.bajajauto.roadsense.vision.VisionModelSpec
 import com.bajajauto.roadsense.vision.VisionThermalMode
@@ -540,6 +542,94 @@ private fun VisionControlsColumn(
                     valueRange = 0.20f..0.60f,
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "EXTRINSICS MODE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.Gray,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (visionState.extrinsicsMode == VisionExtrinsicsMode.HANDHELD_DYNAMIC) {
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "H≈%.2fm • P %+.1f°",
+                            visionState.estimatedHeightM,
+                            visionState.livePitchDeg
+                        ),
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                VisionExtrinsicsMode.entries.forEach { mode ->
+                    val selected = visionState.extrinsicsMode == mode
+                    if (selected) {
+                        Button(
+                            onClick = {},
+                            enabled = !isLocked,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(mode.shortLabel, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { viewModel.selectVisionExtrinsicsMode(mode) },
+                            enabled = !isLocked,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(mode.shortLabel, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
+            if (visionState.extrinsicsMode == VisionExtrinsicsMode.HANDHELD_DYNAMIC) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    HandheldHeightPreset.entries.forEach { preset ->
+                        val selected = visionState.handheldHeightPreset == preset
+                        if (selected) {
+                            Button(
+                                onClick = {},
+                                enabled = !isLocked,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(preset.shortLabel, fontSize = 10.sp, maxLines = 1, softWrap = false)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { viewModel.selectVisionHandheldHeightPreset(preset) },
+                                enabled = !isLocked,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(preset.shortLabel, fontSize = 10.sp, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

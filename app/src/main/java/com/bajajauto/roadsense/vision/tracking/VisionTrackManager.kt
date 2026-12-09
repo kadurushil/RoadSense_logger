@@ -100,7 +100,8 @@ class VisionTrackManager(
     fun update(
         detections: List<VisionDetection>,
         ipm: PrecomputedIpmTransform,
-        timestampNs: Long
+        timestampNs: Long,
+        projectionFn: (VisionDetection) -> VisionGroundProjection? = ipm::projectNormalizedBottomCenter
     ): List<VisionTrackedObject> {
         if (lastTimestampNs != 0L && (timestampNs - lastTimestampNs) > STALE_GAP_RESET_NS) {
             reset()
@@ -126,7 +127,7 @@ class VisionTrackManager(
         // 2. Project detections into metric ground coordinates once
         val detCount = min(detections.size, MAX_DETS)
         for (dIdx in 0 until detCount) {
-            detProjections[dIdx] = ipm.projectNormalizedBottomCenter(detections[dIdx])
+            detProjections[dIdx] = projectionFn(detections[dIdx])
             detMatched[dIdx] = false
         }
         for (sIdx in 0 until MAX_TRACKS) {

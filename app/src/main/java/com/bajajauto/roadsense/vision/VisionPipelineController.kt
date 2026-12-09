@@ -9,8 +9,11 @@ import android.os.SystemClock
 import com.bajajauto.roadsense.camera.CameraEngine
 import com.bajajauto.roadsense.diagnostics.ThermalSeverity
 import com.bajajauto.roadsense.fusion.engine.CameraIntrinsics
+import com.bajajauto.roadsense.fusion.engine.OnlineCameraHeightEstimator
 import com.bajajauto.roadsense.fusion.engine.PrecomputedIpmTransform
+import com.bajajauto.roadsense.fusion.engine.SemanticDepthEstimator
 import com.bajajauto.roadsense.fusion.model.CalibrationParameters
+import com.bajajauto.roadsense.imu.ImuManager
 import com.bajajauto.roadsense.logging.AppLogger
 import com.bajajauto.roadsense.storage.AppPreferences
 import com.bajajauto.roadsense.vision.benchmark.VisionBenchmarkRunner
@@ -38,7 +41,11 @@ class VisionPipelineController(
     private val appPreferences: AppPreferences? = null,
     private val calibrationProvider: () -> CalibrationParameters = { CalibrationParameters() },
     private val intrinsicsProvider: () -> CameraIntrinsics? = { null },
-    private val imuPitchDeltaProvider: () -> Float = { 0f }
+    private val imuPitchDeltaProvider: () -> Float = { 0f },
+    private val attitudeControlProvider: (Boolean) -> Unit = {},
+    private val attitudeSnapshotProvider: () -> ImuManager.VisionAttitudeSnapshot = {
+        ImuManager.VisionAttitudeSnapshot(valid = false, pitchDeg = 0f, rollDeg = 0f)
+    }
 ) {
     companion object {
         private const val TAG = "VisionPipeline"
@@ -59,6 +66,8 @@ class VisionPipelineController(
     private val initialModel = appPreferences?.visionModelSpec ?: DEFAULT_VISION_MODEL
     private val initialDelegate = appPreferences?.visionDelegateMode ?: DEFAULT_VISION_DELEGATE
     private val initialConfidence = appPreferences?.visionConfidenceThreshold ?: DEFAULT_VISION_CONF_THRESHOLD
+    private val initialExtrinsicsMode = appPreferences?.visionExtrinsicsMode ?: DEFAULT_VISION_EXTRINSICS_MODE
+    private val initialHeightPreset = appPreferences?.visionHandheldHeightPreset ?: DEFAULT_HANDHELD_HEIGHT_PRESET
 
     private val _uiState = MutableStateFlow(
         VisionUiState(
@@ -66,7 +75,10 @@ class VisionPipelineController(
             replayVideoLabel = replayVideoFile.name,
             selectedModel = initialModel,
             selectedDelegate = initialDelegate,
-            confidenceThreshold = initialConfidence
+            confidenceThreshold = initialConfidence,
+            extrinsicsMode = initialExtrinsicsMode,
+            handheldHeightPreset = initialHeightPreset,
+            estimatedHeightM = initialHeightPreset.heightM ?: OnlineCameraHeightEstimator.DEFAULT_INITIAL_HEIGHT_M
         )
     )
     val uiState: StateFlow<VisionUiState> = _uiState.asStateFlow()
@@ -80,6 +92,15 @@ class VisionPipelineController(
     private val lifecycleLock = Any()
     private val benchmarkRunner = VisionBenchmarkRunner()
     private val trackManager = VisionTrackManager()
+    private val heightEstimator = OnlineCameraHeightEstimator(
+        initialHeightM = initialHeightPreset.heightM ?: OnlineCameraHeightEstimator.DEFAULT_INITIAL_HEIGHT_M
+    )
+    @Volatile
+    private var smoothedPitchDeg = 0f
+    @Volatile
+    private var smoothedRollDeg = 0f
+    @Volatile
+    private var hasSmoothedAttitude = false
 
     private var inferThread: HandlerThread? = null
     private var inferHandler: Handler? = null
@@ -161,6 +182,7 @@ class VisionPipelineController(
             }
             stopSuite()
             stopPipeline()
+            attitudeControlProvider(false)
             _uiState.update {
                 it.copy(
                     isEnabled = false,
@@ -254,6 +276,41 @@ class VisionPipelineController(
         confidenceThreshold = clamped
         appPreferences?.visionConfidenceThreshold = clamped
         _uiState.update { it.copy(confidenceThreshold = clamped) }
+    }
+
+    fun selectExtrinsicsMode(mode: VisionExtrinsicsMode) {
+        if (isRecordingLocked || cameraEngine.isVideoRecordingActive) return
+        if (_uiState.value.extrinsicsMode == mode) return
+        appPreferences?.visionExtrinsicsMode = mode
+        hasSmoothedAttitude = false
+        trackManager.reset()
+        heightEstimator.reset(
+            _uiState.value.handheldHeightPreset.heightM ?: OnlineCameraHeightEstimator.DEFAULT_INITIAL_HEIGHT_M
+        )
+        _uiState.update {
+            it.copy(
+                extrinsicsMode = mode,
+                estimatedHeightM = heightEstimator.estimatedHeightM,
+                confirmedTrackCount = 0
+            )
+        }
+        syncAttitudeTrackingState()
+        AppLogger.i(TAG, "Vision extrinsics mode switched to $mode")
+    }
+
+    fun selectHandheldHeightPreset(preset: HandheldHeightPreset) {
+        if (isRecordingLocked || cameraEngine.isVideoRecordingActive) return
+        if (_uiState.value.handheldHeightPreset == preset) return
+        appPreferences?.visionHandheldHeightPreset = preset
+        val targetH = preset.heightM ?: OnlineCameraHeightEstimator.DEFAULT_INITIAL_HEIGHT_M
+        heightEstimator.reset(targetH)
+        _uiState.update {
+            it.copy(
+                handheldHeightPreset = preset,
+                estimatedHeightM = targetH
+            )
+        }
+        AppLogger.i(TAG, "Handheld height preset switched to ${preset.shortLabel} (H=${targetH}m)")
     }
 
     fun setBypassThermalGuard(bypass: Boolean) {
@@ -613,6 +670,7 @@ class VisionPipelineController(
                 )
             }
             syncPauseUiState()
+            syncAttitudeTrackingState()
             reloadDetectorAsync()
         }
     }
@@ -684,13 +742,88 @@ class VisionPipelineController(
             }
 
             val tTrack0 = System.nanoTime()
-            val imuDelta = imuPitchDeltaProvider()
-            val ipmTransform = PrecomputedIpmTransform(
-                params = calibrationProvider(),
-                intrinsics = intrinsicsProvider(),
-                imuPitchDeltaDeg = imuDelta
-            )
-            val trackedObjects = trackManager.update(out.detections, ipmTransform, scratch.timestampNs)
+            val curState = _uiState.value
+            val calParams = calibrationProvider()
+            val intrinsics = intrinsicsProvider()
+            val imuDelta: Float
+            val effHeightM: Float
+            val effPitchDeg: Float
+            val effRollDeg: Float
+            val trackedObjects: List<com.bajajauto.roadsense.vision.tracking.VisionTrackedObject>
+
+            if (curState.extrinsicsMode == VisionExtrinsicsMode.HANDHELD_DYNAMIC) {
+                imuDelta = 0f
+                val att = attitudeSnapshotProvider()
+                val pitchSigRad: Float
+                if (att.valid) {
+                    if (!hasSmoothedAttitude) {
+                        smoothedPitchDeg = att.pitchDeg
+                        smoothedRollDeg = att.rollDeg
+                        hasSmoothedAttitude = true
+                    } else {
+                        smoothedPitchDeg += 0.45f * (att.pitchDeg - smoothedPitchDeg)
+                        smoothedRollDeg += 0.45f * (att.rollDeg - smoothedRollDeg)
+                    }
+                    effPitchDeg = smoothedPitchDeg
+                    effRollDeg = smoothedRollDeg
+                    pitchSigRad = Math.toRadians(0.75).toFloat()
+                } else {
+                    effPitchDeg = calParams.effectivePitchDeg
+                    effRollDeg = 0f
+                    pitchSigRad = Math.toRadians(2.5).toFloat()
+                }
+
+                val preset = curState.handheldHeightPreset
+                val activeHeightM: Float
+                val activeHeightSigM: Float
+                if (preset.heightM != null) {
+                    activeHeightM = preset.heightM
+                    activeHeightSigM = 0.08f
+                } else {
+                    val baseIpm = PrecomputedIpmTransform(
+                        params = calParams,
+                        intrinsics = intrinsics,
+                        pitchDegOverride = effPitchDeg,
+                        rollDegOverride = effRollDeg,
+                        yawDegOverride = 0f,
+                        heightMOverride = heightEstimator.estimatedHeightM,
+                        zeroOffsets = true,
+                        pitchSigmaRad = pitchSigRad,
+                        heightSigmaM = heightEstimator.sigmaHM
+                    )
+                    activeHeightM = heightEstimator.update(out.detections, baseIpm, scratch.timestampNs)
+                    activeHeightSigM = heightEstimator.sigmaHM
+                }
+                effHeightM = activeHeightM
+
+                val handheldIpm = PrecomputedIpmTransform(
+                    params = calParams,
+                    intrinsics = intrinsics,
+                    pitchDegOverride = effPitchDeg,
+                    rollDegOverride = effRollDeg,
+                    yawDegOverride = 0f,
+                    heightMOverride = effHeightM,
+                    zeroOffsets = true,
+                    pitchSigmaRad = pitchSigRad,
+                    heightSigmaM = activeHeightSigM
+                )
+                trackedObjects = trackManager.update(
+                    detections = out.detections,
+                    ipm = handheldIpm,
+                    timestampNs = scratch.timestampNs
+                ) { det -> SemanticDepthEstimator.fuseIpmAndSemantic(det, handheldIpm) }
+            } else {
+                imuDelta = imuPitchDeltaProvider()
+                val ipmTransform = PrecomputedIpmTransform(
+                    params = calParams,
+                    intrinsics = intrinsics,
+                    imuPitchDeltaDeg = imuDelta
+                )
+                effHeightM = ipmTransform.effectiveHeightM
+                effPitchDeg = Math.toDegrees(ipmTransform.effectivePitchRad.toDouble()).toFloat()
+                effRollDeg = Math.toDegrees(ipmTransform.effectiveRollRad.toDouble()).toFloat()
+                trackedObjects = trackManager.update(out.detections, ipmTransform, scratch.timestampNs)
+            }
             val trackingMs = (System.nanoTime() - tTrack0) / 1_000_000f
             val confirmedCount = trackedObjects.count { it.status == VisionTrackStatus.CONFIRMED }
 
@@ -706,7 +839,7 @@ class VisionPipelineController(
                     "VisionTrace",
                     String.format(
                         Locale.US,
-                        "FRAME | model=%s | del=%s | src=%dx%d@%d | copy=%.2f | pre=%.2f | inf=%.2f | post=%.2f | trk=%.2f | tot=%.2f | gap=%.1f | fps=%.1f | dets=%d | trks=%d | top=%s | cb=%d | disp=%d | dBusy=%d | dCad=%d | dPaus=%d | thrm=%s | temp=%.1f",
+                        "FRAME | model=%s | del=%s | src=%dx%d@%d | copy=%.2f | pre=%.2f | inf=%.2f | post=%.2f | trk=%.2f | tot=%.2f | gap=%.1f | fps=%.1f | dets=%d | trks=%d | mode=%s | H=%.2f | P=%.1f | R=%.1f | top=%s | cb=%d | disp=%d | dBusy=%d | dCad=%d | dPaus=%d | thrm=%s | temp=%.1f",
                         activeDetector.modelSpec.id,
                         out.activeDelegateLabel,
                         scratch.width,
@@ -722,6 +855,10 @@ class VisionPipelineController(
                         currentFps,
                         out.detections.size,
                         confirmedCount,
+                        curState.extrinsicsMode.shortLabel,
+                        effHeightM,
+                        effPitchDeg,
+                        effRollDeg,
                         topStr,
                         activeTotalCallbacks(),
                         activeDispatchedFrames(),
@@ -749,11 +886,26 @@ class VisionPipelineController(
                 droppedBusyFrames = dropped,
                 tracks = trackedObjects,
                 trackingMs = trackingMs,
-                imuPitchDeltaDeg = imuDelta
+                imuPitchDeltaDeg = imuDelta,
+                extrinsicsMode = curState.extrinsicsMode,
+                estimatedHeightM = effHeightM,
+                livePitchDeg = effPitchDeg,
+                liveRollDeg = effRollDeg
             )
             _latestResult.value = result
-            if (_uiState.value.confirmedTrackCount != confirmedCount) {
-                _uiState.update { it.copy(confirmedTrackCount = confirmedCount) }
+            val needUiUpdate = curState.confirmedTrackCount != confirmedCount ||
+                kotlin.math.abs(curState.estimatedHeightM - effHeightM) >= 0.03f ||
+                kotlin.math.abs(curState.livePitchDeg - effPitchDeg) >= 0.5f ||
+                kotlin.math.abs(curState.liveRollDeg - effRollDeg) >= 0.5f
+            if (needUiUpdate) {
+                _uiState.update {
+                    it.copy(
+                        confirmedTrackCount = confirmedCount,
+                        estimatedHeightM = effHeightM,
+                        livePitchDeg = effPitchDeg,
+                        liveRollDeg = effRollDeg
+                    )
+                }
             }
 
             if (lastHealthLogNs == 0L || (nowNs - lastHealthLogNs) >= HEALTH_LOG_INTERVAL_NS) {
@@ -762,9 +914,13 @@ class VisionPipelineController(
                     "VisionHealth",
                     String.format(
                         Locale.US,
-                        "model=%s | del=%s | fps=%.1f | tot=%.1fms | dets=%d | trk=%d | trkMs=%.2f | dBusy=%d | thrm=%s | temp=%.1fC",
+                        "model=%s | del=%s | mode=%s | H=%.2fm | P=%.1f | R=%.1f | fps=%.1f | tot=%.1fms | dets=%d | trk=%d | trkMs=%.2f | dBusy=%d | thrm=%s | temp=%.1fC",
                         activeDetector.modelSpec.id,
                         out.activeDelegateLabel,
+                        curState.extrinsicsMode.shortLabel,
+                        effHeightM,
+                        effPitchDeg,
+                        effRollDeg,
                         currentFps,
                         out.totalMs,
                         out.detections.size,
@@ -885,6 +1041,8 @@ class VisionPipelineController(
             _latestResult.value = null
             _replayPreviewBitmap.value = null
             trackManager.reset()
+            hasSmoothedAttitude = false
+            attitudeControlProvider(false)
             _uiState.update {
                 it.copy(
                     isEnabled = false,
@@ -941,11 +1099,22 @@ class VisionPipelineController(
             if (paused) {
                 _latestResult.value = null
                 trackManager.reset()
+                hasSmoothedAttitude = false
                 if (state.confirmedTrackCount != 0) {
                     _uiState.update { it.copy(confirmedTrackCount = 0) }
                 }
             }
         }
+        syncAttitudeTrackingState()
+    }
+
+    private fun syncAttitudeTrackingState() {
+        val state = _uiState.value
+        val shouldRunAttitude = state.isEnabled &&
+            !isRecordingLocked &&
+            !isPipelineSoftPaused() &&
+            state.extrinsicsMode == VisionExtrinsicsMode.HANDHELD_DYNAMIC
+        attitudeControlProvider(shouldRunAttitude)
     }
 
     private fun activeDroppedBusy(): Long = frameTap?.droppedBusyFrames ?: videoReplaySource?.droppedBusyFrames ?: 0L

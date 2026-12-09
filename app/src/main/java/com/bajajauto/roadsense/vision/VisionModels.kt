@@ -91,8 +91,28 @@ enum class VisionInputSource(
     REPLAY_MP4("mp4", "Replay MP4")
 }
 
+enum class VisionExtrinsicsMode(
+    val id: String,
+    val shortLabel: String
+) {
+    MOUNTED_CALIBRATED("mounted", "Mounted"),
+    HANDHELD_DYNAMIC("handheld", "Handheld")
+}
+
+enum class HandheldHeightPreset(
+    val shortLabel: String,
+    val heightM: Float?
+) {
+    AUTO("Auto", null),
+    SEATED("1.1m", 1.10f),
+    CHEST("1.35m", 1.35f),
+    EYE("1.6m", 1.60f)
+}
+
 val DEFAULT_VISION_MODEL: VisionModelSpec = VisionModelSpec.YOLOV8N_FP16
 val DEFAULT_VISION_DELEGATE: VisionDelegateMode = VisionDelegateMode.GPU_DELEGATE_V2
+val DEFAULT_VISION_EXTRINSICS_MODE: VisionExtrinsicsMode = VisionExtrinsicsMode.MOUNTED_CALIBRATED
+val DEFAULT_HANDHELD_HEIGHT_PRESET: HandheldHeightPreset = HandheldHeightPreset.AUTO
 const val DEFAULT_VISION_CONF_THRESHOLD: Float = 0.40f
 const val MIN_VISION_CONF_THRESHOLD: Float = 0.15f
 const val MAX_VISION_CONF_THRESHOLD: Float = 0.85f
@@ -125,7 +145,11 @@ data class VisionFrameResult(
     val droppedBusyFrames: Long,
     val tracks: List<VisionTrackedObject> = emptyList(),
     val trackingMs: Float = 0f,
-    val imuPitchDeltaDeg: Float = 0f
+    val imuPitchDeltaDeg: Float = 0f,
+    val extrinsicsMode: VisionExtrinsicsMode = DEFAULT_VISION_EXTRINSICS_MODE,
+    val estimatedHeightM: Float = 0f,
+    val livePitchDeg: Float = 0f,
+    val liveRollDeg: Float = 0f
 )
 
 @Immutable
@@ -197,6 +221,11 @@ data class VisionUiState(
     val softPauseReason: String? = null,
     val isSuiteRunning: Boolean = false,
     val confirmedTrackCount: Int = 0,
+    val extrinsicsMode: VisionExtrinsicsMode = DEFAULT_VISION_EXTRINSICS_MODE,
+    val handheldHeightPreset: HandheldHeightPreset = DEFAULT_HANDHELD_HEIGHT_PRESET,
+    val estimatedHeightM: Float = 1.35f,
+    val livePitchDeg: Float = 0f,
+    val liveRollDeg: Float = 0f,
     val suiteStatusText: String? = null,
     val errorMessage: String? = null,
     val benchmarkSnapshot: VisionBenchmarkSnapshot = VisionBenchmarkSnapshot(),
