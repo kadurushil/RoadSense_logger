@@ -155,4 +155,45 @@ class YuvLetterboxPreprocessorTest {
             assertEquals("Mismatch at float element $i", expected, actual, 1e-6f)
         }
     }
+
+    @Test
+    fun `4-3 yuv cropped to 16-9 preview aligns landscape and portrait FOV 1-to-1`() {
+        val w = 640
+        val h = 480
+        val y = ByteArray(w * h) { 16 } // dark
+        val u = ByteArray((w / 2) * (h / 2)) { 128.toByte() }
+        val v = ByteArray((w / 2) * (h / 2)) { 128.toByte() }
+        // Fill exact 16:9 center band (rows 60..419) with bright white (Y=255); top/bottom 60px stay dark
+        for (sy in 60 until 420) {
+            for (sx in 0 until w) {
+                y[sy * w + sx] = 255.toByte()
+            }
+        }
+
+        val prepLand = YuvLetterboxPreprocessor(640, TensorInputFormat.UINT8)
+        val tLand = prepLand.process(y, u, v, w, h, w, w / 2, 1, 0, targetAspectRatio = 16f / 9f)
+        assertEquals(640, tLand.rotatedWidth)
+        assertEquals(360, tLand.rotatedHeight)
+        assertEquals(640, tLand.scaledWidth)
+        assertEquals(360, tLand.scaledHeight)
+        assertEquals(0, tLand.padX)
+        assertEquals(140, tLand.padY)
+
+        // First active row (dy=140 -> sy=60) and last active row (dy=499 -> sy=419) must both be bright
+        val landBuf = prepLand.outputBuffer
+        val topActiveR = landBuf.get((140 * 640 + 320) * 3).toInt() and 0xFF
+        val botActiveR = landBuf.get((499 * 640 + 320) * 3).toInt() and 0xFF
+        val topPadR = landBuf.get((139 * 640 + 320) * 3).toInt() and 0xFF
+        assertTrue("Expected bright top edge of 16:9 crop, got $topActiveR", topActiveR > 230)
+        assertTrue("Expected bright bottom edge of 16:9 crop, got $botActiveR", botActiveR > 230)
+        assertEquals(114, topPadR)
+
+        // Portrait (rot=90): rotated to 360x640 centered horizontally (padX=140..500)
+        val prepPort = YuvLetterboxPreprocessor(640, TensorInputFormat.UINT8)
+        val tPort = prepPort.process(y, u, v, w, h, w, w / 2, 1, 90, targetAspectRatio = 16f / 9f)
+        assertEquals(360, tPort.rotatedWidth)
+        assertEquals(640, tPort.rotatedHeight)
+        assertEquals(140, tPort.padX)
+        assertEquals(0, tPort.padY)
+    }
 }

@@ -15,7 +15,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -27,6 +26,7 @@ import com.bajajauto.roadsense.vision.VisionFrameResult
 import com.bajajauto.roadsense.vision.VisionInputSource
 import com.bajajauto.roadsense.vision.VisionThermalMode
 import com.bajajauto.roadsense.vision.tracking.VisionTrackStatus
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
@@ -138,13 +138,14 @@ fun VisionDetectionOverlay(
             drawClockNs.longValue = 0L
             return@LaunchedEffect
         }
+        // Cap box interpolation redraws at ~20 Hz (45 ms) instead of 60 FPS withFrameNanos
+        // to eliminate HWUI vs YOLOv8n OpenCL contention on dual-core mobile GPUs (Mali-G52).
         while (isActive) {
-            withFrameNanos {
-                val res = visionResultState.value
-                val hasMovingTracks = res != null && res.tracks.any { it.status != VisionTrackStatus.TENTATIVE }
-                if (hasMovingTracks) {
-                    drawClockNs.longValue = SystemClock.elapsedRealtimeNanos()
-                }
+            delay(45L)
+            val res = visionResultState.value
+            val hasMovingTracks = res != null && res.tracks.any { it.status != VisionTrackStatus.TENTATIVE }
+            if (hasMovingTracks) {
+                drawClockNs.longValue = SystemClock.elapsedRealtimeNanos()
             }
         }
     }

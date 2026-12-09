@@ -132,6 +132,7 @@ class VisionPipelineController(
     private var currentFps = 0f
     private var lastBenchSnapshotEmitNs = 0L
     private var lastHealthLogNs = 0L
+    private var lastHeightUiUpdateNs = 0L
 
     private val suiteCancelled = AtomicBoolean(false)
     private var suiteThread: Thread? = null
@@ -632,6 +633,10 @@ class VisionPipelineController(
                         if (ms == Long.MAX_VALUE) Long.MAX_VALUE else ms * 1_000_000L
                     },
                     isPausedProvider = { isPipelineSoftPaused() },
+                    targetAspectProvider = {
+                        val res = cameraEngine.selectedResolution.value
+                        if (res.height > 0) res.width.toFloat() / res.height.toFloat() else 0f
+                    },
                     onFrameReady = { scratch ->
                         handler.post { processFrameOnInferThread(scratch) }
                     }
@@ -660,6 +665,7 @@ class VisionPipelineController(
             fpsWindowFrames = 0
             currentFps = 0f
             lastHealthLogNs = 0L
+            lastHeightUiUpdateNs = 0L
 
             _uiState.update {
                 it.copy(
@@ -689,6 +695,9 @@ class VisionPipelineController(
                 val nextDetector = TfliteVisionDetector(context, model, delegate)
                 nextDetector.load()
                 detector = nextDetector
+                // Discard initial frames dropped during OpenCL shader compilation / model load warmup
+                // so dBusy reflects steady-state runtime saturation cleanly.
+                frameTap?.resetDroppedCounter()
                 fpsWindowStartNs = 0L
                 fpsWindowFrames = 0
                 currentFps = 0f
@@ -893,17 +902,18 @@ class VisionPipelineController(
                 liveRollDeg = effRollDeg
             )
             _latestResult.value = result
-            val needUiUpdate = curState.confirmedTrackCount != confirmedCount ||
-                kotlin.math.abs(curState.estimatedHeightM - effHeightM) >= 0.03f ||
-                kotlin.math.abs(curState.livePitchDeg - effPitchDeg) >= 0.5f ||
-                kotlin.math.abs(curState.liveRollDeg - effRollDeg) >= 0.5f
+            val heightChangedSignificantly =
+                kotlin.math.abs(curState.estimatedHeightM - effHeightM) >= 0.05f &&
+                    (nowNs - lastHeightUiUpdateNs) >= 1_000_000_000L
+            val needUiUpdate = curState.confirmedTrackCount != confirmedCount || heightChangedSignificantly
             if (needUiUpdate) {
+                if (heightChangedSignificantly) {
+                    lastHeightUiUpdateNs = nowNs
+                }
                 _uiState.update {
                     it.copy(
                         confirmedTrackCount = confirmedCount,
-                        estimatedHeightM = effHeightM,
-                        livePitchDeg = effPitchDeg,
-                        liveRollDeg = effRollDeg
+                        estimatedHeightM = if (heightChangedSignificantly) effHeightM else it.estimatedHeightM
                     )
                 }
             }

@@ -715,8 +715,20 @@ class CameraEngine(private val context: Context) {
             val hwLevel = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val yuvSizes = map?.getOutputSizes(ImageFormat.YUV_420_888) ?: emptyArray()
+            val previewRes = _selectedResolution.value
+            val previewAspect = if (previewRes.height > 0) previewRes.width.toFloat() / previewRes.height.toFloat() else (targetWidth.toFloat() / targetHeight.toFloat())
             val exact = yuvSizes.firstOrNull { it.width == targetWidth && it.height == targetHeight }
+            val sameAspect = yuvSizes
+                .filter { size ->
+                    size.width in 320..960 &&
+                        size.height in 240..540 &&
+                        kotlin.math.abs((size.width.toFloat() / size.height.toFloat()) - previewAspect) < 0.05f
+                }
+                .minByOrNull {
+                    kotlin.math.abs(it.width - targetWidth) + kotlin.math.abs(it.height - targetHeight)
+                }
             val chosen = exact
+                ?: sameAspect
                 ?: yuvSizes
                     .filter { it.width in 320..720 && it.height in 240..540 }
                     .minByOrNull {

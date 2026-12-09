@@ -23,6 +23,7 @@ class VisionFrameTap(
     private val rotationProvider: () -> Int,
     private val minIntervalNsProvider: () -> Long,
     private val isPausedProvider: () -> Boolean,
+    private val targetAspectProvider: () -> Float = { 0f },
     private val onFrameReady: (YuvFrameScratchBuffer) -> Unit
 ) {
     companion object {
@@ -104,7 +105,14 @@ class VisionFrameTap(
                     droppedPausedCounter.incrementAndGet()
                     return@setOnImageAvailableListener
                 }
-                if (lastDispatchedNs != 0L && (tsNs - lastDispatchedNs) < minIntervalNs) {
+                // Allow 5 ms Camera2 HAL timestamp jitter tolerance for >=50 ms target intervals
+                // so a 99.4 ms 3-frame gap isn't pushed out to 133 ms (7.5 FPS), while 66.7 ms still skips.
+                val effectiveMinIntervalNs = if (minIntervalNs >= 50_000_000L) {
+                    minIntervalNs - 5_000_000L
+                } else {
+                    minIntervalNs
+                }
+                if (lastDispatchedNs != 0L && (tsNs - lastDispatchedNs) < effectiveMinIntervalNs) {
                     droppedCadenceCounter.incrementAndGet()
                     return@setOnImageAvailableListener
                 }
@@ -176,6 +184,7 @@ class VisionFrameTap(
         scratchBuffer.uvPixelStride = planes[1].pixelStride
         scratchBuffer.timestampNs = timestampNs
         scratchBuffer.rotationDeg = rotationProvider()
+        scratchBuffer.targetAspectRatio = targetAspectProvider()
     }
 
     fun stop() {

@@ -100,6 +100,8 @@ object CameraIntrinsicsProvider {
             val physicalSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
             val focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
             val focalMm = focalLengths?.firstOrNull() ?: 3.58f
+            val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            val isFrontCamera = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
 
             // 1. Hardware-calibrated intrinsics [fx, fy, cx, cy, skew] if supported (e.g. FULL / LOGICAL)
             if (lensCalib != null && lensCalib.size >= 4 && activeArray != null && activeArray.width() > 0 && activeArray.height() > 0) {
@@ -121,11 +123,26 @@ object CameraIntrinsicsProvider {
                 val cxStream = (lensCalib[2] - cropX) * scaleToStream
                 val cyStream = (lensCalib[3] - cropY) * scaleToStream
 
-                // Scale stream intrinsics into on-screen Viewport FIT coordinates
-                val fxScreen = fxStream * geo.scale
-                val fyScreen = fyStream * geo.scale
-                val cxScreen = cxStream * geo.scale + geo.offsetX
-                val cyScreen = cyStream * geo.scale + geo.offsetY
+                val effectiveRotDeg = computeEffectiveSensorRotationDeg(
+                    sensorOrientation = sensorOrientation,
+                    displayRotation = displayRotation,
+                    isFrontFacing = isFrontCamera
+                )
+                val (fxDisp, fyDisp, cxDisp, cyDisp) = orientStreamIntrinsics(
+                    fxStream = fxStream,
+                    fyStream = fyStream,
+                    cxStream = cxStream,
+                    cyStream = cyStream,
+                    streamWidth = safeStreamW.toFloat(),
+                    streamHeight = safeStreamH.toFloat(),
+                    effectiveRotationDeg = effectiveRotDeg
+                )
+
+                // Scale display-oriented intrinsics into on-screen Viewport FIT coordinates
+                val fxScreen = fxDisp * geo.scale
+                val fyScreen = fyDisp * geo.scale
+                val cxScreen = cxDisp * geo.scale + geo.offsetX
+                val cyScreen = cyDisp * geo.scale + geo.offsetY
 
                 val hfov = (2.0 * atan((geo.videoWidth / (2.0 * fxScreen))) * 180.0 / Math.PI).toFloat()
                 val vfov = (2.0 * atan((geo.videoHeight / (2.0 * fyScreen))) * 180.0 / Math.PI).toFloat()
@@ -165,8 +182,8 @@ object CameraIntrinsicsProvider {
 
                 val fxScreen = baseFocalStreamPx * geo.scale
                 val fyScreen = baseFocalStreamPx * geo.scale // Physically square pixels
-                val cxScreen = (safeStreamW / 2f) * geo.scale + geo.offsetX
-                val cyScreen = (safeStreamH / 2f) * geo.scale + geo.offsetY
+                val cxScreen = geo.offsetX + geo.videoWidth * 0.5f
+                val cyScreen = geo.offsetY + geo.videoHeight * 0.5f
 
                 val hfov = (2.0 * atan((geo.videoWidth / (2.0 * fxScreen))) * 180.0 / Math.PI).toFloat()
                 val vfov = (2.0 * atan((geo.videoHeight / (2.0 * fyScreen))) * 180.0 / Math.PI).toFloat()
@@ -218,8 +235,8 @@ object CameraIntrinsicsProvider {
 
         val fxScreen = fxStream * geo.scale
         val fyScreen = fyStream * geo.scale
-        val cxScreen = (streamWidth / 2f) * geo.scale + geo.offsetX
-        val cyScreen = (streamHeight / 2f) * geo.scale + geo.offsetY
+        val cxScreen = geo.offsetX + geo.videoWidth * 0.5f
+        val cyScreen = geo.offsetY + geo.videoHeight * 0.5f
 
         val vfov = (2.0 * atan((geo.videoHeight / (2.0 * fyScreen))) * 180.0 / Math.PI).toFloat()
 
@@ -366,5 +383,72 @@ object CameraIntrinsicsProvider {
             videoWidth = safeStreamW.toFloat(),
             videoHeight = safeStreamH.toFloat()
         )
+    }
+
+    internal data class OrientedIntrinsics(
+        val fx: Float,
+        val fy: Float,
+        val cx: Float,
+        val cy: Float
+    )
+
+    internal fun computeEffectiveSensorRotationDeg(
+        sensorOrientation: Int,
+        displayRotation: Int,
+        isFrontFacing: Boolean
+    ): Int {
+        val rotDeg = when (displayRotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        return if (isFrontFacing) {
+            (sensorOrientation + rotDeg) % 360
+        } else {
+            (sensorOrientation - rotDeg + 360) % 360
+        }
+    }
+
+    /**
+     * Rotates landscape stream-buffer intrinsics `(fx, fy, cx, cy)` into display-oriented
+     * video coordinates matching SurfaceFlinger / [CameraViewportTransform] (Portrait vs Landscape).
+     */
+    internal fun orientStreamIntrinsics(
+        fxStream: Float,
+        fyStream: Float,
+        cxStream: Float,
+        cyStream: Float,
+        streamWidth: Float,
+        streamHeight: Float,
+        effectiveRotationDeg: Int
+    ): OrientedIntrinsics {
+        val normRot = ((effectiveRotationDeg % 360) + 360) % 360
+        return when (normRot) {
+            90 -> OrientedIntrinsics(
+                fx = fyStream,
+                fy = fxStream,
+                cx = streamHeight - cyStream,
+                cy = cxStream
+            )
+            180 -> OrientedIntrinsics(
+                fx = fxStream,
+                fy = fyStream,
+                cx = streamWidth - cxStream,
+                cy = streamHeight - cyStream
+            )
+            270 -> OrientedIntrinsics(
+                fx = fyStream,
+                fy = fxStream,
+                cx = cyStream,
+                cy = streamWidth - cxStream
+            )
+            else -> OrientedIntrinsics(
+                fx = fxStream,
+                fy = fyStream,
+                cx = cxStream,
+                cy = cyStream
+            )
+        }
     }
 }

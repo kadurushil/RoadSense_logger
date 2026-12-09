@@ -30,6 +30,8 @@ class YuvFrameScratchBuffer(initialCapacityBytes: Int = 640 * 360) {
     var uvPixelStride: Int = 1
     var timestampNs: Long = 0L
     var rotationDeg: Int = 0
+    /** Target preview stream aspect ratio (landscape width/height, e.g. 16/9 = 1.778f); 0f = no crop. */
+    var targetAspectRatio: Float = 0f
 
     fun ensureCapacity(yLen: Int, uLen: Int, vLen: Int) {
         if (yBytes.size < yLen) yBytes = ByteArray(yLen)
@@ -104,6 +106,7 @@ class YuvLetterboxPreprocessor(
     private var cachedYStride = -1
     private var cachedUvStride = -1
     private var cachedUvPixStride = -1
+    private var cachedTargetAspect = -1f
     private var cachedTransform = LetterboxTransform(inputSize, inputSize, inputSize, inputSize, inputSize, 0, 0)
 
     init {
@@ -124,7 +127,12 @@ class YuvLetterboxPreprocessor(
         padRowFloats = if (inputFormat == TensorInputFormat.FLOAT32) FloatArray(inputSize * 3) { padFloat } else FloatArray(0)
     }
 
-    fun computeTransform(srcWidth: Int, srcHeight: Int, rotationDeg: Int): LetterboxTransform {
+    fun computeTransform(
+        srcWidth: Int,
+        srcHeight: Int,
+        rotationDeg: Int,
+        targetAspectRatio: Float = 0f
+    ): LetterboxTransform {
         return ensureCoordinateMaps(
             srcWidth = srcWidth,
             srcHeight = srcHeight,
@@ -132,6 +140,7 @@ class YuvLetterboxPreprocessor(
             uvRowStride = srcWidth / 2,
             uvPixelStride = 1,
             rotationDeg = rotationDeg,
+            targetAspectRatio = targetAspectRatio,
             updateStrides = false
         )
     }
@@ -143,10 +152,14 @@ class YuvLetterboxPreprocessor(
         uvRowStride: Int,
         uvPixelStride: Int,
         rotationDeg: Int,
+        targetAspectRatio: Float,
         updateStrides: Boolean
     ): LetterboxTransform {
         val normRot = ((rotationDeg % 360) + 360) % 360
-        val geomChanged = srcWidth != cachedSrcW || srcHeight != cachedSrcH || normRot != cachedRot
+        val geomChanged = srcWidth != cachedSrcW ||
+            srcHeight != cachedSrcH ||
+            normRot != cachedRot ||
+            kotlin.math.abs(targetAspectRatio - cachedTargetAspect) > 1e-4f
         val stridesChanged = updateStrides && (
             yRowStride != cachedYStride ||
                 uvRowStride != cachedUvStride ||
@@ -157,8 +170,34 @@ class YuvLetterboxPreprocessor(
             return cachedTransform
         }
 
-        val rotW = if (normRot == 90 || normRot == 270) srcHeight else srcWidth
-        val rotH = if (normRot == 90 || normRot == 270) srcWidth else srcHeight
+        // Center-crop raw sensor/YUV stream to match Camera2 Preview aspect ratio (e.g. 4:3 640x480 -> 16:9 640x360)
+        // so YOLO boxes and IPM rays match the on-screen Preview FOV 1:1 in both Portrait and Landscape.
+        val cropW: Int
+        val cropH: Int
+        val cropX: Int
+        val cropY: Int
+        val srcAspect = if (srcHeight > 0) srcWidth.toFloat() / srcHeight.toFloat() else 0f
+        if (targetAspectRatio > 0.1f && srcAspect > 0.1f && kotlin.math.abs(srcAspect - targetAspectRatio) > 0.02f) {
+            if (srcAspect < targetAspectRatio) {
+                cropW = srcWidth
+                cropH = ((srcWidth / targetAspectRatio).roundToInt() and 1.inv()).coerceIn(2, srcHeight)
+                cropX = 0
+                cropY = ((srcHeight - cropH) / 2) and 1.inv()
+            } else {
+                cropH = srcHeight
+                cropW = ((srcHeight * targetAspectRatio).roundToInt() and 1.inv()).coerceIn(2, srcWidth)
+                cropX = ((srcWidth - cropW) / 2) and 1.inv()
+                cropY = 0
+            }
+        } else {
+            cropW = srcWidth
+            cropH = srcHeight
+            cropX = 0
+            cropY = 0
+        }
+
+        val rotW = if (normRot == 90 || normRot == 270) cropH else cropW
+        val rotH = if (normRot == 90 || normRot == 270) cropW else cropH
 
         val scale = min(inputSize / rotW.toFloat(), inputSize / rotH.toFloat())
         val scaledW = (rotW * scale).roundToInt().coerceIn(1, inputSize)
@@ -185,30 +224,37 @@ class YuvLetterboxPreprocessor(
 
         when (normRot) {
             0 -> {
-                for (dy in 0 until inputSize) syRow0or180[dy] = ryMap[dy]
+                for (dy in 0 until inputSize) {
+                    val ry = ryMap[dy]
+                    syRow0or180[dy] = if (ry >= 0) cropY + ry else -1
+                }
                 for (dx in 0 until inputSize) {
                     val rx = rxMap[dx]
-                    sxCol0or180[dx] = rx
-                    uvXCol0or180[dx] = if (rx >= 0) (rx shr 1) * uvPixelStride else 0
+                    val sx = if (rx >= 0) cropX + rx else -1
+                    sxCol0or180[dx] = sx
+                    uvXCol0or180[dx] = if (sx >= 0) (sx shr 1) * uvPixelStride else 0
                 }
             }
             180 -> {
                 for (dy in 0 until inputSize) {
                     val ry = ryMap[dy]
-                    syRow0or180[dy] = if (ry >= 0) (srcHeight - 1 - ry) else -1
+                    syRow0or180[dy] = if (ry >= 0) (cropY + cropH - 1 - ry) else -1
                 }
                 for (dx in 0 until inputSize) {
                     val rx = rxMap[dx]
-                    val sx = if (rx >= 0) (srcWidth - 1 - rx) else -1
+                    val sx = if (rx >= 0) (cropX + cropW - 1 - rx) else -1
                     sxCol0or180[dx] = sx
                     uvXCol0or180[dx] = if (sx >= 0) (sx shr 1) * uvPixelStride else 0
                 }
             }
             90 -> {
-                for (dy in 0 until inputSize) sxRow90or270[dy] = ryMap[dy]
+                for (dy in 0 until inputSize) {
+                    val ry = ryMap[dy]
+                    sxRow90or270[dy] = if (ry >= 0) cropX + ry else -1
+                }
                 for (dx in 0 until inputSize) {
                     val rx = rxMap[dx]
-                    val sy = if (rx >= 0) (srcHeight - 1 - rx) else -1
+                    val sy = if (rx >= 0) (cropY + cropH - 1 - rx) else -1
                     yColOff90or270[dx] = if (sy >= 0) sy * yRowStride else 0
                     uvColOff90or270[dx] = if (sy >= 0) (sy shr 1) * uvRowStride else 0
                 }
@@ -216,10 +262,11 @@ class YuvLetterboxPreprocessor(
             else -> { // 270
                 for (dy in 0 until inputSize) {
                     val ry = ryMap[dy]
-                    sxRow90or270[dy] = if (ry >= 0) (srcWidth - 1 - ry) else -1
+                    sxRow90or270[dy] = if (ry >= 0) (cropX + cropW - 1 - ry) else -1
                 }
                 for (dx in 0 until inputSize) {
-                    val sy = rxMap[dx]
+                    val rx = rxMap[dx]
+                    val sy = if (rx >= 0) cropY + rx else -1
                     yColOff90or270[dx] = if (sy >= 0) sy * yRowStride else 0
                     uvColOff90or270[dx] = if (sy >= 0) (sy shr 1) * uvRowStride else 0
                 }
@@ -229,6 +276,7 @@ class YuvLetterboxPreprocessor(
         cachedSrcW = srcWidth
         cachedSrcH = srcHeight
         cachedRot = normRot
+        cachedTargetAspect = targetAspectRatio
         if (updateStrides) {
             cachedYStride = yRowStride
             cachedUvStride = uvRowStride
@@ -256,7 +304,8 @@ class YuvLetterboxPreprocessor(
             yRowStride = scratch.yRowStride,
             uvRowStride = scratch.uvRowStride,
             uvPixelStride = scratch.uvPixelStride,
-            rotationDeg = scratch.rotationDeg
+            rotationDeg = scratch.rotationDeg,
+            targetAspectRatio = scratch.targetAspectRatio
         )
     }
 
@@ -269,7 +318,8 @@ class YuvLetterboxPreprocessor(
         yRowStride: Int,
         uvRowStride: Int,
         uvPixelStride: Int,
-        rotationDeg: Int
+        rotationDeg: Int,
+        targetAspectRatio: Float = 0f
     ): LetterboxTransform {
         val normRot = ((rotationDeg % 360) + 360) % 360
         val transform = ensureCoordinateMaps(
@@ -279,6 +329,7 @@ class YuvLetterboxPreprocessor(
             uvRowStride = uvRowStride,
             uvPixelStride = uvPixelStride,
             rotationDeg = normRot,
+            targetAspectRatio = targetAspectRatio,
             updateStrides = true
         )
 

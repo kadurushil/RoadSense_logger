@@ -55,8 +55,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bajajauto.roadsense.ui.RadarViewModel
+import com.bajajauto.roadsense.ui.components.IsolatedVisionDetectionOverlay
 import com.bajajauto.roadsense.ui.components.ReplayVideoCanvas
-import com.bajajauto.roadsense.ui.components.VisionDetectionOverlay
 import com.bajajauto.roadsense.ui.components.bindPersistentCameraViewport
 import com.bajajauto.roadsense.vision.VisionBenchmarkResult
 import com.bajajauto.roadsense.vision.HandheldHeightPreset
@@ -80,8 +80,6 @@ fun VisionDashboardCard(
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     val visionState by viewModel.visionUiState.collectAsState()
-    val visionResultState = viewModel.latestVisionResult.collectAsState()
-    val replayBitmapState = viewModel.visionReplayBitmap.collectAsState()
     val selectedRes by viewModel.selectedResolution.collectAsState()
     val isPreviewMutedByUser by viewModel.isCameraPreviewMuted.collectAsState()
     val isCameraFullScreen by viewModel.isCameraFullScreen.collectAsState()
@@ -136,13 +134,15 @@ fun VisionDashboardCard(
                         modifier = Modifier
                             .aspectRatio(16f / 9f)
                     ) {
-                        ReplayVideoCanvas(
-                            bitmapState = replayBitmapState,
+                        IsolatedReplayVideoCanvas(
+                            viewModel = viewModel,
                             modifier = Modifier.fillMaxSize()
                         )
-                        VisionDetectionOverlay(
-                            visionResultState = visionResultState,
-                            isVisionEnabled = visionState.isEnabled,
+                        IsolatedVisionDetectionOverlay(
+                            viewModel = viewModel,
+                            showHudPill = true,
+                            compactHud = false,
+                            liveCameraOnly = false,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -158,9 +158,11 @@ fun VisionDashboardCard(
                             )
                     ) {
                         Spacer(modifier = Modifier.fillMaxSize())
-                        VisionDetectionOverlay(
-                            visionResultState = visionResultState,
-                            isVisionEnabled = visionState.isEnabled,
+                        IsolatedVisionDetectionOverlay(
+                            viewModel = viewModel,
+                            showHudPill = true,
+                            compactHud = false,
+                            liveCameraOnly = false,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -223,20 +225,24 @@ fun VisionDashboardCard(
                     contentAlignment = Alignment.Center
                 ) {
                     if (isReplayMode) {
-                        ReplayVideoCanvas(
-                            bitmapState = replayBitmapState,
+                        IsolatedReplayVideoCanvas(
+                            viewModel = viewModel,
                             modifier = Modifier.fillMaxSize()
                         )
-                        VisionDetectionOverlay(
-                            visionResultState = visionResultState,
-                            isVisionEnabled = visionState.isEnabled,
+                        IsolatedVisionDetectionOverlay(
+                            viewModel = viewModel,
+                            showHudPill = true,
+                            compactHud = false,
+                            liveCameraOnly = false,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else if (shouldRenderPreview) {
                         Spacer(modifier = Modifier.fillMaxSize())
-                        VisionDetectionOverlay(
-                            visionResultState = visionResultState,
-                            isVisionEnabled = visionState.isEnabled,
+                        IsolatedVisionDetectionOverlay(
+                            viewModel = viewModel,
+                            showHudPill = true,
+                            compactHud = false,
+                            liveCameraOnly = false,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -559,17 +565,11 @@ private fun VisionControlsColumn(
                     modifier = Modifier.weight(1f)
                 )
                 if (visionState.extrinsicsMode == VisionExtrinsicsMode.HANDHELD_DYNAMIC) {
-                    Text(
-                        text = String.format(
-                            Locale.US,
-                            "H≈%.2fm • P %+.1f°",
-                            visionState.estimatedHeightM,
-                            visionState.livePitchDeg
-                        ),
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        softWrap = false
+                    VisionHandheldStatusBadge(
+                        viewModel = viewModel,
+                        fallbackHeightM = visionState.estimatedHeightM,
+                        fallbackPitchDeg = visionState.livePitchDeg,
+                        isVisionEnabled = visionState.isEnabled
                     )
                 }
             }
@@ -1012,4 +1012,56 @@ private fun VisionPreviewPlaceholder(
             }
         }
     }
+}
+
+@Composable
+private fun IsolatedReplayVideoCanvas(
+    viewModel: RadarViewModel,
+    modifier: Modifier = Modifier
+) {
+    val replayBitmapState = viewModel.visionReplayBitmap.collectAsState()
+    ReplayVideoCanvas(
+        bitmapState = replayBitmapState,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun VisionHandheldStatusBadge(
+    viewModel: RadarViewModel,
+    fallbackHeightM: Float,
+    fallbackPitchDeg: Float,
+    isVisionEnabled: Boolean
+) {
+    // Isolate live Handheld H/P readout to a 2 Hz leaf composable so 10 Hz inference frames
+    // never force VisionControlsColumn or VisionDashboardCard recomposition.
+    var latest by remember { mutableStateOf<com.bajajauto.roadsense.vision.VisionFrameResult?>(null) }
+    androidx.compose.runtime.LaunchedEffect(viewModel, isVisionEnabled) {
+        if (!isVisionEnabled) {
+            latest = null
+            return@LaunchedEffect
+        }
+        var lastEmitMs = 0L
+        viewModel.latestVisionResult.collect { frame ->
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (frame == null || (nowMs - lastEmitMs) >= 500L) {
+                lastEmitMs = nowMs
+                latest = frame
+            }
+        }
+    }
+    val heightM = latest?.estimatedHeightM?.takeIf { it > 0f } ?: fallbackHeightM
+    val pitchDeg = latest?.livePitchDeg ?: fallbackPitchDeg
+    Text(
+        text = String.format(
+            Locale.US,
+            "H≈%.2fm • P %+.1f°",
+            heightM,
+            pitchDeg
+        ),
+        fontSize = 10.sp,
+        fontFamily = FontFamily.Monospace,
+        maxLines = 1,
+        softWrap = false
+    )
 }
