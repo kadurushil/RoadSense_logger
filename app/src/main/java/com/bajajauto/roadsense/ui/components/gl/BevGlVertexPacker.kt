@@ -47,6 +47,7 @@ class BevGlVertexPacker(
         const val COLOR_ID_REC = 1f
         const val COLOR_ID_STAT = 2f
 
+        const val STYLE_TRACK_STATIONARY = -2f
         const val STYLE_CLUSTER = -1f
         const val STYLE_TRACK_DEFAULT = 0f
         const val STYLE_TRACK_ACC = 1f
@@ -314,7 +315,8 @@ class BevGlVertexPacker(
         hideOutliers: Boolean = false,
         showRoadLanes: Boolean = false,
         flipZ: Boolean = false,
-        visionTracks: List<VisionTrackedObject> = emptyList()
+        visionTracks: List<VisionTrackedObject> = emptyList(),
+        confirmedTracksOnly: Boolean = false
     ) {
         resetCounts()
         val effectiveDecayFrames = decayFrameCount.coerceIn(1, MAX_TRAIL_FRAMES)
@@ -431,7 +433,7 @@ class BevGlVertexPacker(
 
         // 5. Tracked Targets (TLV Type 3) + ADAS FCW/ACC highlighting (TLV Type 6)
         if (showTracks && frame != null) {
-            val packedMatch = BevTrackAssociator.matchPacked(frame)
+            val packedMatch = BevTrackAssociator.matchPacked(frame, confirmedTracksOnly)
             val matchedFcwIndex = BevTrackAssociator.unpackFcwIndex(packedMatch)
             val matchedAccIndex = BevTrackAssociator.unpackAccIndex(packedMatch)
             val fcwAlert = frame.canOutputs?.fcw
@@ -439,6 +441,7 @@ class BevGlVertexPacker(
 
             for (idx in tracks.indices) {
                 val track = tracks[idx]
+                if (confirmedTracksOnly && !track.isConfirmedOrCoasted) continue
                 val tx = originX + track.x * scale
                 val ty = originY - track.y * scale
                 if (ty in 0f..originY && tx in 0f..w) {
@@ -453,6 +456,7 @@ class BevGlVertexPacker(
                     val style = when {
                         isFcw -> STYLE_TRACK_FCW
                         isAcc -> STYLE_TRACK_ACC
+                        track.isStationary -> STYLE_TRACK_STATIONARY
                         else -> STYLE_TRACK_DEFAULT
                     }
                     ringsPool.put4(tx, ty, outerExtent, style)
@@ -468,6 +472,7 @@ class BevGlVertexPacker(
                         when {
                             isFcw -> { vr = 1.0f; vg = 0x52 / 255f; vb = 0x52 / 255f }
                             isAcc -> { vr = 0x80 / 255f; vg = 0xD8 / 255f; vb = 1.0f }
+                            track.isStationary -> { vr = 0.506f; vg = 0.780f; vb = 0.518f }
                             else -> { vr = 1.0f; vg = 0xD5 / 255f; vb = 0x4F / 255f }
                         }
                         val theta = atan2(vyPx, vxPx)
@@ -496,7 +501,7 @@ class BevGlVertexPacker(
                         }
                     }
 
-                    appendTrackLabel(track.tid, isFcw, isAcc, tx, ty - trackRadius - 6f, atlas)
+                    appendTrackLabel(track.tid, isFcw, isAcc, track.isStationary, tx, ty - trackRadius - 6f, atlas)
                 }
             }
 
@@ -561,7 +566,11 @@ class BevGlVertexPacker(
         hideOutliers: Boolean = false,
         showRoadLanes: Boolean = true,
         flipZ: Boolean = false,
-        visionTracks: List<VisionTrackedObject> = emptyList()
+        visionTracks: List<VisionTrackedObject> = emptyList(),
+        visionRelCamSin: Float = 0f,
+        visionRelCamCos: Float = 1f,
+        trackOrientationMode: BevTrackOrientationMode = BevTrackOrientationMode.VELOCITY,
+        confirmedTracksOnly: Boolean = false
     ) {
         resetCounts()
         val effectiveDecayFrames = decayFrameCount.coerceIn(1, MAX_TRAIL_FRAMES)
@@ -575,17 +584,15 @@ class BevGlVertexPacker(
         val resolvedColorMode = colorMode.resolveForView(is3d = true)
         val shaderScheme = BevPanelColorizer.resolveShaderScheme(resolvedColorMode, colorMap)
 
-        // 1. 3D Ground Plane Quad (z = 0)
+        // 1. Full 360° Ground Plane Quad (z = 0)
         if (showGrid) {
             val extent = maxRangeMeters * 1.35f
-            val minY = -maxRangeMeters * 0.30f
-            val maxY = maxRangeMeters * 1.35f
-            grid3dPool.put2(-extent, minY)
-            grid3dPool.put2(extent, minY)
-            grid3dPool.put2(extent, maxY)
-            grid3dPool.put2(-extent, minY)
-            grid3dPool.put2(extent, maxY)
-            grid3dPool.put2(-extent, maxY)
+            grid3dPool.put2(-extent, -extent)
+            grid3dPool.put2(extent, -extent)
+            grid3dPool.put2(extent, extent)
+            grid3dPool.put2(-extent, -extent)
+            grid3dPool.put2(extent, extent)
+            grid3dPool.put2(-extent, extent)
             grid3dVertexCount = 6
 
             // Project ground range ring labels along centerline (x = 0, y = ringDist, z = 0.2 m)
@@ -690,7 +697,7 @@ class BevGlVertexPacker(
 
         // 5. 3D Tracked Targets (TLV 3) + ADAS FCW/ACC 3D Bounding Boxes & Billboard Labels
         if (showTracks && frame != null) {
-            val packedMatch = BevTrackAssociator.matchPacked(frame)
+            val packedMatch = BevTrackAssociator.matchPacked(frame, confirmedTracksOnly)
             val matchedFcwIndex = BevTrackAssociator.unpackFcwIndex(packedMatch)
             val matchedAccIndex = BevTrackAssociator.unpackAccIndex(packedMatch)
             val fcwAlert = frame.canOutputs?.fcw
@@ -698,6 +705,7 @@ class BevGlVertexPacker(
 
             for (idx in tracks.indices) {
                 val track = tracks[idx]
+                if (confirmedTracksOnly && !track.isConfirmedOrCoasted) continue
                 val isFcw = idx == matchedFcwIndex
                 val isAcc = idx == matchedAccIndex
                 // Firmware TLV 3 sends majorSize/minorSize as semi-axes (length = 2*major, width = 2*minor);
@@ -705,23 +713,34 @@ class BevGlVertexPacker(
                 val halfW = (if (track.minorSize > 0.2f) track.minorSize else 0.40f).coerceIn(0.40f, 3.0f)
                 val halfL = (if (track.majorSize > 0.2f) track.majorSize else 0.75f).coerceIn(0.75f, 8.0f)
                 val boxH = if (isFcw || isAcc) 1.75f else 1.50f
-                // Radar heading is clockwise positive in (+X right, +Y forward); right-handed Z-up CCW needs -orientationDeg
-                val yawRad = (-track.orientationDeg * PI / 180.0).toFloat()
+                // Radar heading: Velocity-aligned (above 0.6 m/s, 0° when slow/stationary), Fixed parallel (0°),
+                // or Raw UART orientationDeg (clockwise positive -> -deg for right-handed Z-up CCW).
+                val yawRad = when (trackOrientationMode) {
+                    BevTrackOrientationMode.FIXED -> 0f
+                    BevTrackOrientationMode.VELOCITY -> {
+                        val speedMps = hypot(track.vx, track.vy)
+                        if (speedMps >= 0.6f) atan2(-track.vx, track.vy) else 0f
+                    }
+                    BevTrackOrientationMode.UART -> (-track.orientationDeg * PI / 180.0).toFloat()
+                }
 
                 val r: Float; val g: Float; val b: Float
                 when {
-                    isFcw -> { r = 1.0f; g = 0.090f; b = 0.267f } // #FF1744
-                    isAcc -> { r = 0.0f; g = 0.898f; b = 1.0f }   // #00E5FF
-                    else -> { r = 1.0f; g = 0.702f; b = 0.0f }    // #FFB300
+                    isFcw -> { r = 1.0f; g = 0.090f; b = 0.267f }         // #FF1744
+                    isAcc -> { r = 0.0f; g = 0.898f; b = 1.0f }           // #00E5FF
+                    track.isStationary -> { r = 0.298f; g = 0.686f; b = 0.314f } // #4CAF50 Stationary foliage/wall
+                    else -> { r = 1.0f; g = 0.702f; b = 0.0f }            // #FFB300 Moving vehicle track
                 }
 
                 // Translucent ground footprint quad + crisp 12-edge 3D wireframe box
-                pushFilledFootprint3D(track.x, track.y, 0.05f, halfW, halfL, yawRad, r, g, b, if (isFcw || isAcc) 0.36f else 0.24f)
-                pushWireBox3D(track.x, track.y, halfW, halfL, boxH, yawRad, r, g, b, 0.96f)
-                if (isFcw || isAcc) {
-                    // Priority outer ground halo ring
-                    pushGroundHexOutline3D(track.x, track.y, 0.09f, maxOf(halfW, halfL) + 0.65f, r, g, b, 0.80f)
+                val fpAlpha = when {
+                    isFcw || isAcc -> 0.36f
+                    track.isStationary -> 0.16f
+                    else -> 0.24f
                 }
+                val boxAlpha = if (!isFcw && !isAcc && track.isStationary) 0.85f else 0.96f
+                pushFilledFootprint3D(track.x, track.y, 0.05f, halfW, halfL, yawRad, r, g, b, fpAlpha)
+                pushWireBox3D(track.x, track.y, halfW, halfL, boxH, yawRad, r, g, b, boxAlpha)
                 trackRingCount++
 
                 // 3D Velocity Vector Arrow (0.75s lookahead)
@@ -733,6 +752,7 @@ class BevGlVertexPacker(
                     when {
                         isFcw -> { vr = 1.0f; vg = 0x52 / 255f; vb = 0x52 / 255f }
                         isAcc -> { vr = 0x80 / 255f; vg = 0xD8 / 255f; vb = 1.0f }
+                        track.isStationary -> { vr = 0.506f; vg = 0.780f; vb = 0.518f }
                         else -> { vr = 1.0f; vg = 0xD5 / 255f; vb = 0x4F / 255f }
                     }
                     val zVec = 0.35f
@@ -755,7 +775,7 @@ class BevGlVertexPacker(
 
                 // Billboard track label floating above the 3D bounding box roof
                 if (BevCameraController.projectWorldToScreen(track.x, track.y, boxH + 0.55f, mvp3d16, widthPx, heightPx, projXY)) {
-                    appendTrackLabel(track.tid, isFcw, isAcc, projXY[0], projXY[1], atlas)
+                    appendTrackLabel(track.tid, isFcw, isAcc, track.isStationary, projXY[0], projXY[1], atlas)
                 }
             }
 
@@ -783,7 +803,7 @@ class BevGlVertexPacker(
             }
         }
 
-        packVisionTracks3D(visionTracks)
+        packVisionTracks3D(visionTracks, visionRelCamSin, visionRelCamCos)
 
         finalizeCountsAndCommit()
     }
@@ -828,7 +848,12 @@ class BevGlVertexPacker(
         }
     }
 
-    private fun packVisionTracks3D(visionTracks: List<VisionTrackedObject>) {
+    private fun packVisionTracks3D(
+        visionTracks: List<VisionTrackedObject>,
+        relCamSin: Float = 0f,
+        relCamCos: Float = 1f
+    ) {
+        val boxYawRad = -kotlin.math.atan2(relCamSin.toDouble(), relCamCos.toDouble()).toFloat()
         for (idx in visionTracks.indices) {
             val trk = visionTracks[idx]
             if (trk.status == VisionTrackStatus.TENTATIVE || !trk.hasGroundProjection) continue
@@ -842,14 +867,16 @@ class BevGlVertexPacker(
                 "person" -> { halfW = 0.35f; halfL = 0.35f; boxH = 1.70f }
                 else -> { halfW = 0.90f; halfL = 2.1f; boxH = 1.45f }
             }
+            val wx = trk.xM * relCamCos + trk.yM * relCamSin
+            val wy = -trk.xM * relCamSin + trk.yM * relCamCos
             val alpha = if (trk.status == VisionTrackStatus.COASTING) 0.50f else 0.90f
             pushWireBox3D(
-                cx = trk.xM,
-                cy = trk.yM,
+                cx = wx,
+                cy = wy,
                 halfW = halfW,
                 halfL = halfL,
                 height = boxH,
-                yawRad = 0f,
+                yawRad = boxYawRad,
                 r = 0.851f,
                 g = 0.275f,
                 b = 0.937f,
@@ -1012,6 +1039,7 @@ class BevGlVertexPacker(
         tid: Int,
         isFcw: Boolean,
         isAcc: Boolean,
+        isStationary: Boolean,
         centerX: Float,
         baselineY: Float,
         atlas: BevGlyphAtlasMetrics
@@ -1027,6 +1055,7 @@ class BevGlVertexPacker(
         when {
             isFcw -> { lr = 1.0f; lg = 82f / 255f; lb = 82f / 255f }
             isAcc -> { lr = 128f / 255f; lg = 216f / 255f; lb = 1.0f }
+            isStationary -> { lr = 129f / 255f; lg = 199f / 255f; lb = 132f / 255f }
             else -> { lr = 1.0f; lg = 1.0f; lb = 1.0f }
         }
         pushCenteredText(

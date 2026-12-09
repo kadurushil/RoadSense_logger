@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -28,6 +29,7 @@ import com.bajajauto.roadsense.ui.RadarViewModel
 import com.bajajauto.roadsense.vision.VisionInputSource
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -87,12 +89,15 @@ private class InteractiveRadarGlSurfaceView(
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 ignoreDragUntilUp = true
                 val updated = cameraController.resetView()
+                onCameraReset?.invoke()
                 notifyModifiedIfChanged(updated.isModifiedFromDefault)
                 requestRender()
                 return true
             }
         }
     )
+
+    var onCameraReset: (() -> Unit)? = null
 
     private fun notifyModifiedIfChanged(isModified: Boolean) {
         if (isModified != lastReportedModified) {
@@ -212,6 +217,7 @@ fun RadarGlBevView(
     val renderer = remember(cameraController) {
         RadarGlBevRenderer(
             cameraController = cameraController,
+            imuMatrixProvider = { out9 -> viewModel.readLatestImuWorldMatrix(out9) },
             onGlInitError = onGlInitError
         )
     }
@@ -225,6 +231,7 @@ fun RadarGlBevView(
         showRawPoints = debugState.bevShowRawPoints,
         showTracks = debugState.bevShowTracks,
         is3DMode = debugState.bev3dMode,
+        isArMode = debugState.bevArMode,
         trailEnabled = debugState.bevTrailEnabled,
         pointColorMode = debugState.bevPointColorMode,
         colorMap = debugState.bevColorMap,
@@ -235,6 +242,8 @@ fun RadarGlBevView(
         showRoadLanes = debugState.bevShowRoadLanes,
         hideOutliers = debugState.bevHideOutliers,
         flipZ = debugState.bevFlipZ,
+        trackOrientationMode = debugState.bevTrackOrientationMode,
+        confirmedTracksOnly = debugState.bevConfirmedTracksOnly,
         enableTimingLog = debugState.masterDebugEnabled && debugState.canvasTimingLogs,
         enablePerfWindowLog = debugState.uiPerfProfilingLogs || debugState.masterDebugEnabled
     )
@@ -244,9 +253,21 @@ fun RadarGlBevView(
         if (cameraResetNonce > lastHandledResetNonce) {
             lastHandledResetNonce = cameraResetNonce
             cameraController.resetView()
+            renderer.notifyArRecenter()
             glViewRef.get()?.let { view ->
                 view.syncModifiedState()
                 view.requestRender()
+            }
+        }
+    }
+
+    // Drive smooth 60 FPS VSYNC redraws strictly while AR 3D motion tracking is active
+    val isArActive = debugState.bev3dMode && debugState.bevArMode
+    LaunchedEffect(isArActive) {
+        if (!isArActive) return@LaunchedEffect
+        while (isActive) {
+            withFrameNanos {
+                glViewRef.get()?.requestRender()
             }
         }
     }
@@ -343,6 +364,7 @@ fun RadarGlBevView(
                 onCameraModifiedChanged = onCameraModifiedChanged
             ).apply {
                 this.maxRangeMeters = currentConfig.maxRangeMeters
+                this.onCameraReset = { renderer.notifyArRecenter() }
                 setEGLContextClientVersion(3)
                 setEGLConfigChooser(8, 8, 8, 8, 16, 0)
                 preserveEGLContextOnPause = true

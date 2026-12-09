@@ -63,7 +63,11 @@ data class RadarTrack(
     val isStationary: Boolean = false,
     val ttcCategory: Int = 0,
     val confidencePct: Int = 100
-)
+) {
+    /** True when EKF lifecycle is Confirmed (`3`) or Coasted (`4`), excluding Free/Tentative/Dead. */
+    val isConfirmedOrCoasted: Boolean
+        get() = state == 3 || state == 4
+}
 
 /**
  * Represents a group of clustered radar reflections (TLV Type 2).

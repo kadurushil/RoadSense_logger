@@ -31,8 +31,8 @@ object BevTrackAssociator {
 
     fun unpackAccIndex(packed: Long): Int = packed.toInt()
 
-    fun match(frame: RadarFrame?): BevAdasMatch {
-        val packed = matchPacked(frame)
+    fun match(frame: RadarFrame?, confirmedOnly: Boolean = false): BevAdasMatch {
+        val packed = matchPacked(frame, confirmedOnly)
         return BevAdasMatch(
             fcwIndex = unpackFcwIndex(packed),
             accIndex = unpackAccIndex(packed)
@@ -42,7 +42,7 @@ object BevTrackAssociator {
     /**
      * Allocation-free packed `(fcwIndex, accIndex)` lookup for hot 20–30 Hz draw loops.
      */
-    fun matchPacked(frame: RadarFrame?): Long {
+    fun matchPacked(frame: RadarFrame?, confirmedOnly: Boolean = false): Long {
         if (frame == null) return pack(-1, -1)
         val tracksList = frame.tracks
         if (tracksList.isEmpty()) return pack(-1, -1)
@@ -57,6 +57,7 @@ object BevTrackAssociator {
             if (fcwTrackId > 0) {
                 for (i in tracksList.indices) {
                     val t = tracksList[i]
+                    if (confirmedOnly && !t.isConfirmedOrCoasted) continue
                     if (t.tid == fcwTrackId || t.clusterId == fcwTrackId || (t.tid % 256) == fcwTrackId) {
                         matchedFcwIndex = i
                         break
@@ -67,6 +68,7 @@ object BevTrackAssociator {
             if (matchedFcwIndex < 0 && fcwAlert.targetY > 0.5f) {
                 for (i in tracksList.indices) {
                     val t = tracksList[i]
+                    if (confirmedOnly && !t.isConfirmedOrCoasted) continue
                     if (abs(t.y - fcwAlert.targetY) < 4.0f ||
                         hypot(t.x - fcwAlert.targetX, t.y - fcwAlert.targetY) < 5.0f
                     ) {
@@ -81,6 +83,7 @@ object BevTrackAssociator {
                 var bestIdx = -1
                 for (idx in tracksList.indices) {
                     val track = tracksList[idx]
+                    if (confirmedOnly && !track.isConfirmedOrCoasted) continue
                     if (track.risk >= 2 && abs(track.x) <= 4.5f && track.y <= 50.0f) {
                         val score = track.risk * 100f - track.y
                         if (score > bestRiskScore) {
@@ -92,6 +95,7 @@ object BevTrackAssociator {
                 if (bestIdx < 0) {
                     for (idx in tracksList.indices) {
                         val track = tracksList[idx]
+                        if (confirmedOnly && !track.isConfirmedOrCoasted) continue
                         if (track.risk >= 1 && track.vy < -1.0f && abs(track.x) <= 4.5f) {
                             val score = track.risk * 100f - track.y
                             if (score > bestRiskScore) {
@@ -112,6 +116,7 @@ object BevTrackAssociator {
             if (accPoiId > 0) {
                 for (i in tracksList.indices) {
                     val t = tracksList[i]
+                    if (confirmedOnly && !t.isConfirmedOrCoasted) continue
                     if (t.tid == accPoiId || t.clusterId == accPoiId || (t.tid % 256) == accPoiId) {
                         matchedAccIndex = i
                         break
@@ -122,6 +127,7 @@ object BevTrackAssociator {
             if (matchedAccIndex < 0 && accTarget.targetY > 0.5f) {
                 for (i in tracksList.indices) {
                     val t = tracksList[i]
+                    if (confirmedOnly && !t.isConfirmedOrCoasted) continue
                     if (abs(t.y - accTarget.targetY) < 4.0f ||
                         hypot(t.x - accTarget.targetX, t.y - accTarget.targetY) < 5.0f
                     ) {

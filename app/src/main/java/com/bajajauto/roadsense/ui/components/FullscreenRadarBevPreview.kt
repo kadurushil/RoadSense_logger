@@ -150,6 +150,14 @@ fun FullscreenRadarBevPreview(
                                 selectedFg = Color(0xFF00E5FF),
                                 onClick = { viewModel.setBev3dMode(!debugState.bev3dMode) }
                             )
+                            val isArActive = debugState.bev3dMode && debugState.bevArMode
+                            SbsFloatingChip(
+                                label = "AR",
+                                selected = isArActive,
+                                selectedBg = Color(0xFF14532D).copy(alpha = 0.90f),
+                                selectedFg = Color(0xFF86EFAC),
+                                onClick = { viewModel.setBevArMode(!isArActive) }
+                            )
                             if (debugState.bev3dMode || isGlCameraModified) {
                                 SbsFloatingChip(
                                     label = "Reset",
@@ -260,6 +268,13 @@ fun FullscreenRadarBevPreview(
                                 )
                                 if (is3dActive) {
                                     SbsFloatingChip(
+                                        label = "Ori:${debugState.bevTrackOrientationMode.shortLabel}",
+                                        selected = debugState.bevTrackOrientationMode != com.bajajauto.roadsense.ui.components.gl.BevTrackOrientationMode.UART,
+                                        selectedBg = Color(0xFF006064).copy(alpha = 0.75f),
+                                        selectedFg = Color(0xFF00E5FF),
+                                        onClick = { viewModel.cycleBevTrackOrientationMode() }
+                                    )
+                                    SbsFloatingChip(
                                         label = if (debugState.bevStixelsEnabled) "Stix ON" else "Stix OFF",
                                         selected = debugState.bevStixelsEnabled,
                                         selectedBg = Color(0xFF006064).copy(alpha = 0.75f),
@@ -302,6 +317,13 @@ fun FullscreenRadarBevPreview(
                                 selectedBg = Color(0xFF102A22),
                                 selectedFg = Color(0xFF69F0AE),
                                 onClick = { viewModel.setBevShowTracks(!debugState.bevShowTracks) }
+                            )
+                            SbsFloatingChip(
+                                label = if (debugState.bevConfirmedTracksOnly) "Conf Only" else "All Trk",
+                                selected = debugState.bevConfirmedTracksOnly,
+                                selectedBg = Color(0xFF3E2723).copy(alpha = 0.85f),
+                                selectedFg = Color(0xFFFFD54F),
+                                onClick = { viewModel.setBevConfirmedTracksOnly(!debugState.bevConfirmedTracksOnly) }
                             )
                             SbsFloatingChip(
                                 label = if (debugState.bevShowClusters) "Clst ON" else "Clst OFF",

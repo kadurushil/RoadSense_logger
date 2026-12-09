@@ -360,4 +360,100 @@ class BevGlVertexPackerTest {
         assertTrue(packer.pointsCapacityBytes() >= packer.pointsByteSize())
         assertEquals(2500 * BevGlVertexPacker.POINT_FLOATS, packer.pointsBuffer().remaining())
     }
+
+    @Test
+    fun confirmedTracksFilterAndOrientationModeAndHexagonRemovalWorkCleanly() {
+        val frame = makeFrame(
+            tracks = listOf(
+                // Confirmed moving right/forward (vx=3, vy=4 -> speed=5 m/s)
+                RadarTrack(
+                    tid = 1, x = 0f, y = 20f, vx = 3f, vy = 4f,
+                    xSize = 2.0f, ySize = 0.9f, majorSize = 2.0f, minorSize = 0.9f,
+                    orientationDeg = 75f, state = 3, risk = 2
+                ),
+                // Coasted slow (speed < 0.6 m/s)
+                RadarTrack(
+                    tid = 2, x = -2f, y = 25f, vx = 0.1f, vy = 0.2f,
+                    xSize = 1.8f, ySize = 0.8f, majorSize = 1.8f, minorSize = 0.8f,
+                    orientationDeg = 42f, state = 4, risk = 0
+                ),
+                // Tentative track (should be filtered out when confirmedTracksOnly=true)
+                RadarTrack(
+                    tid = 3, x = 2f, y = 18f, vx = 0f, vy = -2f,
+                    xSize = 1.2f, ySize = 0.6f, majorSize = 1.2f, minorSize = 0.6f,
+                    orientationDeg = 10f, state = 1, risk = 2
+                )
+            ),
+            canOutputs = RadarCanOutputs(
+                fcw = RadarFcwAlert(stage = 2, trackId = 1, ttcSec = 1.5f, targetY = 20f, targetX = 0f, targetVy = 4f, targetVx = 3f),
+                bsd = RadarBsdAlert(false, false, 0, 0f),
+                acc = RadarAccTarget(0, 0f, 0f, 0f, 0f, 0f)
+            )
+        )
+        val mvp3d = FloatArray(16)
+        BevCameraController.buildPerspectiveMvpMatrix(BevCameraState(is3D = true), 1200f, 800f, 60f, mvp3d)
+        val atlas = BevGlyphAtlasMetrics.defaultForTests()
+        val packer = BevGlVertexPacker()
+
+        // Confirmed only skips state=1 tentative track -> only 2 tracks rendered, NO 6-edge FCW hexagon
+        packer.packFrame3D(
+            frame = frame, widthPx = 1200f, heightPx = 800f, maxRangeMeters = 60f,
+            mvp3d16 = mvp3d, atlas = atlas,
+            dynamicOnly = false, minSnrFilter = false, showGrid = false, showClusters = false,
+            showRawPoints = false, showTracks = true, showRoadLanes = false,
+            trackOrientationMode = BevTrackOrientationMode.VELOCITY,
+            confirmedTracksOnly = true
+        )
+        assertEquals(2, packer.trackRingCount)
+        // Line vertices: Ego box (24) + 2 track boxes (48) + 1 velocity arrow shaft above 0.4m lookahead (2) = 74
+        // (No 12-vertex ground hexagon emitted for FCW track!)
+        assertEquals(74, packer.lineVertexCount)
+
+        // All tracks mode renders all 3 tracks in both 2D and 3D
+        packer.packFrame3D(
+            frame = frame, widthPx = 1200f, heightPx = 800f, maxRangeMeters = 60f,
+            mvp3d16 = mvp3d, atlas = atlas,
+            dynamicOnly = false, minSnrFilter = false, showGrid = false, showClusters = false,
+            showRawPoints = false, showTracks = true, showRoadLanes = false,
+            trackOrientationMode = BevTrackOrientationMode.FIXED,
+            confirmedTracksOnly = false
+        )
+        assertEquals(3, packer.trackRingCount)
+
+        val metrics = BevProjectionMath.computeMetrics(1200f, 800f, 60f)
+        packer.packFrame(
+            frame = frame, metrics = metrics, atlas = atlas,
+            dynamicOnly = false, minSnrFilter = false, showGrid = false, showClusters = false,
+            showRawPoints = false, showTracks = true, showRoadLanes = false,
+            confirmedTracksOnly = true
+        )
+        assertEquals(2, packer.trackRingCount)
+
+        // Stationary track (tid=10) renders with STYLE_TRACK_STATIONARY (-2f) in 2D and green RGB in 3D
+        val stationaryFrame = makeFrame(
+            tracks = listOf(
+                RadarTrack(tid = 10, x = 3f, y = 20f, vx = 0f, vy = 0f, xSize = 1.5f, ySize = 1.5f, state = 3, isStationary = true)
+            )
+        )
+        packer.packFrame(
+            frame = stationaryFrame, metrics = metrics, atlas = atlas,
+            dynamicOnly = false, minSnrFilter = false, showGrid = false, showClusters = false,
+            showRawPoints = false, showTracks = true, showRoadLanes = false
+        )
+        assertEquals(1, packer.trackRingCount)
+        assertEquals(BevGlVertexPacker.STYLE_TRACK_STATIONARY, packer.ringsBuffer().get(3), 1e-4f)
+
+        packer.packFrame3D(
+            frame = stationaryFrame, widthPx = 1200f, heightPx = 800f, maxRangeMeters = 60f,
+            mvp3d16 = mvp3d, atlas = atlas,
+            dynamicOnly = false, minSnrFilter = false, showGrid = false, showClusters = false,
+            showRawPoints = false, showTracks = true, showRoadLanes = false
+        )
+        // Track box line vertices start right after the 24 ego wireframe box vertices
+        val lines = packer.linesBuffer()
+        val firstTrackLineRgbOffset = 24 * BevGlVertexPacker.LINE_VERTEX_FLOATS + 3
+        assertEquals(0.298f, lines.get(firstTrackLineRgbOffset), 0.01f)
+        assertEquals(0.686f, lines.get(firstTrackLineRgbOffset + 1), 0.01f)
+        assertEquals(0.314f, lines.get(firstTrackLineRgbOffset + 2), 0.01f)
+    }
 }

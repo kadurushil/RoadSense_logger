@@ -512,7 +512,8 @@ object SpatialProjectionEngine {
         trackGatingRadiusM: Float = 1.8f,
         includeUntrackedPoints: Boolean = !filterUntrackedClutter,
         maxRangeM: Float = 80f,
-        includeFootprints: Boolean = true
+        includeFootprints: Boolean = true,
+        confirmedTracksOnly: Boolean = false
     ): List<ProjectedRadarLollipop> {
         val roadZ = -abs(params.radarHeightM.takeIf { it > 0.1f } ?: 0.95f)
         val proj = PrecomputedProjection(params, intrinsics, viewWidth, viewHeight)
@@ -528,13 +529,15 @@ object SpatialProjectionEngine {
         if (fcwAlert != null && fcwAlert.stage > 0) {
             // Tier 1: ID / Cluster / Slot / Modulo 256 match
             matchedFcwIndex = radarFrame.tracks.indexOfFirst { track ->
-                fcwTrackId != null && (track.tid == fcwTrackId || track.clusterId == fcwTrackId || (track.tid % 256) == fcwTrackId)
+                (!confirmedTracksOnly || track.isConfirmedOrCoasted) &&
+                    fcwTrackId != null && (track.tid == fcwTrackId || track.clusterId == fcwTrackId || (track.tid % 256) == fcwTrackId)
             }.takeIf { it >= 0 }
 
             // Tier 2: Distance matching (Longitudinal distance within 4.0m or 2D Euclidean distance < 5.0m)
             if (matchedFcwIndex == null && fcwAlert.targetY > 0.5f) {
                 matchedFcwIndex = radarFrame.tracks.indexOfFirst { track ->
-                    abs(track.y - fcwAlert.targetY) < 4.0f || hypot(track.x - fcwAlert.targetX, track.y - fcwAlert.targetY) < 5.0f
+                    (!confirmedTracksOnly || track.isConfirmedOrCoasted) &&
+                        (abs(track.y - fcwAlert.targetY) < 4.0f || hypot(track.x - fcwAlert.targetX, track.y - fcwAlert.targetY) < 5.0f)
                 }.takeIf { it >= 0 }
             }
 
@@ -546,6 +549,7 @@ object SpatialProjectionEngine {
                 var bestLowScore = Float.MAX_VALUE
                 for (idx in radarFrame.tracks.indices) {
                     val track = radarFrame.tracks[idx]
+                    if (confirmedTracksOnly && !track.isConfirmedOrCoasted) continue
                     if (abs(track.x) <= 4.5f) {
                         val score = -track.risk * 100f + track.y
                         if (track.risk >= 2 && track.y <= 50.0f && score < bestHighScore) {
@@ -566,13 +570,15 @@ object SpatialProjectionEngine {
         if (accTarget != null && (accPoiId != null || accTarget.targetY > 0.5f)) {
             // Tier 1: ID / Cluster / Slot match
             matchedAccIndex = radarFrame.tracks.indexOfFirst { track ->
-                accPoiId != null && (track.tid == accPoiId || track.clusterId == accPoiId || (track.tid % 256) == accPoiId)
+                (!confirmedTracksOnly || track.isConfirmedOrCoasted) &&
+                    accPoiId != null && (track.tid == accPoiId || track.clusterId == accPoiId || (track.tid % 256) == accPoiId)
             }.takeIf { it >= 0 }
 
             // Tier 2: Distance matching
             if (matchedAccIndex == null && accTarget.targetY > 0.5f) {
                 matchedAccIndex = radarFrame.tracks.indexOfFirst { track ->
-                    abs(track.y - accTarget.targetY) < 4.0f || hypot(track.x - accTarget.targetX, track.y - accTarget.targetY) < 5.0f
+                    (!confirmedTracksOnly || track.isConfirmedOrCoasted) &&
+                        (abs(track.y - accTarget.targetY) < 4.0f || hypot(track.x - accTarget.targetX, track.y - accTarget.targetY) < 5.0f)
                 }.takeIf { it >= 0 }
             }
         }
@@ -580,6 +586,7 @@ object SpatialProjectionEngine {
         // 1. Process Active Tracked Targets (TLV Type 3)
         val trackedPositions = if (includeUntrackedPoints) mutableListOf<Pair<Float, Float>>() else null
         for ((index, track) in radarFrame.tracks.withIndex()) {
+            if (confirmedTracksOnly && !track.isConfirmedOrCoasted) continue
             val x = track.x
             val y = track.y
             if (y <= 0.5f) continue
@@ -629,7 +636,8 @@ object SpatialProjectionEngine {
                     label = label,
                     isFcwTarget = isFcw,
                     isAccTarget = isAcc,
-                    fcwStage = fcwStage
+                    fcwStage = fcwStage,
+                    isStationaryTarget = track.isStationary
                 )
             )
         }
@@ -798,5 +806,6 @@ data class ProjectedRadarLollipop(
     val label: String,
     val isFcwTarget: Boolean = false,
     val isAccTarget: Boolean = false,
-    val fcwStage: Int = 0
+    val fcwStage: Int = 0,
+    val isStationaryTarget: Boolean = false
 )

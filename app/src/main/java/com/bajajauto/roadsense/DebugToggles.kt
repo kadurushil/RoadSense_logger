@@ -5,6 +5,7 @@ import com.bajajauto.roadsense.ui.components.gl.BevDecayPreset
 import com.bajajauto.roadsense.ui.components.gl.BevPointColorMode
 import com.bajajauto.roadsense.ui.components.gl.BevPointShape
 import com.bajajauto.roadsense.ui.components.gl.BevPointSizePreset
+import com.bajajauto.roadsense.ui.components.gl.BevTrackOrientationMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +39,7 @@ data class DebugToggleSnapshot(
     val bevShowGrid: Boolean = true,
     val useGlBevRenderer: Boolean = true,
     val bev3dMode: Boolean = false,
+    val bevArMode: Boolean = false,
     val bevTrailEnabled: Boolean = false,
     val bevPointColorMode: BevPointColorMode = BevPointColorMode.AUTO,
     val bevColorMap: BevColorMap = BevColorMap.TURBO,
@@ -48,6 +50,8 @@ data class DebugToggleSnapshot(
     val bevShowRoadLanes: Boolean = true,
     val bevHideOutliers: Boolean = false,
     val bevFlipZ: Boolean = false,
+    val bevTrackOrientationMode: BevTrackOrientationMode = BevTrackOrientationMode.VELOCITY,
+    val bevConfirmedTracksOnly: Boolean = false,
     val hudOverlayMode: HudOverlayMode = HudOverlayMode.TRACKS_LOLLIPOP_80M,
     val canedgeVerboseLogs: Boolean = false,
     val sessionLifecycleDebugLogs: Boolean = false
@@ -124,6 +128,10 @@ object DebugToggles {
         private set
 
     @Volatile
+    var bevArMode: Boolean = false
+        private set
+
+    @Volatile
     var bevTrailEnabled: Boolean = false
         private set
 
@@ -161,6 +169,14 @@ object DebugToggles {
 
     @Volatile
     var bevFlipZ: Boolean = false
+        private set
+
+    @Volatile
+    var bevTrackOrientationMode: BevTrackOrientationMode = BevTrackOrientationMode.VELOCITY
+        private set
+
+    @Volatile
+    var bevConfirmedTracksOnly: Boolean = false
         private set
 
     @Volatile
@@ -269,6 +285,17 @@ object DebugToggles {
 
     fun setBev3dMode(enabled: Boolean) {
         bev3dMode = enabled
+        if (!enabled) {
+            bevArMode = false
+        }
+        publishState()
+    }
+
+    fun setBevArMode(enabled: Boolean) {
+        bevArMode = enabled
+        if (enabled && !bev3dMode) {
+            bev3dMode = true
+        }
         publishState()
     }
 
@@ -328,6 +355,16 @@ object DebugToggles {
         publishState()
     }
 
+    fun setBevTrackOrientationMode(mode: BevTrackOrientationMode) {
+        bevTrackOrientationMode = mode
+        publishState()
+    }
+
+    fun setBevConfirmedTracksOnly(enabled: Boolean) {
+        bevConfirmedTracksOnly = enabled
+        publishState()
+    }
+
     fun setHudOverlayMode(mode: HudOverlayMode) {
         hudOverlayMode = mode
         publishState()
@@ -357,6 +394,7 @@ object DebugToggles {
         bevShowGrid = true
         useGlBevRenderer = true
         bev3dMode = false
+        bevArMode = false
         bevTrailEnabled = false
         bevPointColorMode = BevPointColorMode.AUTO
         bevColorMap = BevColorMap.TURBO
@@ -367,6 +405,8 @@ object DebugToggles {
         bevShowRoadLanes = true
         bevHideOutliers = false
         bevFlipZ = false
+        bevTrackOrientationMode = BevTrackOrientationMode.VELOCITY
+        bevConfirmedTracksOnly = false
         hudOverlayMode = HudOverlayMode.TRACKS_LOLLIPOP_80M
         canedgeVerboseLogs = false
         sessionLifecycleDebugLogs = false
@@ -388,6 +428,7 @@ object DebugToggles {
             bevShowGrid = bevShowGrid,
             useGlBevRenderer = useGlBevRenderer,
             bev3dMode = bev3dMode,
+            bevArMode = bevArMode,
             bevTrailEnabled = bevTrailEnabled,
             bevPointColorMode = bevPointColorMode,
             bevColorMap = bevColorMap,
@@ -398,6 +439,8 @@ object DebugToggles {
             bevShowRoadLanes = bevShowRoadLanes,
             bevHideOutliers = bevHideOutliers,
             bevFlipZ = bevFlipZ,
+            bevTrackOrientationMode = bevTrackOrientationMode,
+            bevConfirmedTracksOnly = bevConfirmedTracksOnly,
             hudOverlayMode = hudOverlayMode,
             canedgeVerboseLogs = canedgeVerboseLogs,
             sessionLifecycleDebugLogs = sessionLifecycleDebugLogs

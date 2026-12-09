@@ -37,9 +37,10 @@ data class BevCameraState(
         const val MAX_ORBIT_DIST_SCALE = 2.60f
         const val DEFAULT_TARGET_Y_FRACTION = 0.28f
         const val DEFAULT_FOV_Y_DEG = 60f
+        const val DEFAULT_AR_FOV_Y_DEG = 64f
     }
 
-    val isModifiedFromDefault: Boolean
+        val isModifiedFromDefault: Boolean
         get() = if (is3D) {
             kotlin.math.abs(yaw3DDeg - DEFAULT_YAW_3D_DEG) > 0.25f ||
                 kotlin.math.abs(pitch3DDeg - DEFAULT_PITCH_3D_DEG) > 0.25f ||
@@ -51,6 +52,63 @@ data class BevCameraState(
                 kotlin.math.abs(panX2DMeters) > 0.05f ||
                 kotlin.math.abs(panY2DMeters) > 0.05f
         }
+}
+
+/**
+ * Stores the horizontal world reference direction `(refFwdX, refFwdY)` captured when AR mode
+ * engages or resets, so whichever direction the phone points becomes straight ahead (`+Y` forward).
+ */
+class ArHeadingAnchor {
+    private var hasAnchor = false
+    var refFwdX: Float = 0f
+        private set
+    var refFwdY: Float = 1f
+        private set
+    /** Horizontal camera heading relative to anchor (`sin` CW, `cos` CW) for world-aligning detections. */
+    var relCamSin: Float = 0f
+        private set
+    var relCamCos: Float = 1f
+        private set
+
+    fun reset() {
+        hasAnchor = false
+        relCamSin = 0f
+        relCamCos = 1f
+    }
+
+    fun resolveOrCapture(worldRotMat9: FloatArray, effRightX: Float = 1f, effRightY: Float = 0f, effFwdX: Float = 0f, effFwdY: Float = 1f) {
+        if (worldRotMat9.size < 9) return
+        val fx = -worldRotMat9[2]
+        val fy = -worldRotMat9[5]
+        val fLen = hypot(fx, fy)
+        if (!hasAnchor) {
+            if (fLen >= 0.15f) {
+                refFwdX = fx / fLen
+                refFwdY = fy / fLen
+            } else {
+                val ux = worldRotMat9[1]
+                val uy = worldRotMat9[4]
+                val uLen = hypot(ux, uy)
+                if (uLen >= 0.15f) {
+                    refFwdX = ux / uLen
+                    refFwdY = uy / uLen
+                } else {
+                    refFwdX = 0f
+                    refFwdY = 1f
+                }
+            }
+            relCamSin = 0f
+            relCamCos = 1f
+            hasAnchor = true
+            return
+        }
+        if (fLen >= 0.15f) {
+            val nfx = fx / fLen
+            val nfy = fy / fLen
+            relCamSin = nfx * effRightX + nfy * effRightY
+            relCamCos = nfx * effFwdX + nfy * effFwdY
+        }
+    }
 }
 
 /**
@@ -306,7 +364,7 @@ class BevCameraController(
             out16[14] = (2f * far * near) * nf
         }
 
-        private fun buildLookAt(
+        fun buildLookAt(
             eyeX: Float, eyeY: Float, eyeZ: Float,
             centerX: Float, centerY: Float, centerZ: Float,
             upX: Float, upY: Float, upZ: Float,
@@ -335,6 +393,104 @@ class BevCameraController(
             out16[1] = ux;  out16[5] = uy;  out16[9] = uz;   out16[13] = -(ux * eyeX + uy * eyeY + uz * eyeZ)
             out16[2] = -fx; out16[6] = -fy; out16[10] = -fz; out16[14] = (fx * eyeX + fy * eyeY + fz * eyeZ)
             out16[3] = 0f;  out16[7] = 0f;  out16[11] = 0f;  out16[15] = 1f
+        }
+
+        fun buildArPerspectiveMvpMatrix(
+            state: BevCameraState,
+            worldRotMat9: FloatArray,
+            displayRotation: Int,
+            anchor: ArHeadingAnchor,
+            widthPx: Float,
+            heightPx: Float,
+            maxRangeMeters: Float,
+            outMvp16: FloatArray,
+            scratchProj16: FloatArray = FloatArray(16),
+            scratchView16: FloatArray = FloatArray(16)
+        ) {
+            require(outMvp16.size >= 16 && worldRotMat9.size >= 9)
+            anchor.resolveOrCapture(worldRotMat9)
+
+            // Apply optional 1-finger yaw nudge around gravity +Z without gimbal lock
+            val touchYawRad = (-state.yaw3DDeg * PI / 180.0).toFloat()
+            val cYaw = cos(touchYawRad)
+            val sYaw = sin(touchYawRad)
+            val effFwdX = anchor.refFwdX * cYaw - anchor.refFwdY * sYaw
+            val effFwdY = anchor.refFwdX * sYaw + anchor.refFwdY * cYaw
+            val effRightX = effFwdY
+            val effRightY = -effFwdX
+            anchor.resolveOrCapture(worldRotMat9, effRightX, effRightY, effFwdX, effFwdY)
+
+            // Screen-oriented camera basis (rCam, uCam, bCam) in Android device coordinates (+Z out of screen)
+            val rdx: Float; val rdy: Float
+            val udx: Float; val udy: Float
+            when (displayRotation) {
+                1 /* Surface.ROTATION_90 */ -> { rdx = 0f; rdy = -1f; udx = 1f; udy = 0f }
+                2 /* Surface.ROTATION_180 */ -> { rdx = -1f; rdy = 0f; udx = 0f; udy = -1f }
+                3 /* Surface.ROTATION_270 */ -> { rdx = 0f; rdy = 1f; udx = -1f; udy = 0f }
+                else /* Surface.ROTATION_0 */ -> { rdx = 1f; rdy = 0f; udx = 0f; udy = 1f }
+            }
+
+            // Transform rCam, uCam, bCam(0,0,1) to Android World using row-major worldRotMat9
+            val rwx = worldRotMat9[0] * rdx + worldRotMat9[1] * rdy
+            val rwy = worldRotMat9[3] * rdx + worldRotMat9[4] * rdy
+            val rwz = worldRotMat9[6] * rdx + worldRotMat9[7] * rdy
+
+            val uwx = worldRotMat9[0] * udx + worldRotMat9[1] * udy
+            val uwy = worldRotMat9[3] * udx + worldRotMat9[4] * udy
+            val uwz = worldRotMat9[6] * udx + worldRotMat9[7] * udy
+
+            val bwx = worldRotMat9[2]
+            val bwy = worldRotMat9[5]
+            val bwz = worldRotMat9[8]
+
+            // Express in anchored Radar ISO world (+X right, +Y forward, +Z up)
+            val sx = rwx * effRightX + rwy * effRightY
+            val sy = rwx * effFwdX + rwy * effFwdY
+            val sz = rwz
+
+            var ux = uwx * effRightX + uwy * effRightY
+            var uy = uwx * effFwdX + uwy * effFwdY
+            var uz = uwz
+
+            var bx = bwx * effRightX + bwy * effRightY
+            var by = bwx * effFwdX + bwy * effFwdY
+            var bz = bwz
+
+            // Optional vertical touch tilt bias around camera right vector (s):
+            // Swiping down (dy > 0 -> pitch3DDeg increases) pitches camera slightly UP so the
+            // ground scene moves DOWN with the finger, matching horizontal swipe behavior.
+            val pitchBiasDeg = state.pitch3DDeg - BevCameraState.DEFAULT_PITCH_3D_DEG
+            if (kotlin.math.abs(pitchBiasDeg) > 0.05f) {
+                val pRad = (-pitchBiasDeg * PI / 180.0).toFloat()
+                val cp = cos(pRad)
+                val sp = sin(pRad)
+                val nux = ux * cp - bx * sp
+                val nuy = uy * cp - by * sp
+                val nuz = uz * cp - bz * sp
+                val nbx = ux * sp + bx * cp
+                val nby = uy * sp + by * cp
+                val nbz = uz * sp + bz * cp
+                ux = nux; uy = nuy; uz = nuz
+                bx = nbx; by = nby; bz = nbz
+            }
+
+            val zoomFactor = (state.orbitDistScale / BevCameraState.DEFAULT_ORBIT_DIST_SCALE).coerceIn(0.20f, 5.5f)
+            val eyeX = state.targetX3DMeters
+            val eyeY = state.targetY3DOffsetMeters - 7.0f * zoomFactor
+            val eyeZ = (3.4f * zoomFactor).coerceAtLeast(0.6f)
+
+            scratchView16[0] = sx; scratchView16[4] = sy; scratchView16[8] = sz
+            scratchView16[12] = -(sx * eyeX + sy * eyeY + sz * eyeZ)
+            scratchView16[1] = ux; scratchView16[5] = uy; scratchView16[9] = uz
+            scratchView16[13] = -(ux * eyeX + uy * eyeY + uz * eyeZ)
+            scratchView16[2] = bx; scratchView16[6] = by; scratchView16[10] = bz
+            scratchView16[14] = -(bx * eyeX + by * eyeY + bz * eyeZ)
+            scratchView16[3] = 0f; scratchView16[7] = 0f; scratchView16[11] = 0f; scratchView16[15] = 1f
+
+            val aspect = (widthPx.coerceAtLeast(1f)) / (heightPx.coerceAtLeast(1f))
+            val far = maxOf(450f, maxRangeMeters * 6.0f)
+            buildPerspective(BevCameraState.DEFAULT_AR_FOV_Y_DEG, aspect, 0.5f, far, scratchProj16)
+            multiply4x4(scratchProj16, scratchView16, outMvp16)
         }
 
         fun multiply4x4(a: FloatArray, b: FloatArray, out: FloatArray) {

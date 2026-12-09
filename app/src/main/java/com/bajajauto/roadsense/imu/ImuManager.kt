@@ -5,12 +5,14 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
 import android.os.SystemClock
 import android.os.Trace
 import android.util.Log
+import android.view.Display
 import android.view.Surface
 import android.view.WindowManager
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -122,7 +124,9 @@ class ImuManager(private val context: Context) {
 
     fun updateDisplayRotation(rotation: Int) {
         cachedDisplayRotation = rotation
-        lastRotationCheckMonoNs = SystemClock.elapsedRealtimeNanos()
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        lastRotationCheckMonoNs = nowNs
+        lastVisionRotCheckMonoNs = nowNs
     }
 
     // Frequency counter for LiveMetricsBar (tracks the primary CSV/MCAP frame driver)
@@ -149,21 +153,30 @@ class ImuManager(private val context: Context) {
         private set
     @Volatile
     private var isVisionAttitudeActive: Boolean = false
+    @Volatile
+    private var isArBevAttitudeActive: Boolean = false
+    private var registeredAttitudeDelay: Int = -1
     private val visionAttitudeQuat = floatArrayOf(0f, 0f, 0f, 1f)
     private val visionAttitudeMat = FloatArray(9)
+    private val latestWorldMatLock = Any()
+    private val latestWorldRotMat9 = FloatArray(9) { if (it % 4 == 0) 1f else 0f }
     private var lastVisionRotCheckMonoNs: Long = 0L
 
     private fun getDisplayRotation(): Int {
         return try {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                context.display?.rotation ?: Surface.ROTATION_90
+            // Use DisplayManager rather than context.display: Application contexts throw
+            // UnsupportedOperationException on context.display on Android 11+ (API 30+).
+            val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+            val dmRotation = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+            if (dmRotation != null) {
+                dmRotation
             } else {
                 val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
                 @Suppress("DEPRECATION")
                 wm?.defaultDisplay?.rotation ?: Surface.ROTATION_90
             }
         } catch (e: Exception) {
-            Surface.ROTATION_90
+            cachedDisplayRotation
         }
     }
 
@@ -472,6 +485,9 @@ class ImuManager(private val context: Context) {
                         SensorManager.getRotationMatrixFromVector(rotationMatrix, currentQuat)
                         val R = rotationMatrix
                         System.arraycopy(R, 0, currentWorldMatrix, 0, 9)
+                        synchronized(latestWorldMatLock) {
+                            System.arraycopy(R, 0, latestWorldRotMat9, 0, 9)
+                        }
 
                         val cameraPitchRad = asin(R[8].coerceIn(-1f, 1f))
                         val cameraPitchDeg = Math.toDegrees(cameraPitchRad.toDouble()).toFloat()
@@ -580,7 +596,7 @@ class ImuManager(private val context: Context) {
 
     private val visionAttitudeListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
-            if (!isVisionAttitudeActive || event.sensor.type != Sensor.TYPE_GAME_ROTATION_VECTOR) return
+            if ((!isVisionAttitudeActive && !isArBevAttitudeActive) || event.sensor.type != Sensor.TYPE_GAME_ROTATION_VECTOR) return
             if (isMonitoring) return // Live telemetry listener already updates pitch/roll
             val deliveryNs = SystemClock.elapsedRealtimeNanos()
             if (deliveryNs - lastVisionRotCheckMonoNs >= 2_000_000_000L) {
@@ -602,6 +618,9 @@ class ImuManager(private val context: Context) {
             visionAttitudeQuat[3] = qw
             try {
                 SensorManager.getRotationMatrixFromVector(visionAttitudeMat, visionAttitudeQuat)
+                synchronized(latestWorldMatLock) {
+                    System.arraycopy(visionAttitudeMat, 0, latestWorldRotMat9, 0, 9)
+                }
                 val pitchRad = asin(visionAttitudeMat[8].coerceIn(-1f, 1f))
                 val rollRad = when (cachedDisplayRotation) {
                     Surface.ROTATION_270 -> asin(visionAttitudeMat[7].coerceIn(-1f, 1f))
@@ -624,37 +643,81 @@ class ImuManager(private val context: Context) {
      * Incurs zero Compose StateFlow emissions and leaves 104 Hz recording paths untouched.
      */
     fun startVisionAttitudeTracking(): Boolean {
-        if (isVisionAttitudeActive) return true
-        val gameRot = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
-        if (gameRot == null) {
-            Log.w(TAG, "TYPE_GAME_ROTATION_VECTOR unavailable for handheld Vision attitude")
-            return false
-        }
-        cachedDisplayRotation = getDisplayRotation()
-        lastVisionRotCheckMonoNs = SystemClock.elapsedRealtimeNanos()
         isVisionAttitudeActive = true
-        sensorManager.registerListener(
-            visionAttitudeListener,
-            gameRot,
-            SensorManager.SENSOR_DELAY_UI,
-            backgroundHandler
-        )
-        Log.i(TAG, "Started lightweight Vision attitude tracking (SENSOR_DELAY_UI)")
-        return true
+        return syncAttitudeSensorRegistration()
     }
 
     fun stopVisionAttitudeTracking() {
         if (!isVisionAttitudeActive) return
         isVisionAttitudeActive = false
-        sensorManager.unregisterListener(visionAttitudeListener)
-        if (!isMonitoring) {
-            hasValidVisionAttitude = false
+        syncAttitudeSensorRegistration()
+    }
+
+    /**
+     * Enables or disables ~50 Hz attitude streaming for AR-linked 3D BEV camera stabilization.
+     * Independent of Vision IPM tracking so toggling one never disrupts the other.
+     */
+    fun setBevArAttitudeTracking(enabled: Boolean): Boolean {
+        if (isArBevAttitudeActive == enabled) return true
+        isArBevAttitudeActive = enabled
+        return syncAttitudeSensorRegistration()
+    }
+
+    private fun syncAttitudeSensorRegistration(): Boolean {
+        val wantActive = isVisionAttitudeActive || isArBevAttitudeActive
+        if (!wantActive) {
+            if (registeredAttitudeDelay >= 0) {
+                sensorManager.unregisterListener(visionAttitudeListener)
+                registeredAttitudeDelay = -1
+                if (!isMonitoring) {
+                    hasValidVisionAttitude = false
+                }
+                Log.i(TAG, "Stopped lightweight attitude tracking")
+            }
+            return true
         }
-        Log.i(TAG, "Stopped lightweight Vision attitude tracking")
+        val gameRot = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+        if (gameRot == null) {
+            Log.w(TAG, "TYPE_GAME_ROTATION_VECTOR unavailable for attitude tracking")
+            return false
+        }
+        val targetDelay = if (isArBevAttitudeActive) {
+            SensorManager.SENSOR_DELAY_GAME
+        } else {
+            SensorManager.SENSOR_DELAY_UI
+        }
+        if (registeredAttitudeDelay != targetDelay) {
+            if (registeredAttitudeDelay >= 0) {
+                sensorManager.unregisterListener(visionAttitudeListener)
+            }
+            cachedDisplayRotation = getDisplayRotation()
+            lastVisionRotCheckMonoNs = SystemClock.elapsedRealtimeNanos()
+            sensorManager.registerListener(
+                visionAttitudeListener,
+                gameRot,
+                targetDelay,
+                backgroundHandler
+            )
+            registeredAttitudeDelay = targetDelay
+            Log.i(TAG, "Started attitude tracking (delay=$targetDelay, ar=$isArBevAttitudeActive, vision=$isVisionAttitudeActive)")
+        }
+        return true
     }
 
     fun readVisionAttitudeSnapshot(): VisionAttitudeSnapshot =
         VisionAttitudeSnapshot(hasValidVisionAttitude, liveVisionPitchDeg, liveVisionRollDeg)
+
+    /**
+     * Copies the latest 3x3 row-major device-to-world rotation matrix into [outMat9] (zero allocations)
+     * and returns the active `Surface.ROTATION_*` display orientation, or `-1` if attitude isn't ready yet.
+     */
+    fun readLatestWorldRotationMatrix(outMat9: FloatArray): Int {
+        if (outMat9.size < 9 || (!hasValidVisionAttitude && !isMonitoring)) return -1
+        synchronized(latestWorldMatLock) {
+            System.arraycopy(latestWorldRotMat9, 0, outMat9, 0, 9)
+        }
+        return cachedDisplayRotation
+    }
 
     /**
      * Connects an active recording session and ensures native 104 Hz sensor acquisition is running.
@@ -681,7 +744,9 @@ class ImuManager(private val context: Context) {
      */
     fun release() {
         stopBenchmark()
-        stopVisionAttitudeTracking()
+        isVisionAttitudeActive = false
+        isArBevAttitudeActive = false
+        syncAttitudeSensorRegistration()
         stopLiveMonitoring()
         setOnFrameListener(null)
         handlerThread.quitSafely()

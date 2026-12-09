@@ -80,8 +80,11 @@ private val BEV_COLOR_ACC_GLOW = Color(0x3800E5FF)
 private val BEV_COLOR_ACC_HALO = Color(0x9900E5FF)
 private val BEV_COLOR_TRACK_DEFAULT = Color(0xFFFFB300)
 private val BEV_COLOR_TRACK_DEFAULT_FILL = Color(0x40FFB300)
+private val BEV_COLOR_TRACK_STATIONARY = Color(0xFF4CAF50)
+private val BEV_COLOR_TRACK_STATIONARY_FILL = Color(0x334CAF50)
 private val BEV_COLOR_VEC_FCW = Color(0xFFFF5252)
 private val BEV_COLOR_VEC_ACC = Color(0xFF80D8FF)
+private val BEV_COLOR_VEC_STATIONARY = Color(0xFF81C784)
 private val BEV_COLOR_VEC_DEFAULT = Color(0xFFFFD54F)
 private val BEV_COLOR_VISION_WIRE = Color(0xFFD946EF)
 
@@ -164,6 +167,7 @@ fun RadarBevPlot(
     val canMountGlSurface = gles3Available && !glInitFailed && (isLandscape || !showChrome) && frame == null
     val useGlBackend = debugState.useGlBevRenderer && canMountGlSurface
     val is3dActive = useGlBackend && debugState.bev3dMode
+    val isArActive = is3dActive && debugState.bevArMode
 
     LaunchedEffect(useGlBackend) {
         if (!useGlBackend) {
@@ -252,9 +256,13 @@ fun RadarBevPlot(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (is3dActive) "3D Radar (${maxRangeMeters.toInt()}m)" else "BEV Scope (${maxRangeMeters.toInt()}m)",
+                        text = when {
+                            isArActive -> "AR 3D (${maxRangeMeters.toInt()}m)"
+                            is3dActive -> "3D Radar (${maxRangeMeters.toInt()}m)"
+                            else -> "BEV Scope (${maxRangeMeters.toInt()}m)"
+                        },
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (is3dActive) Color(0xFF69F0AE) else Color(0xFF80D8FF),
+                        color = if (isArActive) Color(0xFF86EFAC) else if (is3dActive) Color(0xFF69F0AE) else Color(0xFF80D8FF),
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false,
@@ -580,6 +588,31 @@ fun RadarBevPlot(
                         }
                     }
 
+                    Surface(
+                        selected = isArActive,
+                        onClick = { viewModel.setBevArMode(!isArActive) },
+                        shape = RoundedCornerShape(4.dp),
+                        color = if (isArActive) Color(0xFF14532D) else Color(0xFF181D26),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isArActive) Color(0xFF4ADE80) else Color(0xFF37474F)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(footerBtnHeight)
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 2.dp)) {
+                            Text(
+                                text = "AR",
+                                fontSize = footerFont,
+                                color = if (isArActive) Color(0xFF86EFAC) else Color(0xFFB0BEC5),
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
                     if (is3dActive || isGlCameraModified) {
                         Surface(
                             onClick = { viewModel.requestBevCameraReset() },
@@ -677,6 +710,13 @@ fun RadarBevPlot(
                         )
                         if (is3dActive) {
                             BevPanelActionChip(
+                                label = "Ori:${debugState.bevTrackOrientationMode.shortLabel}",
+                                active = debugState.bevTrackOrientationMode != com.bajajauto.roadsense.ui.components.gl.BevTrackOrientationMode.UART,
+                                accentColor = Color(0xFF00E5FF),
+                                isLandscape = isLandscape,
+                                onClick = { viewModel.cycleBevTrackOrientationMode() }
+                            )
+                            BevPanelActionChip(
                                 label = if (debugState.bevStixelsEnabled) "Stix ON" else "Stix OFF",
                                 active = debugState.bevStixelsEnabled,
                                 accentColor = Color(0xFF00E5FF),
@@ -723,6 +763,13 @@ fun RadarBevPlot(
                         accentColor = Color(0xFF69F0AE),
                         isLandscape = isLandscape,
                         onClick = { viewModel.setBevShowTracks(!debugState.bevShowTracks) }
+                    )
+                    BevPanelActionChip(
+                        label = if (debugState.bevConfirmedTracksOnly) "Conf Only" else "All Trk",
+                        active = debugState.bevConfirmedTracksOnly,
+                        accentColor = Color(0xFFFFD54F),
+                        isLandscape = isLandscape,
+                        onClick = { viewModel.setBevConfirmedTracksOnly(!debugState.bevConfirmedTracksOnly) }
                     )
                     BevPanelActionChip(
                         label = if (debugState.bevShowClusters) "Clst ON" else "Clst OFF",
@@ -1164,14 +1211,16 @@ private fun RadarBevCanvas(
 
             // 8. Draw Active Tracked Targets (TLV Type 3) with ADAS highlighting (FCW & ACC)
             if (showTracks) {
+                val confirmedOnly = debugState.bevConfirmedTracksOnly
                 val fcwAlert = activeFrame?.canOutputs?.fcw
                 val tracksList = activeFrame?.tracks ?: emptyList()
-                val packedMatch = BevTrackAssociator.matchPacked(activeFrame)
+                val packedMatch = BevTrackAssociator.matchPacked(activeFrame, confirmedOnly)
                 val matchedFcwIndex: Int? = BevTrackAssociator.unpackFcwIndex(packedMatch).takeIf { it >= 0 }
                 val matchedAccIndex: Int? = BevTrackAssociator.unpackAccIndex(packedMatch).takeIf { it >= 0 }
 
                 for (index in tracksList.indices) {
                     val track = tracksList[index]
+                    if (confirmedOnly && !track.isConfirmedOrCoasted) continue
                     val tx = originX + track.x * scale
                     val ty = originY - track.y * scale
 
@@ -1182,11 +1231,13 @@ private fun RadarBevCanvas(
                         val trackColor = when {
                             isFcw -> BEV_COLOR_FCW
                             isAcc -> BEV_COLOR_ACC
+                            track.isStationary -> BEV_COLOR_TRACK_STATIONARY
                             else -> BEV_COLOR_TRACK_DEFAULT
                         }
                         val trackFillColor = when {
                             isFcw -> BEV_COLOR_FCW_GLOW
                             isAcc -> BEV_COLOR_ACC_GLOW
+                            track.isStationary -> BEV_COLOR_TRACK_STATIONARY_FILL
                             else -> BEV_COLOR_TRACK_DEFAULT_FILL
                         }
 
@@ -1227,6 +1278,7 @@ private fun RadarBevCanvas(
                         val vectorColor = when {
                             isFcw -> BEV_COLOR_VEC_FCW
                             isAcc -> BEV_COLOR_VEC_ACC
+                            track.isStationary -> BEV_COLOR_VEC_STATIONARY
                             else -> BEV_COLOR_VEC_DEFAULT
                         }
 

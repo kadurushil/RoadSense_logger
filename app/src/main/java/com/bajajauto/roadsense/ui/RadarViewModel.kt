@@ -687,6 +687,9 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     init {
         // Sync baud rate from connection manager to packet assembler for accurate SOF physical byte timing
         packetAssembler.baudRate = connectionManager.currentDataBaudRate
+        if (appPreferences.visionExtrinsicsMode == com.bajajauto.roadsense.vision.VisionExtrinsicsMode.HANDHELD_DYNAMIC) {
+            setBevArMode(true)
+        }
         cameraEngine.onCameraSelectionChangedListener = {
             visionController.onCameraLensChanged()
         }
@@ -819,6 +822,8 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         DebugToggles.setBevShowRoadLanes(appPreferences.bevShowRoadLanes)
         DebugToggles.setBevHideOutliers(appPreferences.bevHideOutliers)
         DebugToggles.setBevFlipZ(appPreferences.bevFlipZ)
+        DebugToggles.setBevTrackOrientationMode(appPreferences.bevTrackOrientationMode)
+        DebugToggles.setBevConfirmedTracksOnly(appPreferences.bevConfirmedTracksOnly)
         DebugToggles.setHudOverlayMode(appPreferences.hudOverlayMode)
 
         // Periodic 1-second ticker for multi-sensor rates & battery/CPU telemetry
@@ -1536,11 +1541,29 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setBev3dMode(enabled: Boolean) {
         DebugToggles.setBev3dMode(enabled)
+        if (!enabled) {
+            imuManager.setBevArAttitudeTracking(false)
+        }
         com.bajajauto.roadsense.logging.AppLogger.i(
             "RadarBevPlot",
             "BEV projection switched to ${if (enabled) "3D Perspective (Longitudinal Range Color)" else "2D Orthographic (Doppler Color)"}"
         )
     }
+
+    fun setBevArMode(enabled: Boolean) {
+        imuManager.setBevArAttitudeTracking(enabled)
+        DebugToggles.setBevArMode(enabled)
+        if (enabled) {
+            requestBevCameraReset()
+        }
+        com.bajajauto.roadsense.logging.AppLogger.i(
+            "RadarBevPlot",
+            "BEV AR motion lock ${if (enabled) "ENABLED" else "DISABLED"}"
+        )
+    }
+
+    fun readLatestImuWorldMatrix(outMat9: FloatArray): Int =
+        imuManager.readLatestWorldRotationMatrix(outMat9)
 
     fun setBevTrailEnabled(enabled: Boolean) {
         val nextPreset = if (enabled) com.bajajauto.roadsense.ui.components.gl.BevDecayPreset.MS_200 else com.bajajauto.roadsense.ui.components.gl.BevDecayPreset.OFF
@@ -1595,6 +1618,20 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     fun setBevFlipZ(enabled: Boolean) {
         appPreferences.bevFlipZ = enabled
         DebugToggles.setBevFlipZ(enabled)
+    }
+
+    fun setBevTrackOrientationMode(mode: com.bajajauto.roadsense.ui.components.gl.BevTrackOrientationMode) {
+        appPreferences.bevTrackOrientationMode = mode
+        DebugToggles.setBevTrackOrientationMode(mode)
+    }
+
+    fun cycleBevTrackOrientationMode() {
+        setBevTrackOrientationMode(DebugToggles.bevTrackOrientationMode.next())
+    }
+
+    fun setBevConfirmedTracksOnly(enabled: Boolean) {
+        appPreferences.bevConfirmedTracksOnly = enabled
+        DebugToggles.setBevConfirmedTracksOnly(enabled)
     }
 
     fun requestBevCameraReset() {
@@ -1667,6 +1704,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateCameraDisplayRotation(rotation: Int, textureView: android.view.TextureView? = null, width: Int = 0, height: Int = 0) {
         cameraEngine.updateDisplayRotation(rotation, textureView, width, height)
+        imuManager.updateDisplayRotation(rotation)
     }
 
     fun hasCameraPermission(): Boolean {
@@ -2581,6 +2619,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectVisionExtrinsicsMode(mode: com.bajajauto.roadsense.vision.VisionExtrinsicsMode) {
         visionController.selectExtrinsicsMode(mode)
+        setBevArMode(mode == com.bajajauto.roadsense.vision.VisionExtrinsicsMode.HANDHELD_DYNAMIC)
     }
 
     fun selectVisionHandheldHeightPreset(preset: com.bajajauto.roadsense.vision.HandheldHeightPreset) {
@@ -2641,6 +2680,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         RecordingForegroundService.stop(getApplication())
         displayPacer.release()
         imuSessionRecorder.stopRecording()
+        imuManager.setBevArAttitudeTracking(false)
         imuManager.release()
         canedgeIngestionManager.shutdown()
         canedgeDiscovery.disconnect()

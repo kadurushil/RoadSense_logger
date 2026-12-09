@@ -659,6 +659,34 @@ class SpatialProjectionEngineTest {
     }
 
     @Test
+    fun testCalculateRadarLollipopsConfirmedTracksOnlyIncludesConfirmedAndCoastedOnly() {
+        val frame = createTestRadarFrame(
+            tracks = listOf(
+                RadarTrack(tid = 1, x = 0f, y = 20f, vx = 0f, vy = -2f, xSize = 1.8f, ySize = 4.0f, state = 3, isStationary = false),
+                RadarTrack(tid = 2, x = -2f, y = 25f, vx = 0f, vy = 0f, xSize = 1.8f, ySize = 4.0f, state = 4, isStationary = true),
+                RadarTrack(tid = 3, x = 2f, y = 18f, vx = 0f, vy = -3f, xSize = 1.2f, ySize = 2.0f, state = 1),
+                RadarTrack(tid = 4, x = 1f, y = 30f, vx = 0f, vy = 0f, xSize = 1.2f, ySize = 2.0f, state = 5)
+            )
+        )
+        val params = CalibrationParameters(radarHeightM = 0.95f)
+        val filtered = SpatialProjectionEngine.calculateRadarLollipops(
+            radarFrame = frame,
+            params = params,
+            intrinsics = testIntrinsics,
+            viewWidth = viewW,
+            viewHeight = viewH,
+            filterUntrackedClutter = true,
+            includeUntrackedPoints = false,
+            maxRangeM = 80f,
+            confirmedTracksOnly = true
+        )
+        assertEquals(2, filtered.size)
+        assertEquals(setOf(1, 2), filtered.mapNotNull { it.trackId }.toSet())
+        assertFalse(filtered.first { it.trackId == 1 }.isStationaryTarget)
+        assertTrue(filtered.first { it.trackId == 2 }.isStationaryTarget)
+    }
+
+    @Test
     fun testPhase2SemanticAliasesAndClampLeveling() {
         val params = CalibrationParameters(
             pitchDeg = 7.5f,

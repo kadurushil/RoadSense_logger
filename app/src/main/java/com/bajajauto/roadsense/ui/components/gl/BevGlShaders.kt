@@ -114,7 +114,7 @@ void main() {
 """
 
     // -------------------------------------------------------------------------
-    // 2. 3D World Ground Plane Grid + Polar Arcs + ±60° FOV Rays (z = 0)
+    // 2. 3D Full 360° World Ground Plane Grid + Polar Rings + 60° Radial Sectors (z = 0)
     // -------------------------------------------------------------------------
     const val GRID_3D_VERTEX_SHADER = """#version 300 es
 precision highp float;
@@ -143,51 +143,59 @@ vec4 over(vec4 dst, vec4 src) {
 
 void main() {
     float r = length(vWorldXY);
-    // Smooth radial fadeout beyond maxRange so the 3D ground plane blends cleanly into #090B10
+    // Smooth radial fadeout beyond maxRange so the 360° ground plane blends cleanly into #090B10
     float fade = 1.0 - smoothstep(uMaxRange * 0.92, uMaxRange * 1.28, r);
     if (fade <= 0.005) discard;
 
     vec4 col = vec4(0.0);
 
-    // 1. Subtle 10m Cartesian ground reference grid (or 5m when maxRange <= 30m)
+    // 1. Subtle 10m Cartesian ground reference grid across full 360° (or 5m when maxRange <= 30m)
     float cellStep = (uMaxRange <= 30.0) ? 5.0 : 10.0;
     vec2 gridCoord = vWorldXY / cellStep;
     vec2 gridDist = abs(fract(gridCoord - 0.5) - 0.5) / max(fwidth(gridCoord), vec2(0.0001));
     float gridLine = 1.0 - smoothstep(0.6, 1.5, min(gridDist.x, gridDist.y));
     if (gridLine > 0.0) {
-        col = over(col, vec4(0.149, 0.212, 0.255, 0.42 * gridLine * fade));
+        col = over(col, vec4(0.149, 0.212, 0.255, 0.36 * gridLine * fade));
     }
 
-    if (vWorldXY.y >= -0.05) {
-        // 2. ±60° FOV rays (#444DD0E1)
-        float fovMetric = abs(abs(vWorldXY.x) * 0.5 - vWorldXY.y * 0.8660254);
-        float fovWidth = max(fwidth(fovMetric), 0.001);
-        float covFov = (vWorldXY.y >= 0.0 && r <= uMaxRange * 1.15)
-            ? (1.0 - smoothstep(0.6, 1.6, fovMetric / fovWidth))
-            : 0.0;
-        if (covFov > 0.0) {
-            col = over(col, vec4(0.302, 0.816, 0.882, 0.34 * covFov * fade));
-        }
+    // 2. Subtle forward ±60° Radar/Anchor FOV sector tint so forward orientation stays unmistakable
+    if (vWorldXY.y > 0.0 && r <= uMaxRange && abs(vWorldXY.x) <= vWorldXY.y * 1.7320508) {
+        col = over(col, vec4(0.0, 0.72, 0.90, 0.045 * fade));
+    }
 
-        // 3. Forward centerline (x = 0, y >= 0, #6600E5FF)
-        float centerWidth = max(fwidth(vWorldXY.x), 0.001);
-        float covCenter = (vWorldXY.y >= 0.0 && vWorldXY.y <= uMaxRange * 1.15)
-            ? (1.0 - smoothstep(0.65, 1.75, abs(vWorldXY.x) / centerWidth))
-            : 0.0;
-        if (covCenter > 0.0) {
-            col = over(col, vec4(0.0, 0.898, 1.0, 0.45 * covCenter * fade));
-        }
+    // 3. Full 360° diagonal radial sector spokes at ±60° (forward FOV) & ±120° (rear-lateral sectors)
+    float fovMetric = abs(abs(vWorldXY.x) * 0.5 - abs(vWorldXY.y) * 0.8660254);
+    float fovWidth = max(fwidth(fovMetric), 0.001);
+    float covSector = (r <= uMaxRange * 1.15)
+        ? (1.0 - smoothstep(0.6, 1.6, fovMetric / fovWidth))
+        : 0.0;
+    if (covSector > 0.0) {
+        float sectorAlpha = (vWorldXY.y >= 0.0) ? 0.38 : 0.22;
+        col = over(col, vec4(0.302, 0.816, 0.882, sectorAlpha * covSector * fade));
+    }
 
-        // 4. Concentric polar range arcs (#FF455A64)
-        if (vWorldXY.y >= 0.0 && r >= uRingStep * 0.5 && r <= uMaxRange + uRingStep * 0.25) {
-            float ringIdx = floor(r / uRingStep + 0.5);
-            float ringM = ringIdx * uRingStep;
-            if (ringM >= uRingStep * 0.9 && ringM <= uMaxRange + 0.05) {
-                float rWidth = max(fwidth(r), 0.001);
-                float covRing = 1.0 - smoothstep(0.6, 1.6, abs(r - ringM) / rWidth);
-                if (covRing > 0.0) {
-                    col = over(col, vec4(0.285, 0.375, 0.425, 0.88 * covRing * fade));
-                }
+    // 4. Full 0°/180° spine (bright #7300E5FF forward +Y, softer rear -Y)
+    float centerWidth = max(fwidth(vWorldXY.x), 0.001);
+    float covCenter = (abs(vWorldXY.y) <= uMaxRange * 1.15)
+        ? (1.0 - smoothstep(0.65, 1.75, abs(vWorldXY.x) / centerWidth))
+        : 0.0;
+    if (covCenter > 0.0) {
+        if (vWorldXY.y >= 0.0) {
+            col = over(col, vec4(0.0, 0.898, 1.0, 0.48 * covCenter * fade));
+        } else {
+            col = over(col, vec4(0.302, 0.816, 0.882, 0.22 * covCenter * fade));
+        }
+    }
+
+    // 5. Full 360° concentric polar range rings
+    if (r >= uRingStep * 0.5 && r <= uMaxRange + uRingStep * 0.25) {
+        float ringIdx = floor(r / uRingStep + 0.5);
+        float ringM = ringIdx * uRingStep;
+        if (ringM >= uRingStep * 0.9 && ringM <= uMaxRange + 0.05) {
+            float rWidth = max(fwidth(r), 0.001);
+            float covRing = 1.0 - smoothstep(0.6, 1.6, abs(r - ringM) / rWidth);
+            if (covRing > 0.0) {
+                col = over(col, vec4(0.285, 0.375, 0.425, 0.88 * covRing * fade));
             }
         }
     }
@@ -391,7 +399,11 @@ void main() {
     float dPx = length(gl_PointCoord - vec2(0.5)) * vBoxSizePx;
     vec4 col = vec4(0.0);
 
-    if (vStyle < -0.5) {
+    if (vStyle < -1.5) {
+        vec3 statGreen = vec3(0.298, 0.686, 0.314); // #4CAF50 Stationary track (wall / foliage)
+        col = over(col, vec4(statGreen, 0.20 * discCov(dPx, 14.0)));
+        col = over(col, vec4(statGreen, strokeCov(dPx, 14.0, 2.0)));
+    } else if (vStyle < -0.5) {
         vec3 green = vec3(0.0, 0.902, 0.463); // #00E676 Cluster (outer halo around 14px Track ring)
         col = over(col, vec4(green, 0.14 * discCov(dPx, 18.0)));
         col = over(col, vec4(green, strokeCov(dPx, 18.0, 1.8)));

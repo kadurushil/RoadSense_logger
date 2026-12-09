@@ -4,6 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 class BevCameraControllerTest {
 
@@ -107,5 +110,110 @@ class BevCameraControllerTest {
         val chase = ctrl.applyPreset(BevCameraPreset.CHASE)
         assertEquals(20f, chase.pitch3DDeg, 1e-4f)
         assertFalse("Chase preset matches default 3D pose", chase.isModifiedFromDefault)
+    }
+
+    /**
+     * Builds row-major R_dev_to_world matching Android SensorManager for an upright Portrait phone
+     * facing world azimuth `azDeg` (CCW from North/+Y), pitched down toward ground `downDeg`, and
+     * rolled clockwise `cwRollDeg` (right edge down).
+     */
+    private fun makePortraitWorldMatrix(
+        azDeg: Float = 0f,
+        downDeg: Float = 0f,
+        cwRollDeg: Float = 0f
+    ): FloatArray {
+        // Device axes when Portrait phone faces North (az=0, down=0, roll=0):
+        // x_dev = East (+1,0,0), y_dev = Up (0,0,1), z_dev = South (0,-1,0) so -z_dev looks North (0,1,0)
+        // Step 1: Roll CW in device plane around fwd (-z_dev): x_dev rotates down, y_dev rotates right
+        val cr = cos(cwRollDeg * PI / 180.0).toFloat()
+        val sr = sin(cwRollDeg * PI / 180.0).toFloat()
+        // Step 2: Pitch down around East: y_dev tilts back (+South), -z_dev tilts down (-Z)
+        val cp = cos(downDeg * PI / 180.0).toFloat()
+        val sp = sin(downDeg * PI / 180.0).toFloat()
+        // Base portrait vectors after roll around z_dev, then pitch around horizontal X:
+        // x1 = (cr, -sr, 0)_portrait; y1 = (sr, cr, 0)_portrait -> into world (east, north, up) before az:
+        fun portToWorldBeforeAz(px: Float, py: Float, pz: Float): FloatArray {
+            val north = -pz * cp + py * sp
+            val up = py * cp + pz * sp
+            val east = px
+            return floatArrayOf(east, north, up)
+        }
+        val rx = portToWorldBeforeAz(cr, -sr, 0f)
+        val ry = portToWorldBeforeAz(sr, cr, 0f)
+        val rz = portToWorldBeforeAz(0f, 0f, 1f)
+
+        val ca = cos(azDeg * PI / 180.0).toFloat()
+        val sa = sin(azDeg * PI / 180.0).toFloat()
+        fun rotAz(v: FloatArray): FloatArray = floatArrayOf(
+            v[0] * ca - v[1] * sa,
+            v[0] * sa + v[1] * ca,
+            v[2]
+        )
+        val cx = rotAz(rx)
+        val cy = rotAz(ry)
+        val cz = rotAz(rz)
+        return floatArrayOf(
+            cx[0], cy[0], cz[0],
+            cx[1], cy[1], cz[1],
+            cx[2], cy[2], cz[2]
+        )
+    }
+
+    @Test
+    fun arPerspectiveMvpStabilizesGroundHorizonAndTracksYawPitchRoll() {
+        val mvp = FloatArray(16)
+        val outBase = FloatArray(2)
+        val outMoved = FloatArray(2)
+        val state = BevCameraState(is3D = true)
+        val anchor = ArHeadingAnchor()
+        val w = 1000f
+        val h = 800f
+
+        // 1. Neutral Portrait pose facing straight ahead: target at (0, 15, 0) must center horizontally
+        val rNeutral = makePortraitWorldMatrix(azDeg = 0f, downDeg = 0f, cwRollDeg = 0f)
+        BevCameraController.buildArPerspectiveMvpMatrix(state, rNeutral, 0, anchor, w, h, 100f, mvp)
+        assertTrue(BevCameraController.projectWorldToScreen(0f, 15f, 0f, mvp, w, h, outBase))
+        assertEquals(w * 0.5f, outBase[0], 1.5f)
+
+        // 2. Turn phone 20 deg LEFT (+azDeg): stationary target straight ahead shifts RIGHT on screen
+        val rLeft = makePortraitWorldMatrix(azDeg = 20f, downDeg = 0f, cwRollDeg = 0f)
+        BevCameraController.buildArPerspectiveMvpMatrix(state, rLeft, 0, anchor, w, h, 100f, mvp)
+        assertTrue(BevCameraController.projectWorldToScreen(0f, 15f, 0f, mvp, w, h, outMoved))
+        assertTrue("Turning phone left should shift centered target right: ${outMoved[0]} vs ${outBase[0]}", outMoved[0] > outBase[0] + 50f)
+
+        // 3. Tilt phone 15 deg DOWN: stationary ground target shifts UP on screen (smaller screenY)
+        val rDown = makePortraitWorldMatrix(azDeg = 0f, downDeg = 15f, cwRollDeg = 0f)
+        BevCameraController.buildArPerspectiveMvpMatrix(state, rDown, 0, anchor, w, h, 100f, mvp)
+        assertTrue(BevCameraController.projectWorldToScreen(0f, 15f, 0f, mvp, w, h, outMoved))
+        assertTrue("Tilting phone down should shift target up on screen: ${outMoved[1]} vs ${outBase[1]}", outMoved[1] < outBase[1] - 50f)
+
+        // 4. Roll phone 20 deg CLOCKWISE (right edge down): world-level right ground point moves UP (smaller Y)
+        // on screen to counteract phone roll, keeping virtual floor level with physical ground
+        val rRollCw = makePortraitWorldMatrix(azDeg = 0f, downDeg = 0f, cwRollDeg = 20f)
+        val leftPt = FloatArray(2)
+        val rightPt = FloatArray(2)
+        BevCameraController.buildArPerspectiveMvpMatrix(state, rRollCw, 0, anchor, w, h, 100f, mvp)
+        assertTrue(BevCameraController.projectWorldToScreen(-4f, 15f, 0f, mvp, w, h, leftPt))
+        assertTrue(BevCameraController.projectWorldToScreen(4f, 15f, 0f, mvp, w, h, rightPt))
+        assertTrue("CW roll should raise right-side ground point relative to left: rightY=${rightPt[1]} vs leftY=${leftPt[1]}", rightPt[1] < leftPt[1] - 20f)
+
+        // 5. Turning 90 deg RIGHT (-90 deg az): anchor.relCamSin == +1, relCamCos == 0 so camera-ahead vision tracks
+        // transform into +X East world sector cleanly while ground remains stabilized
+        val rRight90 = makePortraitWorldMatrix(azDeg = -90f, downDeg = 0f, cwRollDeg = 0f)
+        BevCameraController.buildArPerspectiveMvpMatrix(state, rRight90, 0, anchor, w, h, 100f, mvp)
+        assertEquals(1f, anchor.relCamSin, 0.02f)
+        assertEquals(0f, anchor.relCamCos, 0.02f)
+
+        // 6. Swipe-to-pan in AR mode: dragging finger RIGHT moves target RIGHT, dragging DOWN moves target DOWN
+        val ctrl = BevCameraController(BevCameraState(is3D = true))
+        val swipeAnchor = ArHeadingAnchor()
+        BevCameraController.buildArPerspectiveMvpMatrix(ctrl.state, rNeutral, 0, swipeAnchor, w, h, 100f, mvp)
+        assertTrue(BevCameraController.projectWorldToScreen(0f, 15f, 0f, mvp, w, h, outBase))
+
+        val swiped = ctrl.onSingleFingerDrag(60f, 50f, w, h, 100f)
+        BevCameraController.buildArPerspectiveMvpMatrix(swiped, rNeutral, 0, swipeAnchor, w, h, 100f, mvp)
+        assertTrue(BevCameraController.projectWorldToScreen(0f, 15f, 0f, mvp, w, h, outMoved))
+        assertTrue("Swiping right should move target right: ${outMoved[0]} vs ${outBase[0]}", outMoved[0] > outBase[0] + 20f)
+        assertTrue("Swiping down should move target down: ${outMoved[1]} vs ${outBase[1]}", outMoved[1] > outBase[1] + 20f)
     }
 }

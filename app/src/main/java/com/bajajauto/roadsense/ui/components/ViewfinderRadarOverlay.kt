@@ -42,6 +42,7 @@ private val HUD_COLOR_ARC = Color(0x6600E5FF)
 private val HUD_COLOR_FCW = Color(0xFFFF1744)
 private val HUD_COLOR_ACC = Color(0xFF00E5FF)
 private val HUD_COLOR_TRACK = Color(0xFFFFD54F)
+private val HUD_COLOR_TRACK_STATIONARY = Color(0xFF4CAF50)
 private val HUD_COLOR_CLOSING = Color(0xFFFF5252)
 private val HUD_COLOR_OPENING = Color(0xFF69F0AE)
 private val HUD_COLOR_STATIONARY = Color(0xFF40C4FF)
@@ -55,6 +56,7 @@ private class LollipopProjectionCache {
     var lastWidth: Int = -1
     var lastHeight: Int = -1
     var lastHudMode: HudOverlayMode? = null
+    var lastConfirmedOnly: Boolean = false
     var cachedLollipops: List<ProjectedRadarLollipop> = emptyList()
     var cachedRangeOverlay: RadarRangeOverlay? = null
     var cachedArcsBitmap: ImageBitmap? = null
@@ -93,6 +95,7 @@ fun ViewfinderRadarOverlay(
 
     val debugState by DebugToggles.state.collectAsState()
     val effectiveHudMode = hudOverlayMode ?: debugState.hudOverlayMode
+    val confirmedTracksOnly = debugState.bevConfirmedTracksOnly
     val enableTimingLog = debugState.masterDebugEnabled && debugState.canvasTimingLogs
 
     val densityVal = LocalDensity.current.density
@@ -233,7 +236,8 @@ fun ViewfinderRadarOverlay(
             val includeRawPoints = effectiveHudMode == HudOverlayMode.RAW_POINTS_LEGACY
             val lollipops = if (!geomChanged &&
                 projectionCache.lastFrameRef === activeFrame &&
-                projectionCache.lastHudMode == effectiveHudMode
+                projectionCache.lastHudMode == effectiveHudMode &&
+                projectionCache.lastConfirmedOnly == confirmedTracksOnly
             ) {
                 projectionCache.cachedLollipops
             } else {
@@ -246,10 +250,12 @@ fun ViewfinderRadarOverlay(
                     filterUntrackedClutter = !includeRawPoints,
                     includeUntrackedPoints = includeRawPoints,
                     maxRangeM = 80f,
-                    includeFootprints = false
+                    includeFootprints = false,
+                    confirmedTracksOnly = confirmedTracksOnly
                 ).also {
                     projectionCache.lastFrameRef = activeFrame
                     projectionCache.lastHudMode = effectiveHudMode
+                    projectionCache.lastConfirmedOnly = confirmedTracksOnly
                     projectionCache.cachedLollipops = it
                 }
             }
@@ -268,6 +274,7 @@ fun ViewfinderRadarOverlay(
                     val targetColor = when {
                         target.isFcwTarget -> HUD_COLOR_FCW
                         target.isAccTarget -> HUD_COLOR_ACC
+                        target.isTracked && target.isStationaryTarget -> HUD_COLOR_TRACK_STATIONARY
                         target.isTracked -> HUD_COLOR_TRACK
                         else -> HUD_COLOR_STATIONARY
                     }
@@ -307,6 +314,7 @@ fun ViewfinderRadarOverlay(
                     val targetColor = when {
                         lollipop.isFcwTarget -> HUD_COLOR_FCW
                         lollipop.isAccTarget -> HUD_COLOR_ACC
+                        lollipop.isTracked && lollipop.isStationaryTarget -> HUD_COLOR_TRACK_STATIONARY
                         lollipop.isTracked -> HUD_COLOR_TRACK
                         lollipop.dopplerMps < -0.5f -> HUD_COLOR_CLOSING
                         lollipop.dopplerMps > 0.5f -> HUD_COLOR_OPENING

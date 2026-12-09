@@ -44,6 +44,26 @@ enum class BevPointColorMode(
 }
 
 /**
+ * Heading source for 3D radar track bounding boxes:
+ * - [VELOCITY]: aligns box length along target `(vx, vy)` vector at speeds >= 0.6 m/s (0° when stationary).
+ * - [FIXED]: keeps every box parallel to ego `+Y` forward axis (0° yaw).
+ * - [UART]: uses raw firmware TLV 3 `orientationDeg`.
+ */
+enum class BevTrackOrientationMode(
+    val shortLabel: String,
+    val fullLabel: String
+) {
+    VELOCITY("Vel", "Velocity Vector"),
+    FIXED("Fix", "Fixed Parallel"),
+    UART("UART", "Raw Firmware UART");
+
+    fun next(): BevTrackOrientationMode {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
+/**
  * Continuous shader colormap LUTs evaluated directly in the GLSL vertex shader
  * (`foxgloveTurbo` uses the exact Google/Foxglove Turbo 5th-degree polynomial).
  */

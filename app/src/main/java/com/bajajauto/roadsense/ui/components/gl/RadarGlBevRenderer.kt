@@ -24,6 +24,7 @@ data class BevRenderConfig(
     val showRawPoints: Boolean = true,
     val showTracks: Boolean = true,
     val is3DMode: Boolean = false,
+    val isArMode: Boolean = false,
     val trailEnabled: Boolean = false,
     val pointColorMode: BevPointColorMode = BevPointColorMode.AUTO,
     val colorMap: BevColorMap = BevColorMap.TURBO,
@@ -34,6 +35,8 @@ data class BevRenderConfig(
     val showRoadLanes: Boolean = true,
     val hideOutliers: Boolean = false,
     val flipZ: Boolean = false,
+    val trackOrientationMode: BevTrackOrientationMode = BevTrackOrientationMode.VELOCITY,
+    val confirmedTracksOnly: Boolean = false,
     val enableTimingLog: Boolean = false,
     val enablePerfWindowLog: Boolean = false
 )
@@ -48,6 +51,7 @@ data class BevRenderConfig(
  */
 class RadarGlBevRenderer(
     private val cameraController: BevCameraController = BevCameraController(),
+    private val imuMatrixProvider: ((FloatArray) -> Int)? = null,
     private val onGlInitError: () -> Unit = {}
 ) : GLSurfaceView.Renderer {
 
@@ -68,6 +72,11 @@ class RadarGlBevRenderer(
     private val mvp3dMatrix = FloatArray(16)
     private val scratchProj16 = FloatArray(16)
     private val scratchView16 = FloatArray(16)
+    private val scratchImuMat9 = FloatArray(9)
+    private val arAnchor = ArHeadingAnchor()
+    private val arResetRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var lastArConfigEnabled = false
 
     private var viewportW = 0
     private var viewportH = 0
@@ -142,8 +151,16 @@ class RadarGlBevRenderer(
     }
 
     fun updateConfig(config: BevRenderConfig) {
+        if (config.isArMode && !lastArConfigEnabled) {
+            arResetRequested.set(true)
+        }
+        lastArConfigEnabled = config.isArMode
         configRef.set(config)
         cameraController.set3DMode(config.is3DMode)
+    }
+
+    fun notifyArRecenter() {
+        arResetRequested.set(true)
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -361,7 +378,8 @@ class RadarGlBevRenderer(
             hideOutliers = cfg.hideOutliers,
             showRoadLanes = cfg.showRoadLanes,
             flipZ = cfg.flipZ,
-            visionTracks = latestVisionTracksRef.get()
+            visionTracks = latestVisionTracksRef.get(),
+            confirmedTracksOnly = cfg.confirmedTracksOnly
         )
 
         if (packer.solidVertexCount > 0) {
@@ -447,15 +465,39 @@ class RadarGlBevRenderer(
         GLES30.glDepthMask(true)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
-        BevCameraController.buildPerspectiveMvpMatrix(
-            state = camState,
-            widthPx = viewportW.toFloat(),
-            heightPx = viewportH.toFloat(),
-            maxRangeMeters = cfg.maxRangeMeters,
-            outMvp16 = mvp3dMatrix,
-            scratchProj16 = scratchProj16,
-            scratchView16 = scratchView16
-        )
+        if (arResetRequested.getAndSet(false)) {
+            arAnchor.reset()
+        }
+        var usedArMvp = false
+        if (cfg.isArMode && imuMatrixProvider != null) {
+            val dispRot = imuMatrixProvider.invoke(scratchImuMat9)
+            if (dispRot >= 0) {
+                BevCameraController.buildArPerspectiveMvpMatrix(
+                    state = camState,
+                    worldRotMat9 = scratchImuMat9,
+                    displayRotation = dispRot,
+                    anchor = arAnchor,
+                    widthPx = viewportW.toFloat(),
+                    heightPx = viewportH.toFloat(),
+                    maxRangeMeters = cfg.maxRangeMeters,
+                    outMvp16 = mvp3dMatrix,
+                    scratchProj16 = scratchProj16,
+                    scratchView16 = scratchView16
+                )
+                usedArMvp = true
+            }
+        }
+        if (!usedArMvp) {
+            BevCameraController.buildPerspectiveMvpMatrix(
+                state = camState,
+                widthPx = viewportW.toFloat(),
+                heightPx = viewportH.toFloat(),
+                maxRangeMeters = cfg.maxRangeMeters,
+                outMvp16 = mvp3dMatrix,
+                scratchProj16 = scratchProj16,
+                scratchView16 = scratchView16
+            )
+        }
 
         val effectiveDecayFrames = if (cfg.decayPreset != BevDecayPreset.OFF) {
             cfg.decayPreset.frameCount
@@ -488,7 +530,11 @@ class RadarGlBevRenderer(
             hideOutliers = cfg.hideOutliers,
             showRoadLanes = cfg.showRoadLanes,
             flipZ = cfg.flipZ,
-            visionTracks = latestVisionTracksRef.get()
+            visionTracks = latestVisionTracksRef.get(),
+            visionRelCamSin = if (usedArMvp) arAnchor.relCamSin else 0f,
+            visionRelCamCos = if (usedArMvp) arAnchor.relCamCos else 1f,
+            trackOrientationMode = cfg.trackOrientationMode,
+            confirmedTracksOnly = cfg.confirmedTracksOnly
         )
 
         if (packer.grid3dVertexCount > 0) {

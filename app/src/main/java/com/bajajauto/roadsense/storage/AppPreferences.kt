@@ -14,6 +14,7 @@ import com.bajajauto.roadsense.ui.components.gl.BevDecayPreset
 import com.bajajauto.roadsense.ui.components.gl.BevPointColorMode
 import com.bajajauto.roadsense.ui.components.gl.BevPointShape
 import com.bajajauto.roadsense.ui.components.gl.BevPointSizePreset
+import com.bajajauto.roadsense.ui.components.gl.BevTrackOrientationMode
 import com.bajajauto.roadsense.vision.DEFAULT_HANDHELD_HEIGHT_PRESET
 import com.bajajauto.roadsense.vision.DEFAULT_VISION_CONF_THRESHOLD
 import com.bajajauto.roadsense.vision.DEFAULT_VISION_DELEGATE
@@ -54,6 +55,8 @@ class AppPreferences(context: Context) {
         private const val KEY_BEV_SHOW_ROAD_LANES = "bev_show_road_lanes"
         private const val KEY_BEV_HIDE_OUTLIERS = "bev_hide_outliers"
         private const val KEY_BEV_FLIP_Z = "bev_flip_z"
+        private const val KEY_BEV_TRACK_ORIENTATION = "bev_track_orientation_mode"
+        private const val KEY_BEV_CONFIRMED_ONLY = "bev_confirmed_tracks_only"
         private const val KEY_HUD_OVERLAY_MODE = "hud_overlay_mode"
 
         private const val KEY_CAMERA_RES = "camera_resolution"
@@ -214,6 +217,21 @@ class AppPreferences(context: Context) {
     var bevFlipZ: Boolean
         get() = prefs.getBoolean(KEY_BEV_FLIP_Z, false)
         set(value) = prefs.edit().putBoolean(KEY_BEV_FLIP_Z, value).apply()
+
+    var bevTrackOrientationMode: BevTrackOrientationMode
+        get() {
+            val name = prefs.getString(KEY_BEV_TRACK_ORIENTATION, BevTrackOrientationMode.VELOCITY.name)
+            return try {
+                BevTrackOrientationMode.valueOf(name ?: BevTrackOrientationMode.VELOCITY.name)
+            } catch (_: Exception) {
+                BevTrackOrientationMode.VELOCITY
+            }
+        }
+        set(value) = prefs.edit().putString(KEY_BEV_TRACK_ORIENTATION, value.name).apply()
+
+    var bevConfirmedTracksOnly: Boolean
+        get() = prefs.getBoolean(KEY_BEV_CONFIRMED_ONLY, false)
+        set(value) = prefs.edit().putBoolean(KEY_BEV_CONFIRMED_ONLY, value).apply()
 
     var cameraResolution: CameraResolution
         get() {
