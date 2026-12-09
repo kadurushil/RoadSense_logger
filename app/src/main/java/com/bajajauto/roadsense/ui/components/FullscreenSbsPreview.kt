@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bajajauto.roadsense.models.RadarFrame
 import com.bajajauto.roadsense.ui.RadarViewModel
+import com.bajajauto.roadsense.vision.VisionThermalMode
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -69,6 +70,14 @@ fun FullscreenSbsPreview(
     val maxRangeMeters by viewModel.radarMaxRange.collectAsState()
     val dynamicOnly by viewModel.radarDynamicOnly.collectAsState()
     val minSnrFilter by viewModel.radarMinSnr.collectAsState()
+    val visionChipState by remember(viewModel) {
+        viewModel.visionUiState
+            .map { Triple(it.isEnabled, it.isRecordingLocked, it.thermalMode) }
+            .distinctUntilChanged()
+    }.collectAsState(initial = Triple(false, false, VisionThermalMode.NOMINAL_10HZ))
+    val isVisionEnabled = visionChipState.first
+    val isVisionRecordingLocked = visionChipState.second
+    val isVisionHotPaused = visionChipState.third == VisionThermalMode.PAUSED_HOT
 
     var previewWidth by remember { mutableIntStateOf(1920) }
     var previewHeight by remember { mutableIntStateOf(1080) }
@@ -238,6 +247,21 @@ fun FullscreenSbsPreview(
                             onClick = { viewModel.cycleHudOverlayMode() }
                         )
                     }
+
+                    // AI Vision ON/OFF Toggle (disabled during active recording)
+                    SbsFloatingChip(
+                        label = when {
+                            isVisionRecordingLocked -> "AI REC"
+                            isVisionHotPaused && isVisionEnabled -> "AI THRM"
+                            isVisionEnabled -> "AI ON"
+                            else -> "AI OFF"
+                        },
+                        selected = isVisionEnabled && !isVisionRecordingLocked,
+                        selectedBg = if (isVisionHotPaused) Color(0xFF7F1D1D).copy(alpha = 0.8f) else Color(0xFF0E7490).copy(alpha = 0.8f),
+                        selectedFg = if (isVisionHotPaused) Color(0xFFFCA5A5) else Color(0xFF67E8F9),
+                        enabled = !isVisionRecordingLocked,
+                        onClick = { viewModel.toggleVisionEnabled() }
+                    )
 
                     // BEV Range Cycle (15m -> 30m -> 60m -> 100m -> 150m)
                     SbsFloatingChip(
@@ -448,6 +472,14 @@ private fun FullscreenSbsCameraPane(
             ) {
                 Spacer(modifier = Modifier.fillMaxSize())
 
+                // Draw AI Vision bounding boxes behind Radar lollipops
+                IsolatedVisionDetectionOverlay(
+                    viewModel = viewModel,
+                    showHudPill = true,
+                    compactHud = true,
+                    modifier = Modifier.fillMaxSize()
+                )
+
                 if (isRadarOverlayEnabled) {
                     val radarFrameState = viewModel.latestFrame.collectAsState()
                     val overlayFrameProducer: () -> RadarFrame? = remember(radarFrameState) { { radarFrameState.value } }
@@ -537,14 +569,27 @@ internal fun SbsFloatingChip(
     selected: Boolean,
     selectedBg: Color,
     selectedFg: Color,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Surface(
         selected = selected,
+        enabled = enabled,
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
-        color = if (selected) selectedBg else Color(0xFF1E2530),
-        border = BorderStroke(1.dp, if (selected) selectedFg.copy(alpha = 0.6f) else Color(0xFF37474F)),
+        color = when {
+            !enabled -> Color(0xFF161B22)
+            selected -> selectedBg
+            else -> Color(0xFF1E2530)
+        },
+        border = BorderStroke(
+            1.dp,
+            when {
+                !enabled -> Color(0xFF263238)
+                selected -> selectedFg.copy(alpha = 0.6f)
+                else -> Color(0xFF37474F)
+            }
+        ),
         modifier = Modifier.height(28.dp)
     ) {
         Box(
@@ -554,8 +599,12 @@ internal fun SbsFloatingChip(
             Text(
                 text = label,
                 fontSize = 10.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) selectedFg else Color(0xFFB0BEC5),
+                fontWeight = if (selected && enabled) FontWeight.Bold else FontWeight.Medium,
+                color = when {
+                    !enabled -> Color(0xFF607D8B)
+                    selected -> selectedFg
+                    else -> Color(0xFFB0BEC5)
+                },
                 maxLines = 1,
                 softWrap = false
             )

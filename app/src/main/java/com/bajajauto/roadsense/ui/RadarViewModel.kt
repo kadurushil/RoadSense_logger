@@ -193,7 +193,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     private val gnssLocationManager = GnssLocationManager(application)
     private val gnssSessionRecorder = GnssSessionRecorder(sessionManager)
     val cameraEngine = CameraEngine(application)
-    private val visionController = VisionPipelineController(application, cameraEngine)
+    private val visionController = VisionPipelineController(application, cameraEngine, appPreferences)
     val visionUiState: StateFlow<VisionUiState> = visionController.uiState
     val latestVisionResult: StateFlow<VisionFrameResult?> = visionController.latestResult
     val visionReplayBitmap: StateFlow<android.graphics.Bitmap?> = visionController.replayPreviewBitmap
@@ -669,6 +669,9 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     init {
         // Sync baud rate from connection manager to packet assembler for accurate SOF physical byte timing
         packetAssembler.baudRate = connectionManager.currentDataBaudRate
+        cameraEngine.onCameraSelectionChangedListener = {
+            visionController.onCameraLensChanged()
+        }
 
         RecordingForegroundService.onStopRequested = {
             if (sessionRecorder.currentSession != null) {
@@ -1745,6 +1748,9 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        // Strict recording exclusion: force AI Vision OFF and detach any analysis surface before warmup/Camera2 bind.
+        visionController.onRecordingStateChanged(true)
+
         val cameraWarm = cameraEngine.isWarmForRecording() || !cameraEngine.hasCameraPermission()
         val imuWarm = imuManager.telemetryState.value.isMonitoring && imuManager.imuHz.value >= 20f
 
@@ -1832,6 +1838,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         if (sessionRecorder.recordingState.value is SessionRecordingState.WarmingUp) {
             sessionRecorder.setIdle()
         }
+        visionController.onRecordingStateChanged(false)
         if (DebugToggles.isSessionLifecycleDebugActive) {
             com.bajajauto.roadsense.logging.AppLogger.i("LifecycleDiag", "[LIFECYCLE_DIAG] WARMUP_CANCELLED")
         }
@@ -2086,6 +2093,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
             deferAudit = deferAudit,
             onAuditCompleted = onAuditCompleted
         )
+        visionController.onRecordingStateChanged(false)
         radarWasConnectedInSession = false
         radarStreamActiveInSession = false
         canedgeIngestionManager.onSessionStopped(stopped)
@@ -2537,6 +2545,10 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         visionController.setEnabled(enabled)
     }
 
+    fun toggleVisionEnabled() {
+        visionController.toggleEnabled()
+    }
+
     fun selectVisionModel(model: VisionModelSpec) {
         visionController.selectModel(model)
     }
@@ -2581,10 +2593,11 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         visionController.stopSuite()
     }
 
-    fun onVisionTabActiveChanged(active: Boolean) {
-        if (!active && visionController.uiState.value.isEnabled && !visionController.uiState.value.isSuiteRunning) {
-            visionController.setEnabled(false)
-        }
+    fun onCameraViewportActiveChanged(cameraViewportVisible: Boolean, visionTabVisible: Boolean = false) {
+        visionController.onCameraViewportActiveChanged(
+            cameraViewportVisible = cameraViewportVisible,
+            visionTabVisible = visionTabVisible
+        )
     }
 
     override fun onCleared() {

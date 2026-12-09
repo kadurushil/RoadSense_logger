@@ -45,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -111,12 +112,6 @@ fun VisionDashboardCard(
     ) {
         derivedStateOf {
             !isReplayMode && !isCameraFullScreen && !isCalibrationFullScreen && !isPreviewMutedByUser && hasCameraPermission && isCurrentTabProvider()
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            viewModel.onVisionTabActiveChanged(false)
         }
     }
 
@@ -271,17 +266,38 @@ private fun VisionControlsColumn(
     onGrantPermission: () -> Unit
 ) {
     val bench = visionState.benchmarkSnapshot
+    val isLocked = visionState.isRecordingLocked
+
+    // Strict recording exclusion banner
+    if (isLocked) {
+        Surface(
+            color = MaterialTheme.colorScheme.errorContainer,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "RECORDING LOCK: AI Vision is disabled during active recording to protect 30 FPS MP4 & sensor streams.",
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+            )
+        }
+    }
 
     // 1. Header & Master Toggle
     Card(
         colors = CardDefaults.cardColors(
             containerColor = when {
+                isLocked -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
                 visionState.thermalMode == VisionThermalMode.PAUSED_HOT -> MaterialTheme.colorScheme.errorContainer
                 visionState.isEnabled -> MaterialTheme.colorScheme.primaryContainer
                 else -> MaterialTheme.colorScheme.surfaceVariant
             }
         ),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (isLocked) 0.55f else 1f)
     ) {
         Row(
             modifier = Modifier
@@ -292,16 +308,18 @@ private fun VisionControlsColumn(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Vision Benchmark (Phase 0)",
+                    text = "AI Vision Detector (YOLOv8n)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 val statusSubtitle = when {
+                    isLocked -> "Disabled during recording"
                     visionState.isSuiteRunning -> visionState.suiteStatusText ?: "Suite Running..."
                     !hasCameraPermission && visionState.inputSource == VisionInputSource.LIVE_CAMERA -> "Camera permission required"
                     visionState.isLoadingModel -> "Loading ${visionState.selectedModel.shortLabel}..."
+                    visionState.isSoftPaused -> "Soft-Paused (${visionState.softPauseReason ?: "Idle"})"
                     visionState.thermalMode == VisionThermalMode.PAUSED_HOT -> "Paused: Thermal >= 43°C"
                     bench.isRunning -> "Bench ${bench.elapsedSec}/${bench.durationSec}s (${bench.measuredFrames}f)"
                     visionState.isEnabled -> "${visionState.inputSource.shortLabel} • ${visionState.activeDelegateLabel}"
@@ -318,13 +336,15 @@ private fun VisionControlsColumn(
             if (!hasCameraPermission) {
                 Button(
                     onClick = onGrantPermission,
+                    enabled = !isLocked,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text("Grant", maxLines = 1, softWrap = false, fontSize = 11.sp)
                 }
             } else {
                 Switch(
-                    checked = visionState.isEnabled,
+                    checked = visionState.isEnabled && !isLocked,
+                    enabled = !isLocked,
                     onCheckedChange = { viewModel.setVisionEnabled(it) }
                 )
             }
@@ -351,7 +371,9 @@ private fun VisionControlsColumn(
     // 2. Model & Delegate Selector
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (isLocked) 0.45f else 1f)
     ) {
         Column(
             modifier = Modifier.padding(10.dp),
@@ -369,7 +391,7 @@ private fun VisionControlsColumn(
             ) {
                 VisionInputSource.entries.forEach { src ->
                     val selected = visionState.inputSource == src
-                    val enabled = !bench.isRunning && !visionState.isSuiteRunning &&
+                    val enabled = !isLocked && !bench.isRunning && !visionState.isSuiteRunning &&
                         (src != VisionInputSource.REPLAY_MP4 || visionState.replayVideoAvailable)
                     if (selected) {
                         Button(
@@ -418,7 +440,7 @@ private fun VisionControlsColumn(
                             if (selected) {
                                 Button(
                                     onClick = {},
-                                    enabled = !bench.isRunning,
+                                    enabled = !isLocked && !bench.isRunning,
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
@@ -427,7 +449,7 @@ private fun VisionControlsColumn(
                             } else {
                                 OutlinedButton(
                                     onClick = { viewModel.selectVisionModel(spec) },
-                                    enabled = !bench.isRunning,
+                                    enabled = !isLocked && !bench.isRunning,
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
@@ -480,7 +502,7 @@ private fun VisionControlsColumn(
                     if (selected) {
                         Button(
                             onClick = {},
-                            enabled = !bench.isRunning,
+                            enabled = !isLocked && !bench.isRunning,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier.weight(1f)
                         ) {
@@ -489,7 +511,7 @@ private fun VisionControlsColumn(
                     } else {
                         OutlinedButton(
                             onClick = { viewModel.selectVisionDelegate(mode) },
-                            enabled = !bench.isRunning,
+                            enabled = !isLocked && !bench.isRunning,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier.weight(1f)
                         ) {
@@ -514,6 +536,7 @@ private fun VisionControlsColumn(
                 Slider(
                     value = visionState.confidenceThreshold,
                     onValueChange = { viewModel.setVisionConfidenceThreshold(it) },
+                    enabled = !isLocked,
                     valueRange = 0.20f..0.60f,
                     modifier = Modifier.weight(1f)
                 )
@@ -527,7 +550,9 @@ private fun VisionControlsColumn(
     // 4. Phase 0 Benchmark Runner & Results Table
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (isLocked) 0.45f else 1f)
     ) {
         Column(
             modifier = Modifier.padding(10.dp),
@@ -575,6 +600,7 @@ private fun VisionControlsColumn(
                 )
                 Switch(
                     checked = visionState.bypassThermalGuard,
+                    enabled = !isLocked,
                     onCheckedChange = { viewModel.setVisionBypassThermalGuard(it) }
                 )
             }
@@ -593,6 +619,7 @@ private fun VisionControlsColumn(
                 )
                 Switch(
                     checked = visionState.debugLogsEnabled,
+                    enabled = !isLocked,
                     onCheckedChange = { viewModel.setVisionDebugLogsEnabled(it) }
                 )
             }
@@ -601,7 +628,8 @@ private fun VisionControlsColumn(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val canStart = (hasCameraPermission || visionState.inputSource == VisionInputSource.REPLAY_MP4) &&
+                val canStart = !isLocked &&
+                    (hasCameraPermission || visionState.inputSource == VisionInputSource.REPLAY_MP4) &&
                     !bench.isRunning && !visionState.isSuiteRunning && !visionState.isLoadingModel
                 Button(
                     onClick = { viewModel.startVisionBenchmark(60) },
@@ -639,7 +667,8 @@ private fun VisionControlsColumn(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val canSuite = visionState.replayVideoAvailable && !bench.isRunning && !visionState.isSuiteRunning && !visionState.isLoadingModel
+                val canSuite = !isLocked && visionState.replayVideoAvailable &&
+                    !bench.isRunning && !visionState.isSuiteRunning && !visionState.isLoadingModel
                 OutlinedButton(
                     onClick = { viewModel.startVisionTop3Suite(durationSec = 60, cooldownSec = 15, useMp4 = true) },
                     enabled = canSuite,

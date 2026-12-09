@@ -90,6 +90,12 @@ enum class VisionInputSource(
     REPLAY_MP4("mp4", "Replay MP4")
 }
 
+val DEFAULT_VISION_MODEL: VisionModelSpec = VisionModelSpec.YOLOV8N_FP16
+val DEFAULT_VISION_DELEGATE: VisionDelegateMode = VisionDelegateMode.GPU_DELEGATE_V2
+const val DEFAULT_VISION_CONF_THRESHOLD: Float = 0.40f
+const val MIN_VISION_CONF_THRESHOLD: Float = 0.15f
+const val MAX_VISION_CONF_THRESHOLD: Float = 0.85f
+
 @Immutable
 data class VisionDetection(
     val classId: Int,
@@ -173,15 +179,18 @@ data class VisionUiState(
     val inputSource: VisionInputSource = VisionInputSource.LIVE_CAMERA,
     val replayVideoAvailable: Boolean = false,
     val replayVideoLabel: String = "bench_road.mp4",
-    val selectedModel: VisionModelSpec = VisionModelSpec.YOLOV8N_FP16,
-    val selectedDelegate: VisionDelegateMode = VisionDelegateMode.GPU_DELEGATE_V2,
+    val selectedModel: VisionModelSpec = DEFAULT_VISION_MODEL,
+    val selectedDelegate: VisionDelegateMode = DEFAULT_VISION_DELEGATE,
     val activeDelegateLabel: String = "Idle",
-    val confidenceThreshold: Float = 0.40f,
+    val confidenceThreshold: Float = DEFAULT_VISION_CONF_THRESHOLD,
     val thermalMode: VisionThermalMode = VisionThermalMode.NOMINAL_10HZ,
     val bypassThermalGuard: Boolean = false,
     val debugLogsEnabled: Boolean = false,
     val batteryTempC: Float = 0f,
     val isLoadingModel: Boolean = false,
+    val isRecordingLocked: Boolean = false,
+    val isSoftPaused: Boolean = false,
+    val softPauseReason: String? = null,
     val isSuiteRunning: Boolean = false,
     val suiteStatusText: String? = null,
     val errorMessage: String? = null,
@@ -189,3 +198,26 @@ data class VisionUiState(
     val completedRuns: List<VisionBenchmarkResult> = emptyList(),
     val csvReportPath: String? = null
 )
+
+/**
+ * Pure Kotlin pause-state evaluator shared between [VisionPipelineController] and JVM unit tests.
+ */
+object VisionPauseEvaluator {
+    fun evaluatePauseReason(
+        isEnabled: Boolean,
+        isRecordingLocked: Boolean,
+        thermalMode: VisionThermalMode,
+        inputSource: VisionInputSource,
+        isCameraViewportVisible: Boolean,
+        isVisionTabVisible: Boolean,
+        isSuiteRunning: Boolean
+    ): String? = when {
+        isRecordingLocked -> "Disabled during recording"
+        !isEnabled -> null
+        thermalMode == VisionThermalMode.PAUSED_HOT -> "Thermal >= 43°C"
+        isSuiteRunning -> null
+        inputSource == VisionInputSource.REPLAY_MP4 && !isVisionTabVisible -> "Off Vision tab"
+        inputSource == VisionInputSource.LIVE_CAMERA && !isCameraViewportVisible -> "Off-camera tab"
+        else -> null
+    }
+}

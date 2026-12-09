@@ -9,6 +9,7 @@ import android.os.SystemClock
 import com.bajajauto.roadsense.camera.CameraEngine
 import com.bajajauto.roadsense.diagnostics.ThermalSeverity
 import com.bajajauto.roadsense.logging.AppLogger
+import com.bajajauto.roadsense.storage.AppPreferences
 import com.bajajauto.roadsense.vision.benchmark.VisionBenchmarkRunner
 import com.bajajauto.roadsense.vision.detector.TfliteVisionDetector
 import com.bajajauto.roadsense.vision.detector.VisionDetector
@@ -28,10 +29,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class VisionPipelineController(
     private val context: Context,
-    private val cameraEngine: CameraEngine
+    private val cameraEngine: CameraEngine,
+    private val appPreferences: AppPreferences? = null
 ) {
     companion object {
         private const val TAG = "VisionPipeline"
+        private const val RECORDING_LOCK_MSG = "AI Vision disabled during active recording"
+        private const val HEALTH_LOG_INTERVAL_NS = 10_000_000_000L
         private val TOP3_SUITE = listOf(
             VisionModelSpec.YOLOV8N_FP16 to VisionDelegateMode.GPU_DELEGATE_V2,
             VisionModelSpec.YOLOV8N_FP16 to VisionDelegateMode.XNNPACK_CPU_4T,
@@ -44,10 +48,17 @@ class VisionPipelineController(
         File(File(baseDir, "vision_bench"), "bench_road.mp4")
     }
 
+    private val initialModel = appPreferences?.visionModelSpec ?: DEFAULT_VISION_MODEL
+    private val initialDelegate = appPreferences?.visionDelegateMode ?: DEFAULT_VISION_DELEGATE
+    private val initialConfidence = appPreferences?.visionConfidenceThreshold ?: DEFAULT_VISION_CONF_THRESHOLD
+
     private val _uiState = MutableStateFlow(
         VisionUiState(
             replayVideoAvailable = replayVideoFile.exists(),
-            replayVideoLabel = replayVideoFile.name
+            replayVideoLabel = replayVideoFile.name,
+            selectedModel = initialModel,
+            selectedDelegate = initialDelegate,
+            confidenceThreshold = initialConfidence
         )
     )
     val uiState: StateFlow<VisionUiState> = _uiState.asStateFlow()
@@ -78,12 +89,19 @@ class VisionPipelineController(
     @Volatile
     private var debugLogsEnabled = false
     @Volatile
-    private var confidenceThreshold = 0.40f
+    private var confidenceThreshold = initialConfidence
+    @Volatile
+    private var isRecordingLocked = false
+    @Volatile
+    private var isCameraViewportVisible = true
+    @Volatile
+    private var isVisionTabVisible = false
 
     private var fpsWindowStartNs = 0L
     private var fpsWindowFrames = 0
     private var currentFps = 0f
     private var lastBenchSnapshotEmitNs = 0L
+    private var lastHealthLogNs = 0L
 
     private val suiteCancelled = AtomicBoolean(false)
     private var suiteThread: Thread? = null
@@ -93,6 +111,14 @@ class VisionPipelineController(
         File(File(baseDir, "app_logs"), "vision_benchmark_results.csv")
     }
 
+    init {
+        cameraEngine.onVisionSurfaceRejectedListener = { reason ->
+            AppLogger.w(TAG, "Disabling Vision due to Camera2 surface rejection: $reason")
+            stopPipeline()
+            _uiState.update { it.copy(errorMessage = reason) }
+        }
+    }
+
     fun refreshReplayAvailability() {
         val exists = replayVideoFile.exists() && replayVideoFile.length() > 0L
         if (_uiState.value.replayVideoAvailable != exists) {
@@ -100,7 +126,15 @@ class VisionPipelineController(
         }
     }
 
+    fun toggleEnabled() {
+        setEnabled(!_uiState.value.isEnabled)
+    }
+
     fun setEnabled(enabled: Boolean) {
+        if (enabled && (isRecordingLocked || cameraEngine.isVideoRecordingActive)) {
+            _uiState.update { it.copy(isRecordingLocked = true, errorMessage = RECORDING_LOCK_MSG) }
+            return
+        }
         if (enabled) {
             startPipeline()
         } else {
@@ -109,7 +143,55 @@ class VisionPipelineController(
         }
     }
 
+    fun onRecordingStateChanged(locked: Boolean) {
+        if (locked) {
+            val wasLocked = isRecordingLocked
+            isRecordingLocked = true
+            if (!wasLocked || _uiState.value.isEnabled || _uiState.value.isSuiteRunning) {
+                AppLogger.i(TAG, "Recording active/pending — locking AI Vision OFF")
+            }
+            stopSuite()
+            stopPipeline()
+            _uiState.update {
+                it.copy(
+                    isEnabled = false,
+                    isRecordingLocked = true,
+                    isSoftPaused = false,
+                    softPauseReason = null,
+                    errorMessage = null
+                )
+            }
+        } else {
+            if (!isRecordingLocked) return
+            isRecordingLocked = false
+            AppLogger.i(TAG, "Recording stopped — AI Vision controls unlocked (staying OFF)")
+            _uiState.update {
+                val clearErr = if (it.errorMessage == RECORDING_LOCK_MSG) null else it.errorMessage
+                it.copy(
+                    isRecordingLocked = false,
+                    errorMessage = clearErr
+                )
+            }
+        }
+    }
+
+    fun onCameraViewportActiveChanged(cameraViewportVisible: Boolean, visionTabVisible: Boolean = isVisionTabVisible) {
+        if (isCameraViewportVisible == cameraViewportVisible && isVisionTabVisible == visionTabVisible) return
+        isCameraViewportVisible = cameraViewportVisible
+        isVisionTabVisible = visionTabVisible
+        syncPauseUiState()
+    }
+
+    fun onCameraLensChanged() {
+        val state = _uiState.value
+        if (!state.isEnabled || isRecordingLocked || state.inputSource != VisionInputSource.LIVE_CAMERA) return
+        AppLogger.i(TAG, "Camera lens changed while AI Vision active — reconfiguring VisionFrameTap")
+        stopPipeline()
+        startPipeline()
+    }
+
     fun selectInputSource(source: VisionInputSource) {
+        if (isRecordingLocked || cameraEngine.isVideoRecordingActive) return
         if (_uiState.value.inputSource == source) return
         if (source == VisionInputSource.REPLAY_MP4 && !replayVideoFile.exists()) {
             _uiState.update { it.copy(errorMessage = "Missing replay MP4: ${replayVideoFile.absolutePath}") }
@@ -123,17 +205,20 @@ class VisionPipelineController(
             stopPipeline()
         }
         _uiState.update { it.copy(inputSource = source, errorMessage = null) }
+        syncPauseUiState()
         if (wasEnabled) {
             startPipeline()
         }
     }
 
     fun selectModel(model: VisionModelSpec) {
+        if (isRecordingLocked || cameraEngine.isVideoRecordingActive) return
         val prev = _uiState.value.selectedModel
         if (prev == model) return
         if (_uiState.value.benchmarkSnapshot.isRunning) {
             stopBenchmark()
         }
+        appPreferences?.visionModelSpec = model
         _uiState.update { it.copy(selectedModel = model, errorMessage = null) }
         if (_uiState.value.isEnabled) {
             reloadDetectorAsync()
@@ -141,11 +226,13 @@ class VisionPipelineController(
     }
 
     fun selectDelegate(delegate: VisionDelegateMode) {
+        if (isRecordingLocked || cameraEngine.isVideoRecordingActive) return
         val prev = _uiState.value.selectedDelegate
         if (prev == delegate) return
         if (_uiState.value.benchmarkSnapshot.isRunning) {
             stopBenchmark()
         }
+        appPreferences?.visionDelegateMode = delegate
         _uiState.update { it.copy(selectedDelegate = delegate, errorMessage = null) }
         if (_uiState.value.isEnabled) {
             reloadDetectorAsync()
@@ -153,8 +240,10 @@ class VisionPipelineController(
     }
 
     fun setConfidenceThreshold(threshold: Float) {
-        val clamped = threshold.coerceIn(0.15f, 0.85f)
+        if (isRecordingLocked || cameraEngine.isVideoRecordingActive) return
+        val clamped = threshold.coerceIn(MIN_VISION_CONF_THRESHOLD, MAX_VISION_CONF_THRESHOLD)
         confidenceThreshold = clamped
+        appPreferences?.visionConfidenceThreshold = clamped
         _uiState.update { it.copy(confidenceThreshold = clamped) }
     }
 
@@ -218,9 +307,14 @@ class VisionPipelineController(
                 batteryTempC = currentBatteryTempC
             )
         }
+        syncPauseUiState()
     }
 
     fun startBenchmark(durationSec: Int) {
+        if (isRecordingLocked || cameraEngine.isVideoRecordingActive) {
+            _uiState.update { it.copy(isRecordingLocked = true, errorMessage = RECORDING_LOCK_MSG) }
+            return
+        }
         if (!_uiState.value.isEnabled) {
             startPipeline()
         }
@@ -260,6 +354,10 @@ class VisionPipelineController(
     }
 
     fun startTop3Suite(durationSec: Int = 300, cooldownSec: Int = 30, useMp4: Boolean = true) {
+        if (isRecordingLocked || cameraEngine.isVideoRecordingActive) {
+            _uiState.update { it.copy(isRecordingLocked = true, errorMessage = RECORDING_LOCK_MSG) }
+            return
+        }
         if (_uiState.value.isSuiteRunning) return
         if (useMp4 && !replayVideoFile.exists()) {
             _uiState.update { it.copy(errorMessage = "Missing replay MP4: ${replayVideoFile.absolutePath}") }
@@ -408,10 +506,22 @@ class VisionPipelineController(
 
     private fun startPipeline() {
         synchronized(lifecycleLock) {
+            if (isRecordingLocked || cameraEngine.isVideoRecordingActive) {
+                _uiState.update {
+                    it.copy(
+                        isEnabled = false,
+                        isRecordingLocked = true,
+                        isSoftPaused = false,
+                        softPauseReason = null,
+                        errorMessage = RECORDING_LOCK_MSG
+                    )
+                }
+                return
+            }
             if (_uiState.value.isEnabled && (frameTap != null || videoReplaySource != null)) return
 
             val sourceMode = _uiState.value.inputSource
-            val thread = HandlerThread("Vision-Infer", Process.THREAD_PRIORITY_DEFAULT).apply { start() }
+            val thread = HandlerThread("Vision-Infer", Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
             val handler = Handler(thread.looper)
 
             if (sourceMode == VisionInputSource.REPLAY_MP4) {
@@ -422,7 +532,7 @@ class VisionPipelineController(
                         val ms = currentThermalMode.targetIntervalMs
                         if (ms == Long.MAX_VALUE) Long.MAX_VALUE else ms * 1_000_000L
                     },
-                    isPausedProvider = { currentThermalMode == VisionThermalMode.PAUSED_HOT },
+                    isPausedProvider = { isPipelineSoftPaused() },
                     onFrameReady = { scratch ->
                         handler.post { processFrameOnInferThread(scratch) }
                     },
@@ -455,7 +565,7 @@ class VisionPipelineController(
                         val ms = currentThermalMode.targetIntervalMs
                         if (ms == Long.MAX_VALUE) Long.MAX_VALUE else ms * 1_000_000L
                     },
-                    isPausedProvider = { currentThermalMode == VisionThermalMode.PAUSED_HOT },
+                    isPausedProvider = { isPipelineSoftPaused() },
                     onFrameReady = { scratch ->
                         handler.post { processFrameOnInferThread(scratch) }
                     }
@@ -483,6 +593,7 @@ class VisionPipelineController(
             fpsWindowStartNs = 0L
             fpsWindowFrames = 0
             currentFps = 0f
+            lastHealthLogNs = 0L
 
             _uiState.update {
                 it.copy(
@@ -492,6 +603,7 @@ class VisionPipelineController(
                     csvReportPath = csvOutputFile.absolutePath
                 )
             }
+            syncPauseUiState()
             reloadDetectorAsync()
         }
     }
@@ -544,7 +656,7 @@ class VisionPipelineController(
     private fun processFrameOnInferThread(scratch: YuvFrameScratchBuffer) {
         try {
             val activeDetector = detector ?: return
-            if (!_uiState.value.isEnabled || currentThermalMode == VisionThermalMode.PAUSED_HOT) return
+            if (!_uiState.value.isEnabled || isPipelineSoftPaused()) return
 
             val out = activeDetector.detect(scratch, confidenceThreshold)
             val nowNs = SystemClock.elapsedRealtimeNanos()
@@ -615,6 +727,25 @@ class VisionPipelineController(
                 droppedBusyFrames = dropped
             )
             _latestResult.value = result
+
+            if (lastHealthLogNs == 0L || (nowNs - lastHealthLogNs) >= HEALTH_LOG_INTERVAL_NS) {
+                lastHealthLogNs = nowNs
+                AppLogger.i(
+                    "VisionHealth",
+                    String.format(
+                        Locale.US,
+                        "model=%s | del=%s | fps=%.1f | tot=%.1fms | dets=%d | dBusy=%d | thrm=%s | temp=%.1fC",
+                        activeDetector.modelSpec.id,
+                        out.activeDelegateLabel,
+                        currentFps,
+                        out.totalMs,
+                        out.detections.size,
+                        dropped,
+                        currentThermalMode.name,
+                        currentBatteryTempC
+                    )
+                )
+            }
 
             val shouldFinishBench = benchmarkRunner.recordFrame(
                 preprocessMs = out.preprocessMs,
@@ -727,6 +858,8 @@ class VisionPipelineController(
                 it.copy(
                     isEnabled = false,
                     isLoadingModel = false,
+                    isSoftPaused = false,
+                    softPauseReason = null,
                     activeDelegateLabel = "Idle",
                     benchmarkSnapshot = VisionBenchmarkSnapshot()
                 )
@@ -735,6 +868,47 @@ class VisionPipelineController(
         }
         if (pendingResult != null) {
             finalizeBenchmarkResult(pendingResult, reason = "stopped_on_disable")
+        }
+    }
+
+    private fun isPipelineSoftPaused(): Boolean {
+        val state = _uiState.value
+        return VisionPauseEvaluator.evaluatePauseReason(
+            isEnabled = state.isEnabled,
+            isRecordingLocked = isRecordingLocked,
+            thermalMode = currentThermalMode,
+            inputSource = state.inputSource,
+            isCameraViewportVisible = isCameraViewportVisible,
+            isVisionTabVisible = isVisionTabVisible,
+            isSuiteRunning = state.isSuiteRunning
+        ) != null
+    }
+
+    private fun syncPauseUiState() {
+        val state = _uiState.value
+        val reason = VisionPauseEvaluator.evaluatePauseReason(
+            isEnabled = state.isEnabled,
+            isRecordingLocked = isRecordingLocked,
+            thermalMode = currentThermalMode,
+            inputSource = state.inputSource,
+            isCameraViewportVisible = isCameraViewportVisible,
+            isVisionTabVisible = isVisionTabVisible,
+            isSuiteRunning = state.isSuiteRunning
+        )
+        val paused = reason != null && state.isEnabled
+        if (state.isSoftPaused != paused || state.softPauseReason != reason) {
+            if (state.isEnabled && !isRecordingLocked) {
+                AppLogger.i(TAG, if (paused) "Vision soft-paused: $reason" else "Vision resumed")
+            }
+            _uiState.update {
+                it.copy(
+                    isSoftPaused = paused,
+                    softPauseReason = reason
+                )
+            }
+            if (paused) {
+                _latestResult.value = null
+            }
         }
     }
 

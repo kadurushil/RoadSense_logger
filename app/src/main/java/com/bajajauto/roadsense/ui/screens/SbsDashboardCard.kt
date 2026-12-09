@@ -39,8 +39,12 @@ import com.bajajauto.roadsense.HudOverlayMode
 import com.bajajauto.roadsense.camera.CameraEngineState
 import com.bajajauto.roadsense.models.RadarFrame
 import com.bajajauto.roadsense.ui.RadarViewModel
+import com.bajajauto.roadsense.ui.components.IsolatedVisionDetectionOverlay
 import com.bajajauto.roadsense.ui.components.RadarBevPlot
 import com.bajajauto.roadsense.ui.components.ViewfinderRadarOverlay
+import com.bajajauto.roadsense.vision.VisionThermalMode
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * Side-by-Side (SBS) Synchronized Feed Dashboard Card:
@@ -143,6 +147,14 @@ private fun SbsCameraFeedPane(
     val isRadarOverlayEnabled by viewModel.isRadarOverlayEnabled.collectAsState()
     val isRadarArcsEnabled by viewModel.isRadarArcsEnabled.collectAsState()
     val debugState by viewModel.debugToggleState.collectAsState()
+    val visionChipState by remember(viewModel) {
+        viewModel.visionUiState
+            .map { Triple(it.isEnabled, it.isRecordingLocked, it.thermalMode) }
+            .distinctUntilChanged()
+    }.collectAsState(initial = Triple(false, false, VisionThermalMode.NOMINAL_10HZ))
+    val isVisionEnabled = visionChipState.first
+    val isVisionRecordingLocked = visionChipState.second
+    val isVisionHotPaused = visionChipState.third == VisionThermalMode.PAUSED_HOT
 
     var previewWidth by remember { mutableIntStateOf(1920) }
     var previewHeight by remember { mutableIntStateOf(1080) }
@@ -331,6 +343,42 @@ private fun SbsCameraFeedPane(
                     }
                 }
 
+                // AI Vision Toggle Chip (strictly disabled during active recording)
+                Surface(
+                    selected = isVisionEnabled && !isVisionRecordingLocked,
+                    enabled = !isVisionRecordingLocked,
+                    onClick = { viewModel.toggleVisionEnabled() },
+                    shape = RoundedCornerShape(4.dp),
+                    color = when {
+                        isVisionRecordingLocked -> Color(0xFF1A1F28)
+                        isVisionHotPaused && isVisionEnabled -> Color(0xFF7F1D1D).copy(alpha = 0.7f)
+                        isVisionEnabled -> Color(0xFF0E7490).copy(alpha = 0.75f)
+                        else -> Color(0xFF1E2530)
+                    },
+                    contentColor = when {
+                        isVisionRecordingLocked -> Color(0xFF607D8B)
+                        isVisionHotPaused && isVisionEnabled -> Color(0xFFFCA5A5)
+                        isVisionEnabled -> Color(0xFF67E8F9)
+                        else -> Color(0xFF90A4AE)
+                    },
+                    modifier = Modifier.height(20.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                        Text(
+                            text = when {
+                                isVisionRecordingLocked -> "AI REC"
+                                isVisionHotPaused && isVisionEnabled -> "AI THRM"
+                                isVisionEnabled -> "AI ON"
+                                else -> "AI OFF"
+                            },
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
                 // Bench Timing Log Chip (synchronized with BEV/Overlay [DRAW_*] timing logs)
                 if (debugState.masterDebugEnabled) {
                     Surface(
@@ -389,6 +437,14 @@ private fun SbsCameraFeedPane(
                         contentAlignment = Alignment.Center
                     ) {
                         Spacer(modifier = Modifier.fillMaxSize())
+
+                        // Draw AI Vision bounding boxes behind Radar lollipops
+                        IsolatedVisionDetectionOverlay(
+                            viewModel = viewModel,
+                            showHudPill = true,
+                            compactHud = true,
+                            modifier = Modifier.fillMaxSize()
+                        )
 
                         if (isRadarOverlayEnabled) {
                             val overlayFrameProducer: () -> RadarFrame? = if (frameProducer != null) {

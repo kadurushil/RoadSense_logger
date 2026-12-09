@@ -8,14 +8,20 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import com.bajajauto.roadsense.ui.RadarViewModel
 import com.bajajauto.roadsense.vision.VisionFrameResult
+import com.bajajauto.roadsense.vision.VisionInputSource
 import com.bajajauto.roadsense.vision.VisionThermalMode
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.util.Locale
 
 /**
@@ -51,13 +57,15 @@ fun ReplayVideoCanvas(
 }
 
 /**
- * Zero-recomposition Direct Canvas overlay for Phase 0 live vehicle detection boxes & timing HUD.
+ * Zero-recomposition Direct Canvas overlay for live vehicle detection boxes & timing HUD.
  * Reads [visionResultState] strictly inside DrawScope on its own RenderNode layer.
  */
 @Composable
 fun VisionDetectionOverlay(
     visionResultState: State<VisionFrameResult?>,
     isVisionEnabled: Boolean,
+    showHudPill: Boolean = true,
+    compactHud: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current.density
@@ -139,34 +147,80 @@ fun VisionDetectionOverlay(
             nc.drawText(tagText, l + padH, baseline, labelPaint)
         }
 
-        // Top-left live inference HUD pill
-        val hudStr = if (res.thermalMode == VisionThermalMode.PAUSED_HOT) {
-            String.format(Locale.US, "AI PAUSED (%.1f°C)", res.batteryTempC)
-        } else {
-            String.format(
-                Locale.US,
-                "%s | %.1f FPS | %.1fms (%.1f+%.1f+%.1f) | %d obj",
-                res.modelSpec.shortLabel,
-                res.effectiveFps,
-                res.totalMs,
-                res.preprocessMs,
-                res.inferMs,
-                res.postprocessMs,
-                res.detections.size
-            )
+        if (showHudPill) {
+            // Top-left live inference HUD pill
+            val hudStr = when {
+                res.thermalMode == VisionThermalMode.PAUSED_HOT ->
+                    String.format(Locale.US, "AI PAUSED (%.1f°C)", res.batteryTempC)
+                compactHud ->
+                    String.format(
+                        Locale.US,
+                        "AI: %.1f FPS (%.0fms) | %d obj",
+                        res.effectiveFps,
+                        res.totalMs,
+                        res.detections.size
+                    )
+                else ->
+                    String.format(
+                        Locale.US,
+                        "%s | %.1f FPS | %.1fms (%.1f+%.1f+%.1f) | %d obj",
+                        res.modelSpec.shortLabel,
+                        res.effectiveFps,
+                        res.totalMs,
+                        res.preprocessMs,
+                        res.inferMs,
+                        res.postprocessMs,
+                        res.detections.size
+                    )
+            }
+            val hudW = hudTextPaint.measureText(hudStr)
+            val margin = 8f * density
+            val hudPadX = 7f * density
+            val hudH = 20f * density
+            pillRect.set(margin, margin, (margin + hudW + hudPadX * 2f).coerceAtMost(w - margin), margin + hudH)
+            pillBgPaint.color = when {
+                res.thermalMode == VisionThermalMode.PAUSED_HOT -> 0xD9991B1B.toInt()
+                res.totalMs <= 100f -> 0xC80F172A.toInt()
+                else -> 0xD978350F.toInt()
+            }
+            nc.drawRoundRect(pillRect, 5f * density, 5f * density, pillBgPaint)
+            val hudBaseline = margin + (hudH / 2f) - ((hudTextPaint.descent() + hudTextPaint.ascent()) / 2f)
+            nc.drawText(hudStr, margin + hudPadX, hudBaseline, hudTextPaint)
         }
-        val hudW = hudTextPaint.measureText(hudStr)
-        val margin = 8f * density
-        val hudPadX = 7f * density
-        val hudH = 20f * density
-        pillRect.set(margin, margin, (margin + hudW + hudPadX * 2f).coerceAtMost(w - margin), margin + hudH)
-        pillBgPaint.color = when {
-            res.thermalMode == VisionThermalMode.PAUSED_HOT -> 0xD9991B1B.toInt()
-            res.totalMs <= 30f -> 0xC80F172A.toInt()
-            else -> 0xD978350F.toInt()
-        }
-        nc.drawRoundRect(pillRect, 5f * density, 5f * density, pillBgPaint)
-        val hudBaseline = margin + (hudH / 2f) - ((hudTextPaint.descent() + hudTextPaint.ascent()) / 2f)
-        nc.drawText(hudStr, margin + hudPadX, hudBaseline, hudTextPaint)
     }
+}
+
+/**
+ * Isolated Vision detection leaf composable: only subscribes to [RadarViewModel.latestVisionResult]
+ * when AI Vision is actively enabled and unlocked, guaranteeing 0 Compose wakeups when OFF or recording.
+ */
+@Composable
+fun IsolatedVisionDetectionOverlay(
+    viewModel: RadarViewModel,
+    showHudPill: Boolean = true,
+    compactHud: Boolean = true,
+    liveCameraOnly: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val isActive by remember(viewModel, liveCameraOnly) {
+        viewModel.visionUiState
+            .map { s ->
+                s.isEnabled &&
+                    !s.isRecordingLocked &&
+                    !s.isSoftPaused &&
+                    (!liveCameraOnly || s.inputSource == VisionInputSource.LIVE_CAMERA)
+            }
+            .distinctUntilChanged()
+    }.collectAsState(initial = false)
+
+    if (!isActive) return
+
+    val visionResultState = viewModel.latestVisionResult.collectAsState()
+    VisionDetectionOverlay(
+        visionResultState = visionResultState,
+        isVisionEnabled = true,
+        showHudPill = showHudPill,
+        compactHud = compactHud,
+        modifier = modifier
+    )
 }

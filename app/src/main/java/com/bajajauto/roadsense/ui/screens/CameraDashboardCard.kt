@@ -47,8 +47,12 @@ import com.bajajauto.roadsense.camera.RoadAeMode
 import com.bajajauto.roadsense.camera.RoadAeState
 import com.bajajauto.roadsense.ui.RadarViewModel
 import com.bajajauto.roadsense.ui.components.CameraCalibrationCard
+import com.bajajauto.roadsense.ui.components.IsolatedVisionDetectionOverlay
 import com.bajajauto.roadsense.ui.components.QuickNudgeBar
 import com.bajajauto.roadsense.ui.components.ViewfinderRadarOverlay
+import com.bajajauto.roadsense.vision.VisionThermalMode
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * Camera & Computer Vision Deck:
@@ -168,6 +172,12 @@ fun CameraDashboardCard(
                         contentAlignment = Alignment.Center
                     ) {
                         Spacer(modifier = Modifier.fillMaxSize())
+                        IsolatedVisionDetectionOverlay(
+                            viewModel = viewModel,
+                            showHudPill = true,
+                            compactHud = true,
+                            modifier = Modifier.fillMaxSize()
+                        )
                         if (isAfAeLocked) {
                             TapFocusReticleOverlay(tapPoint = tapPoint)
                         }
@@ -347,6 +357,12 @@ fun CameraDashboardCard(
                 ) {
                     if (shouldRenderPreview) {
                         Spacer(modifier = Modifier.fillMaxSize())
+                        IsolatedVisionDetectionOverlay(
+                            viewModel = viewModel,
+                            showHudPill = true,
+                            compactHud = true,
+                            modifier = Modifier.fillMaxSize()
+                        )
                         if (isAfAeLocked) {
                             TapFocusReticleOverlay(tapPoint = tapPoint)
                         }
@@ -510,13 +526,60 @@ private fun CameraPipelineStatusHeader(
                 }
             }
 
-            if (!hasCameraPermission) {
-                Button(onClick = onGrant) {
-                    Text("Grant")
+            val visionChipState by remember(viewModel) {
+                viewModel.visionUiState
+                    .map { Triple(it.isEnabled, it.isRecordingLocked, it.thermalMode) }
+                    .distinctUntilChanged()
+            }.collectAsState(initial = Triple(false, false, VisionThermalMode.NOMINAL_10HZ))
+            val isVisionEnabled = visionChipState.first
+            val isVisionLocked = visionChipState.second
+            val isVisionHot = visionChipState.third == VisionThermalMode.PAUSED_HOT
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    selected = isVisionEnabled && !isVisionLocked,
+                    enabled = !isVisionLocked,
+                    onClick = { viewModel.toggleVisionEnabled() },
+                    shape = RoundedCornerShape(6.dp),
+                    color = when {
+                        isVisionLocked -> MaterialTheme.colorScheme.surface.copy(alpha = 0.4f)
+                        isVisionHot && isVisionEnabled -> MaterialTheme.colorScheme.errorContainer
+                        isVisionEnabled -> Color(0xFF0E7490)
+                        else -> MaterialTheme.colorScheme.surface
+                    }
+                ) {
+                    Text(
+                        text = when {
+                            isVisionLocked -> "AI REC"
+                            isVisionHot && isVisionEnabled -> "AI THRM"
+                            isVisionEnabled -> "AI ON"
+                            else -> "AI OFF"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = when {
+                            isVisionLocked -> Color.Gray
+                            isVisionHot && isVisionEnabled -> MaterialTheme.colorScheme.onErrorContainer
+                            isVisionEnabled -> Color.White
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                    )
                 }
-            } else {
-                TextButton(onClick = onToggleMute) {
-                    Text(if (isPreviewMutedByUser) "Resume" else "Mute")
+
+                if (!hasCameraPermission) {
+                    Button(onClick = onGrant) {
+                        Text("Grant", maxLines = 1, softWrap = false)
+                    }
+                } else {
+                    TextButton(onClick = onToggleMute) {
+                        Text(if (isPreviewMutedByUser) "Resume" else "Mute", maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }

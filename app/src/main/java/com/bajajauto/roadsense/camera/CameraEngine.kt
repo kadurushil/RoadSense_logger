@@ -126,6 +126,10 @@ class CameraEngine(private val context: Context) {
 
     var onRecorderErrorListener: ((String) -> Unit)? = null
     var onRecorderInfoListener: ((String) -> Unit)? = null
+    var onCameraSelectionChangedListener: (() -> Unit)? = null
+    var onVisionSurfaceRejectedListener: ((String) -> Unit)? = null
+    val isVideoRecordingActive: Boolean
+        get() = isRecordingVideo || isPendingVideoRecording
     private val recorderLifecycleLock = Any()
     @Volatile
     private var maxSizeStopTriggered: Boolean = false
@@ -454,6 +458,7 @@ class CameraEngine(private val context: Context) {
         )
         _selectedCamera.value = deviceInfo
         _isOisSupported.value = deviceInfo.supportsOis
+        onCameraSelectionChangedListener?.invoke()
 
         if (cameraDevice != null) {
             closeCamera()
@@ -726,6 +731,22 @@ class CameraEngine(private val context: Context) {
         } catch (e: Exception) {
             AppLogger.w(TAG, "Failed to query YUV_420_888 sizes; using ${targetWidth}x${targetHeight}: ${e.message}")
             android.util.Size(targetWidth, targetHeight)
+        }
+    }
+
+    /**
+     * Returns whether the selected camera HAL advertises LIMITED/FULL/LEVEL_3 capability
+     * supporting 3 concurrent outputs (Preview + Video + <=640x480 YUV analysis).
+     */
+    fun supportsConcurrentVisionRecording(): Boolean {
+        val targetCameraId = _selectedCamera.value?.id ?: getBackCameraId() ?: "0"
+        return try {
+            val chars = cameraManager.getCameraCharacteristics(targetCameraId)
+            val hwLevel = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
+            hwLevel != null && hwLevel != CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
+        } catch (e: Exception) {
+            AppLogger.w(TAG, "Failed checking Camera2 hardware level for 3-surface support: ${e.message}")
+            false
         }
     }
 
@@ -1096,6 +1117,17 @@ class CameraEngine(private val context: Context) {
                         try {
                             session.close()
                         } catch (_: Exception) {}
+                        return
+                    }
+                    if (!isRecordingVideo && !isPendingVideoRecording && visionAnalysisSurface != null) {
+                        AppLogger.w(TAG, "CameraCaptureSession rejected optional Vision analysis surface; retrying Preview only")
+                        visionAnalysisSurface = null
+                        onVisionSurfaceRejectedListener?.invoke("Camera HAL rejected analysis stream")
+                        backgroundHandler?.post {
+                            if (cameraDevice != null && !isRecordingVideo && !isPendingVideoRecording) {
+                                createCaptureSession()
+                            }
+                        }
                         return
                     }
                     AppLogger.e(TAG, "CameraCaptureSession configuration failed")

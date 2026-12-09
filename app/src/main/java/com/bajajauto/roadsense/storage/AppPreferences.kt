@@ -14,6 +14,13 @@ import com.bajajauto.roadsense.ui.components.gl.BevDecayPreset
 import com.bajajauto.roadsense.ui.components.gl.BevPointColorMode
 import com.bajajauto.roadsense.ui.components.gl.BevPointShape
 import com.bajajauto.roadsense.ui.components.gl.BevPointSizePreset
+import com.bajajauto.roadsense.vision.DEFAULT_VISION_CONF_THRESHOLD
+import com.bajajauto.roadsense.vision.DEFAULT_VISION_DELEGATE
+import com.bajajauto.roadsense.vision.DEFAULT_VISION_MODEL
+import com.bajajauto.roadsense.vision.MAX_VISION_CONF_THRESHOLD
+import com.bajajauto.roadsense.vision.MIN_VISION_CONF_THRESHOLD
+import com.bajajauto.roadsense.vision.VisionDelegateMode
+import com.bajajauto.roadsense.vision.VisionModelSpec
 
 /**
  * Thread-safe persistent preference store for RoadSense UI/card settings.
@@ -65,6 +72,10 @@ class AppPreferences(context: Context) {
         private const val KEY_CHART_LAYOUT_MODE = "chart_layout_mode"
         private const val KEY_CHART_TIME_WINDOW_SEC = "chart_time_window_sec"
         private const val KEY_CHART_Y_SCALE_MODE = "chart_y_scale_mode"
+
+        private const val KEY_VISION_MODEL = "vision_selected_model"
+        private const val KEY_VISION_DELEGATE = "vision_selected_delegate"
+        private const val KEY_VISION_CONF_THRESHOLD = "vision_conf_threshold"
     }
 
     var canedgeLastIp: String
@@ -291,4 +302,34 @@ class AppPreferences(context: Context) {
             val persisted = if (value == ChartYScaleMode.MANUAL) ChartYScaleMode.AUTO else value
             prefs.edit().putString(KEY_CHART_Y_SCALE_MODE, persisted.name).apply()
         }
+
+    var visionModelSpec: VisionModelSpec
+        get() {
+            val name = prefs.getString(KEY_VISION_MODEL, DEFAULT_VISION_MODEL.name)
+            return try {
+                VisionModelSpec.valueOf(name ?: DEFAULT_VISION_MODEL.name)
+            } catch (_: Exception) {
+                DEFAULT_VISION_MODEL
+            }
+        }
+        set(value) = prefs.edit().putString(KEY_VISION_MODEL, value.name).apply()
+
+    var visionDelegateMode: VisionDelegateMode
+        get() {
+            val name = prefs.getString(KEY_VISION_DELEGATE, DEFAULT_VISION_DELEGATE.name)
+            return try {
+                VisionDelegateMode.valueOf(name ?: DEFAULT_VISION_DELEGATE.name)
+            } catch (_: Exception) {
+                DEFAULT_VISION_DELEGATE
+            }
+        }
+        set(value) = prefs.edit().putString(KEY_VISION_DELEGATE, value.name).apply()
+
+    var visionConfidenceThreshold: Float
+        get() = prefs.getFloat(KEY_VISION_CONF_THRESHOLD, DEFAULT_VISION_CONF_THRESHOLD)
+            .coerceIn(MIN_VISION_CONF_THRESHOLD, MAX_VISION_CONF_THRESHOLD)
+        set(value) = prefs.edit().putFloat(
+            KEY_VISION_CONF_THRESHOLD,
+            value.coerceIn(MIN_VISION_CONF_THRESHOLD, MAX_VISION_CONF_THRESHOLD)
+        ).apply()
 }

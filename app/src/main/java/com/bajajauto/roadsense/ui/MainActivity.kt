@@ -195,6 +195,10 @@ class MainActivity : ComponentActivity() {
                         AppLogger.i("UiPerf", "[UI_PERF_TOGGLE] ADB SET_UI_PROFILING enabled=$enabled")
                     }
                     ACTION_START_VISION_SUITE -> {
+                        if (viewModel.visionUiState.value.isRecordingLocked || viewModel.cameraEngine.isVideoRecordingActive) {
+                            AppLogger.w("VisionBenchmark", "Ignoring ADB START_VISION_SUITE while recording is active")
+                            return
+                        }
                         val durationSec = intent.getIntExtra("durationSec", 300)
                         val cooldownSec = intent.getIntExtra("cooldownSec", 30)
                         val useMp4 = intent.getBooleanExtra("useMp4", true)
@@ -337,6 +341,14 @@ fun RoadSenseCockpitScreen(
     val density = LocalDensity.current
     val selectedRes by viewModel.selectedResolution.collectAsState()
     val isActiveViewport = viewportState.isActive
+    val isVisionTabActive = tabs[currentTabIndex] == CockpitTab.VISION &&
+        !isCameraFullScreen && !isCalibrationFullScreen && !isSbsFullScreen && !isRadarFullScreen
+    LaunchedEffect(isActiveViewport, isVisionTabActive) {
+        viewModel.onCameraViewportActiveChanged(
+            cameraViewportVisible = isActiveViewport,
+            visionTabVisible = isVisionTabActive
+        )
+    }
     val viewportBounds = viewportState.boundsInWindow
     val relX = if (isActiveViewport) viewportBounds.left - rootOriginInWindow.x else 0
     val relY = if (isActiveViewport) viewportBounds.top - rootOriginInWindow.y else 0

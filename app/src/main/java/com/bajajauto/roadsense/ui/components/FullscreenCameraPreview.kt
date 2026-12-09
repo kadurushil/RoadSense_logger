@@ -38,6 +38,7 @@ import com.bajajauto.roadsense.fusion.model.CalibrationParameters
 import com.bajajauto.roadsense.recording.SessionRecordingState
 import com.bajajauto.roadsense.ui.RadarViewModel
 import com.bajajauto.roadsense.ui.screens.TapFocusReticleOverlay
+import com.bajajauto.roadsense.vision.VisionThermalMode
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.util.Locale
@@ -68,6 +69,13 @@ fun FullscreenCameraPreview(
     val isAfAeLocked by viewModel.cameraEngine.isAfAeLocked.collectAsState()
     val tapPoint by viewModel.tapFocusPoint.collectAsState()
     val roadAeMode by viewModel.cameraEngine.roadAeMode.collectAsState()
+    val visionChipState by remember(viewModel) {
+        viewModel.visionUiState
+            .map { Triple(it.isEnabled, it.isRecordingLocked, it.thermalMode) }
+            .distinctUntilChanged()
+    }.collectAsState(initial = Triple(false, false, VisionThermalMode.NOMINAL_10HZ))
+    val isVisionEnabled = visionChipState.first
+    val isVisionRecordingLocked = visionChipState.second
 
     val context = LocalContext.current
     val displayRotation = remember {
@@ -128,7 +136,15 @@ fun FullscreenCameraPreview(
             }
         }
 
-        // 4. Radar HUD Overlay (Point Cloud, Tracks, Range Arcs - Isolated 20 Hz draw scope)
+        // 4. AI Vision Detection Overlay (drawn strictly behind Radar HUD lollipops; 0 wakeups when OFF/recording)
+        IsolatedVisionDetectionOverlay(
+            viewModel = viewModel,
+            showHudPill = true,
+            compactHud = true,
+            modifier = Modifier.aspectRatio(cameraAspect)
+        )
+
+        // 5. Radar HUD Overlay (Point Cloud, Tracks, Range Arcs - Isolated 20 Hz draw scope)
         if (isRadarOverlayEnabled) {
             FullscreenRadarOverlay(
                 viewModel = viewModel,
@@ -262,11 +278,30 @@ fun FullscreenCameraPreview(
                     FilterChip(
                         selected = isRadarOverlayEnabled,
                         onClick = { viewModel.toggleRadarOverlay() },
-                        label = { Text("HUD", fontSize = 10.sp) },
+                        label = { Text("HUD", fontSize = 10.sp, maxLines = 1, softWrap = false) },
                         modifier = Modifier.height(28.dp),
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = Color(0xFF4CAF50).copy(alpha = 0.35f),
                             selectedLabelColor = Color(0xFF81C784)
+                        )
+                    )
+
+                    FilterChip(
+                        selected = isVisionEnabled && !isVisionRecordingLocked,
+                        enabled = !isVisionRecordingLocked,
+                        onClick = { viewModel.toggleVisionEnabled() },
+                        label = {
+                            Text(
+                                text = if (isVisionRecordingLocked) "AI REC" else "AI",
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        modifier = Modifier.height(28.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Color(0xFF00BCD4).copy(alpha = 0.35f),
+                            selectedLabelColor = Color(0xFF67E8F9)
                         )
                     )
 
