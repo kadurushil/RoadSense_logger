@@ -527,7 +527,7 @@ class RadarTlvDecoder {
 
     /**
      * Parses TLV 5: Vehicle CAN Inputs (56 bytes).
-     * Format: <fffffffffffIBBbBB3s
+     * Format: <fffffffffffIBBbBBB2s
      */
     private fun parseCanInputs(buffer: ByteBuffer, length: Int): RadarCanInputs? {
         if (length < 56) return null
@@ -544,12 +544,13 @@ class RadarTlvDecoder {
         val rollCfDeg = buffer.float
         val yawCfDeg = buffer.float
         val timestampMs = buffer.int.toLong() and 0xFFFFFFFFL
-        val gear = buffer.get().toInt()
+        val gear = buffer.get().toInt() and 0xFF
         val brakeStatus = buffer.get().toInt() and 0xFF
         val motionState = buffer.get().toInt()
         val isVcuCanValid = (buffer.get().toInt() and 0xFF) != 0
         val imuStuckFlag = (buffer.get().toInt() and 0xFF) != 0
-        buffer.get(); buffer.get(); buffer.get() // 3 bytes alignment padding
+        val accelPedalPct = buffer.get().toInt() and 0xFF
+        buffer.get(); buffer.get() // 2 bytes alignment padding (reserved[2])
 
         return RadarCanInputs(
             speedKmph = speedKmph,
@@ -568,7 +569,8 @@ class RadarTlvDecoder {
             brakeStatus = brakeStatus,
             motionState = motionState,
             isVcuCanValid = isVcuCanValid,
-            imuStuckFlag = imuStuckFlag
+            imuStuckFlag = imuStuckFlag,
+            accelPedalPct = accelPedalPct
         )
     }
 

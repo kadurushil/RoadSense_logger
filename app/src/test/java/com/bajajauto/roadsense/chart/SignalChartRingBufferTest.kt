@@ -130,7 +130,8 @@ class SignalChartRingBufferTest {
                 brakeStatus = 1,
                 motionState = 0,
                 isVcuCanValid = true,
-                imuStuckFlag = false
+                imuStuckFlag = false,
+                accelPedalPct = 37
             ),
             canOutputs = RadarCanOutputs(
                 fcw = RadarFcwAlert(stage = 2, trackId = 3, ttcSec = Float.POSITIVE_INFINITY, targetY = 18.5f, targetX = -0.8f, targetVy = -3.4f, targetVx = 0f),
@@ -173,6 +174,7 @@ class SignalChartRingBufferTest {
         assertEquals(4f, out[ChartSignal.TRACKS_CNT.ordinal], 1e-3f)
         assertEquals(2f, out[ChartSignal.FCW_STAGE.ordinal], 1e-3f)
         assertEquals(4.25f, out[ChartSignal.ACC_TTI.ordinal], 1e-3f)
+        assertEquals(37f, out[ChartSignal.CAN_ACCEL_PEDAL.ordinal], 1e-3f)
         // Infinite FCW TTC must be sanitized to NaN so Y-axis auto-range doesn't explode
         assertTrue(out[ChartSignal.FCW_TTC.ordinal].isNaN())
     }

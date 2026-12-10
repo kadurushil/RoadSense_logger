@@ -243,6 +243,16 @@ enum class ChartSignal(
         isStepSignal = true,
         decimals = 0
     ),
+    CAN_ACCEL_PEDAL(
+        category = ChartSignalCategory.EGO_CAN,
+        displayName = "Accel Pedal",
+        shortName = "AppPct",
+        unit = "%",
+        colorArgb = 0xFFFFEA00.toInt(), // Vivid Yellow
+        defaultMin = 0f,
+        defaultMax = 100f,
+        decimals = 0
+    ),
 
     // --- Radar Tracker & DSP (TLV 4 + Scene Stats) ---
     EKF_SPEED(
@@ -541,6 +551,7 @@ object ChartSignalExtractor {
                 outValues[ChartSignal.CAN_TORQUE.ordinal] = sanitizeFinite(canIn.motorTorqueNm)
                 outValues[ChartSignal.CAN_GRADE.ordinal] = sanitizeFinite(canIn.roadGradeDeg)
                 outValues[ChartSignal.CAN_BRAKE.ordinal] = canIn.brakeStatus.toFloat()
+                outValues[ChartSignal.CAN_ACCEL_PEDAL.ordinal] = canIn.accelPedalPct.toFloat()
             }
 
             // TLV 4: Tracker & DSP diagnostics

@@ -124,6 +124,8 @@ data class RadarTrackerDiagnostics(
 
 /**
  * Vehicle CAN bus and powertrain telemetry ingested by radar MCU (TLV Type 5).
+ *
+ * @param accelPedalPct Accelerator pedal position in % from VCU 0x310 (`ETS_VCU_AccelPedal_Act_perc`, range 0..127).
  */
 @Immutable
 data class RadarCanInputs(
@@ -143,7 +145,8 @@ data class RadarCanInputs(
     val brakeStatus: Int,
     val motionState: Int,
     val isVcuCanValid: Boolean,
-    val imuStuckFlag: Boolean
+    val imuStuckFlag: Boolean,
+    val accelPedalPct: Int = 0
 )
 
 /**

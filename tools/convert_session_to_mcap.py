@@ -558,7 +558,7 @@ def parse_radar_stream(radar_bin_path, progress_state=None):
 
             # TLV 5: Powertrain & Vehicle CAN Inputs (56 Bytes)
             elif tlv_type == 5 and len(tlv_data) >= 56:
-                c = struct.unpack_from("<fffffffffffIBBbBB3s", tlv_data, 0)
+                c = struct.unpack_from("<fffffffffffIBBbBBB2s", tlv_data, 0)
                 frame_data["can_inputs"] = {
                     "speed_kmph": safe_float(c[0]),
                     "yaw_rate_radps": safe_float(c[1]),
@@ -577,7 +577,7 @@ def parse_radar_stream(radar_bin_path, progress_state=None):
                     "motion_state": int(c[14]),
                     "is_vcu_can_valid": bool(c[15]),
                     "imu_stuck_flag": bool(c[16]),
-                    "accel_pedal_pct": 0.0
+                    "accel_pedal_pct": int(c[17])
                 }
 
             # TLV 7: Subsystem Version Information (12 Bytes: DSS, MSS, Tracking)

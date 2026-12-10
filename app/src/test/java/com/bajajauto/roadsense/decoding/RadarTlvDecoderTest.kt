@@ -453,9 +453,9 @@ class RadarTlvDecoderTest {
         buf.put(2.toByte()) // motionState: 2
         buf.put(1.toByte()) // isVcuCanValid: 1
         buf.put(0.toByte()) // imuStuckFlag: 0
-        buf.put(0.toByte()) // padding 1
-        buf.put(0.toByte()) // padding 2
-        buf.put(0.toByte()) // padding 3
+        buf.put(42.toByte()) // accelPedalPct: 42% (byte 53)
+        buf.put(0.toByte()) // reserved padding 1
+        buf.put(0.toByte()) // reserved padding 2
 
         val payload = buf.array()
         val header = RadarHeader(
@@ -489,6 +489,7 @@ class RadarTlvDecoderTest {
         assertEquals(2, canIn.motionState)
         assertTrue(canIn.isVcuCanValid)
         assertFalse(canIn.imuStuckFlag)
+        assertEquals(42, canIn.accelPedalPct)
     }
 
     @Test
@@ -621,7 +622,7 @@ class RadarTlvDecoderTest {
         buf.putInt(5); buf.putInt(tlv5Len)
         for (i in 0 until 11) buf.putFloat(2.0f)
         buf.putInt(55555); buf.put(1.toByte()); buf.put(0.toByte()); buf.put(1.toByte()); buf.put(1.toByte()); buf.put(0.toByte())
-        buf.put(0.toByte()); buf.put(0.toByte()); buf.put(0.toByte())
+        buf.put(65.toByte()); buf.put(0.toByte()); buf.put(0.toByte())
 
         // TLV 6
         buf.putInt(6); buf.putInt(tlv6Len)
@@ -650,6 +651,7 @@ class RadarTlvDecoderTest {
         assertEquals(99, frame.tracks[0].tid)
         assertEquals(10, frame.diagnostics!!.numInliers)
         assertEquals(55555L, frame.canInputs!!.timestampMs)
+        assertEquals(65, frame.canInputs!!.accelPedalPct)
         assertEquals(0, frame.canOutputs!!.fcw.stage)
         assertEquals("v2.2", frame.tlvVersion)
     }
@@ -730,7 +732,7 @@ class RadarTlvDecoderTest {
         buf.putInt(5); buf.putInt(tlv5Len)
         for (i in 0 until 11) buf.putFloat(2.0f)
         buf.putInt(55555); buf.put(1.toByte()); buf.put(0.toByte()); buf.put(1.toByte()); buf.put(1.toByte()); buf.put(0.toByte())
-        buf.put(0.toByte()); buf.put(0.toByte()); buf.put(0.toByte())
+        buf.put(65.toByte()); buf.put(0.toByte()); buf.put(0.toByte())
 
         // TLV 6
         buf.putInt(6); buf.putInt(tlv6Len)
