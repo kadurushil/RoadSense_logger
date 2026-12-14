@@ -32,6 +32,10 @@ import com.bajajauto.roadsense.fusion.engine.ProjectedRadarLollipop
 import com.bajajauto.roadsense.fusion.engine.RadarRangeOverlay
 import com.bajajauto.roadsense.fusion.engine.SpatialProjectionEngine
 import com.bajajauto.roadsense.fusion.model.CalibrationParameters
+import com.bajajauto.roadsense.fusion.model.FusedFcwLevel
+import com.bajajauto.roadsense.fusion.model.FusedSceneSnapshot
+import com.bajajauto.roadsense.fusion.model.FusionDisplayMode
+import com.bajajauto.roadsense.fusion.model.FusionTrackStatus
 import com.bajajauto.roadsense.logging.AppLogger
 import com.bajajauto.roadsense.models.RadarFrame
 import java.util.Locale
@@ -43,20 +47,25 @@ private val HUD_COLOR_FCW = Color(0xFFFF1744)
 private val HUD_COLOR_ACC = Color(0xFF00E5FF)
 private val HUD_COLOR_TRACK = Color(0xFFFFD54F)
 private val HUD_COLOR_TRACK_STATIONARY = Color(0xFF4CAF50)
+private val HUD_COLOR_FUSED = Color(0xFF00E676)
+private val HUD_COLOR_CLUTTER = Color(0xFF78909C)
 private val HUD_COLOR_CLOSING = Color(0xFFFF5252)
 private val HUD_COLOR_OPENING = Color(0xFF69F0AE)
 private val HUD_COLOR_STATIONARY = Color(0xFF40C4FF)
 private val HUD_BG_FCW = Color(0xFF2E0007)
 private val HUD_BG_ACC = Color(0xFF001E2B)
+private val HUD_BG_FUSED = Color(0xFF062E19)
 
 private class LollipopProjectionCache {
     var lastFrameRef: RadarFrame? = null
+    var lastFusedSceneRef: FusedSceneSnapshot? = null
     var lastCalibration: CalibrationParameters? = null
     var lastIntrinsics: CameraIntrinsics? = null
     var lastWidth: Int = -1
     var lastHeight: Int = -1
     var lastHudMode: HudOverlayMode? = null
     var lastConfirmedOnly: Boolean = false
+    var lastFusionMode: FusionDisplayMode = FusionDisplayMode.RAW_RADAR
     var cachedLollipops: List<ProjectedRadarLollipop> = emptyList()
     var cachedRangeOverlay: RadarRangeOverlay? = null
     var cachedArcsBitmap: ImageBitmap? = null
@@ -81,6 +90,7 @@ private class OverlayDrawTimingState {
 fun ViewfinderRadarOverlay(
     radarFrame: RadarFrame? = null,
     radarFrameProducer: (() -> RadarFrame?)? = null,
+    fusedSceneProducer: (() -> FusedSceneSnapshot?)? = null,
     calibrationParams: CalibrationParameters? = null,
     calibrationParamsProvider: (() -> CalibrationParameters)? = null,
     intrinsics: CameraIntrinsics?,
@@ -96,6 +106,7 @@ fun ViewfinderRadarOverlay(
     val debugState by DebugToggles.state.collectAsState()
     val effectiveHudMode = hudOverlayMode ?: debugState.hudOverlayMode
     val confirmedTracksOnly = debugState.bevConfirmedTracksOnly
+    val fusionDisplayMode = debugState.fusionDisplayMode
     val enableTimingLog = debugState.masterDebugEnabled && debugState.canvasTimingLogs
 
     val densityVal = LocalDensity.current.density
@@ -142,6 +153,8 @@ fun ViewfinderRadarOverlay(
     ) {
         val drawStartNs = if (enableTimingLog) System.nanoTime() else 0L
         val activeFrame = radarFrameProducer?.invoke() ?: radarFrame
+        val activeFusedScene = fusedSceneProducer?.invoke()
+        val isFusionLinkedActive = fusionDisplayMode.isFusionActive && activeFusedScene?.isVisionLinked == true
         if (activeFrame == null && !showRangeArcs) return@Canvas
 
         val w = size.width.toInt()
@@ -236,8 +249,10 @@ fun ViewfinderRadarOverlay(
             val includeRawPoints = effectiveHudMode == HudOverlayMode.RAW_POINTS_LEGACY
             val lollipops = if (!geomChanged &&
                 projectionCache.lastFrameRef === activeFrame &&
+                projectionCache.lastFusedSceneRef === activeFusedScene &&
                 projectionCache.lastHudMode == effectiveHudMode &&
-                projectionCache.lastConfirmedOnly == confirmedTracksOnly
+                projectionCache.lastConfirmedOnly == confirmedTracksOnly &&
+                projectionCache.lastFusionMode == fusionDisplayMode
             ) {
                 projectionCache.cachedLollipops
             } else {
@@ -251,11 +266,15 @@ fun ViewfinderRadarOverlay(
                     includeUntrackedPoints = includeRawPoints,
                     maxRangeM = 80f,
                     includeFootprints = false,
-                    confirmedTracksOnly = confirmedTracksOnly
+                    confirmedTracksOnly = confirmedTracksOnly,
+                    fusedScene = activeFusedScene,
+                    fusionDisplayMode = fusionDisplayMode
                 ).also {
                     projectionCache.lastFrameRef = activeFrame
+                    projectionCache.lastFusedSceneRef = activeFusedScene
                     projectionCache.lastHudMode = effectiveHudMode
                     projectionCache.lastConfirmedOnly = confirmedTracksOnly
+                    projectionCache.lastFusionMode = fusionDisplayMode
                     projectionCache.cachedLollipops = it
                 }
             }
@@ -274,9 +293,18 @@ fun ViewfinderRadarOverlay(
                     val targetColor = when {
                         target.isFcwTarget -> HUD_COLOR_FCW
                         target.isAccTarget -> HUD_COLOR_ACC
+                        isFusionLinkedActive && target.fusionStatus == FusionTrackStatus.CONFIRMED_FUSED -> HUD_COLOR_FUSED
+                        isFusionLinkedActive && target.fusionStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED -> HUD_COLOR_CLUTTER
                         target.isTracked && target.isStationaryTarget -> HUD_COLOR_TRACK_STATIONARY
                         target.isTracked -> HUD_COLOR_TRACK
                         else -> HUD_COLOR_STATIONARY
+                    }
+                    val boxAlpha = when {
+                        target.isFcwTarget || target.isAccTarget -> 1.0f
+                        isFusionLinkedActive && target.fusionStatus == FusionTrackStatus.CONFIRMED_FUSED -> 1.0f
+                        isFusionLinkedActive && target.fusionStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED -> 0.22f
+                        isFusionLinkedActive && target.fusionStatus == FusionTrackStatus.RADAR_ONLY_PASSIVE -> 0.45f
+                        else -> 1.0f
                     }
                     val pScale = (16.0f / target.depthM.coerceAtLeast(3f))
                     val boxW = (34f * density * pScale).coerceIn(minBoxW, maxBoxW)
@@ -288,18 +316,18 @@ fun ViewfinderRadarOverlay(
                     val top = (cy - boxH * 0.5f).coerceIn(2f * density, h - boxH - 2f * density)
 
                     drawRect(
-                        color = targetColor.copy(alpha = 0.14f),
+                        color = targetColor.copy(alpha = 0.14f * boxAlpha),
                         topLeft = Offset(left, top),
                         size = Size(boxW, boxH)
                     )
                     drawRect(
-                        color = targetColor,
+                        color = targetColor.copy(alpha = boxAlpha),
                         topLeft = Offset(left, top),
                         size = Size(boxW, boxH),
                         style = if (target.isFcwTarget || target.isAccTarget) boxPriorityStroke else boxNormalStroke
                     )
 
-                    if (target.trackId != null) {
+                    if (target.trackId != null && target.label.isNotEmpty()) {
                         val tagTop = (top - 4f * density).coerceAtLeast(12f * density)
                         drawContext.canvas.nativeCanvas.drawText(
                             target.label,
@@ -314,6 +342,8 @@ fun ViewfinderRadarOverlay(
                     val targetColor = when {
                         lollipop.isFcwTarget -> HUD_COLOR_FCW
                         lollipop.isAccTarget -> HUD_COLOR_ACC
+                        isFusionLinkedActive && lollipop.fusionStatus == FusionTrackStatus.CONFIRMED_FUSED -> HUD_COLOR_FUSED
+                        isFusionLinkedActive && lollipop.fusionStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED -> HUD_COLOR_CLUTTER
                         lollipop.isTracked && lollipop.isStationaryTarget -> HUD_COLOR_TRACK_STATIONARY
                         lollipop.isTracked -> HUD_COLOR_TRACK
                         lollipop.dopplerMps < -0.5f -> HUD_COLOR_CLOSING
@@ -324,7 +354,14 @@ fun ViewfinderRadarOverlay(
                     val depthFactor = (lollipop.depthM / 100f).coerceIn(0f, 1f)
                     val baseAlpha = (1.0f - depthFactor * 0.65f).coerceIn(0.20f, 0.95f)
                     val snrFactor = if (lollipop.isTracked) 1.0f else (lollipop.snrDb / 35f).coerceIn(0.6f, 1.0f)
-                    val alpha = (baseAlpha * snrFactor).coerceIn(0.20f, 0.95f)
+                    val rawAlpha = (baseAlpha * snrFactor).coerceIn(0.20f, 0.95f)
+                    val alpha = when {
+                        lollipop.isFcwTarget || lollipop.isAccTarget -> rawAlpha
+                        isFusionLinkedActive && lollipop.fusionStatus == FusionTrackStatus.CONFIRMED_FUSED -> 0.96f
+                        isFusionLinkedActive && lollipop.fusionStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED -> 0.22f
+                        isFusionLinkedActive && lollipop.fusionStatus == FusionTrackStatus.RADAR_ONLY_PASSIVE -> (rawAlpha * 0.45f).coerceIn(0.18f, 0.48f)
+                        else -> rawAlpha
+                    }
 
                     val pScale = (15.0f / lollipop.depthM.coerceAtLeast(3f))
                     val stemWidth = if (lollipop.isFcwTarget || lollipop.isAccTarget) {
@@ -415,7 +452,7 @@ fun ViewfinderRadarOverlay(
                         center = Offset(lollipop.headPt.xPx, lollipop.headPt.yPx)
                     )
 
-                    if (lollipop.trackId != null) {
+                    if (lollipop.trackId != null && lollipop.label.isNotEmpty()) {
                         val trackLabel = lollipop.label
                         val textWidth = badgeTextPaint.measureText(trackLabel)
                         val badgeHeight = 14f * density
@@ -426,6 +463,7 @@ fun ViewfinderRadarOverlay(
                         val bgTint = when {
                             lollipop.isFcwTarget -> HUD_BG_FCW.copy(alpha = 0.85f * alpha)
                             lollipop.isAccTarget -> HUD_BG_ACC.copy(alpha = 0.85f * alpha)
+                            lollipop.fusionStatus == FusionTrackStatus.CONFIRMED_FUSED -> HUD_BG_FUSED.copy(alpha = 0.88f * alpha)
                             else -> Color.Black.copy(alpha = 0.75f * alpha)
                         }
 
@@ -445,6 +483,84 @@ fun ViewfinderRadarOverlay(
                 }
             }
             android.os.Trace.endSection()
+        }
+
+        // 3. Fused Multi-Sensor FCW Banner (top-center, non-overlapping with top-left Vision pill)
+        if (isFusionLinkedActive) {
+            val dec = activeFusedScene!!.fcwDecision
+            val bannerSpec: Triple<String, Color, Color>? = when (dec.level) {
+                FusedFcwLevel.CRITICAL_FUSED -> Triple(
+                    String.format(
+                        Locale.US,
+                        "FCW CRIT • %s %.1fm • TTC %.1fs",
+                        dec.targetLabel ?: "OBJ",
+                        dec.rangeM,
+                        dec.ttcSec.coerceAtMost(9.9f)
+                    ),
+                    Color(0xDD8E001A),
+                    HUD_COLOR_FCW
+                )
+                FusedFcwLevel.WARNING_FUSED -> Triple(
+                    String.format(
+                        Locale.US,
+                        "FCW WARN • %s %.1fm • TTC %.1fs",
+                        dec.targetLabel ?: "OBJ",
+                        dec.rangeM,
+                        dec.ttcSec.coerceAtMost(9.9f)
+                    ),
+                    Color(0xD97A2E00),
+                    Color(0xFFFFAB40)
+                )
+                FusedFcwLevel.VISION_PRE_ALERT -> Triple(
+                    String.format(
+                        Locale.US,
+                        "VIS ALERT • ~%s %.1fm",
+                        dec.targetLabel ?: "OBJ",
+                        dec.rangeM
+                    ),
+                    Color(0xCC5C3D00),
+                    Color(0xFFFFD54F)
+                )
+                FusedFcwLevel.SUPPRESSED_CLUTTER_ALERT -> if (fusionDisplayMode == FusionDisplayMode.FUSED_DIAGNOSTIC) {
+                    Triple(
+                        "FCW SUPPRESSED • NO VISUAL MATCH",
+                        Color(0xCC1E293B),
+                        HUD_COLOR_CLUTTER
+                    )
+                } else {
+                    null
+                }
+                else -> null
+            }
+            if (bannerSpec != null) {
+                val (text, bgColor, borderColor) = bannerSpec
+                badgeTextPaint.textSize = 10.5f * density
+                val textW = badgeTextPaint.measureText(text)
+                val padX = 10f * density
+                val bannerW = (textW + padX * 2f).coerceAtMost(w - 16f * density)
+                val bannerH = 22f * density
+                val bannerLeft = (w - bannerW) * 0.5f
+                val bannerTop = 34f * density
+                drawRoundRect(
+                    color = bgColor,
+                    topLeft = Offset(bannerLeft, bannerTop),
+                    size = Size(bannerW, bannerH),
+                    cornerRadius = CornerRadius(6f * density, 6f * density)
+                )
+                drawRoundRect(
+                    color = borderColor,
+                    topLeft = Offset(bannerLeft, bannerTop),
+                    size = Size(bannerW, bannerH),
+                    cornerRadius = CornerRadius(6f * density, 6f * density),
+                    style = badgePriorityStroke
+                )
+                drawContext.canvas.nativeCanvas.drawText(
+                    text,
+                    bannerLeft + padX,
+                    bannerTop + 14.5f * density,
+                    badgeTextPaint
+                )
+            }
         }
 
         if (geomChanged) {

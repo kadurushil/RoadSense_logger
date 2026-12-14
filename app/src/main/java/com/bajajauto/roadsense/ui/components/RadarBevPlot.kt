@@ -33,6 +33,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bajajauto.roadsense.DebugToggleSnapshot
 import com.bajajauto.roadsense.diagnostics.TrackRecomposition
+import com.bajajauto.roadsense.fusion.model.FusedFcwLevel
+import com.bajajauto.roadsense.fusion.model.FusionDisplayMode
+import com.bajajauto.roadsense.fusion.model.FusionTrackStatus
 import com.bajajauto.roadsense.logging.AppLogger
 import com.bajajauto.roadsense.models.RadarFrame
 import com.bajajauto.roadsense.ui.RadarViewModel
@@ -82,6 +85,10 @@ private val BEV_COLOR_TRACK_DEFAULT = Color(0xFFFFB300)
 private val BEV_COLOR_TRACK_DEFAULT_FILL = Color(0x40FFB300)
 private val BEV_COLOR_TRACK_STATIONARY = Color(0xFF4CAF50)
 private val BEV_COLOR_TRACK_STATIONARY_FILL = Color(0x334CAF50)
+private val BEV_COLOR_TRACK_FUSED = Color(0xFF00E676)
+private val BEV_COLOR_TRACK_FUSED_FILL = Color(0x4400E676)
+private val BEV_COLOR_TRACK_CLUTTER = Color(0x3878909C)
+private val BEV_COLOR_TRACK_CLUTTER_FILL = Color(0x1478909C)
 private val BEV_COLOR_VEC_FCW = Color(0xFFFF5252)
 private val BEV_COLOR_VEC_ACC = Color(0xFF80D8FF)
 private val BEV_COLOR_VEC_STATIONARY = Color(0xFF81C784)
@@ -772,6 +779,13 @@ fun RadarBevPlot(
                         onClick = { viewModel.setBevConfirmedTracksOnly(!debugState.bevConfirmedTracksOnly) }
                     )
                     BevPanelActionChip(
+                        label = "Fus:${debugState.fusionDisplayMode.shortLabel}",
+                        active = debugState.fusionDisplayMode.isFusionActive,
+                        accentColor = Color(0xFF00E676),
+                        isLandscape = isLandscape,
+                        onClick = { viewModel.cycleFusionDisplayMode() }
+                    )
+                    BevPanelActionChip(
                         label = if (debugState.bevShowClusters) "Clst ON" else "Clst OFF",
                         active = debugState.bevShowClusters,
                         accentColor = Color(0xFF69F0AE),
@@ -1210,6 +1224,9 @@ private fun RadarBevCanvas(
             }
 
             // 8. Draw Active Tracked Targets (TLV Type 3) with ADAS highlighting (FCW & ACC)
+            val fusionMode = debugState.fusionDisplayMode
+            val activeFusedScene = if (isVisionActiveForBev) viewModel.latestFusedScene.value else null
+            val isFusionLinked = fusionMode.isFusionActive && activeFusedScene?.isVisionLinked == true
             if (showTracks) {
                 val confirmedOnly = debugState.bevConfirmedTracksOnly
                 val fcwAlert = activeFrame?.canOutputs?.fcw
@@ -1221,27 +1238,46 @@ private fun RadarBevCanvas(
                 for (index in tracksList.indices) {
                     val track = tracksList[index]
                     if (confirmedOnly && !track.isConfirmedOrCoasted) continue
+                    val fusedTrack = if (isFusionLinked) activeFusedScene?.radarStatusByTid?.get(track.tid) else null
+                    val fStatus = fusedTrack?.status
+                    if (isFusionLinked &&
+                        fusionMode == FusionDisplayMode.FUSED_CLEAN &&
+                        fStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED
+                    ) {
+                        continue
+                    }
                     val tx = originX + track.x * scale
                     val ty = originY - track.y * scale
 
                     if (ty in 0f..originY && tx in 0f..canvasWidth) {
                         val isFcw = (index == matchedFcwIndex)
                         val isAcc = (index == matchedAccIndex)
+                        val isFused = isFusionLinked && fStatus == FusionTrackStatus.CONFIRMED_FUSED
+                        val isClutter = isFusionLinked && fStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED
+                        val isPassiveDim = isFusionLinked && fStatus == FusionTrackStatus.RADAR_ONLY_PASSIVE
 
                         val trackColor = when {
                             isFcw -> BEV_COLOR_FCW
                             isAcc -> BEV_COLOR_ACC
+                            isFused -> BEV_COLOR_TRACK_FUSED
+                            isClutter -> BEV_COLOR_TRACK_CLUTTER
+                            isPassiveDim && track.isStationary -> BEV_COLOR_TRACK_STATIONARY.copy(alpha = 0.40f)
+                            isPassiveDim -> BEV_COLOR_TRACK_DEFAULT.copy(alpha = 0.42f)
                             track.isStationary -> BEV_COLOR_TRACK_STATIONARY
                             else -> BEV_COLOR_TRACK_DEFAULT
                         }
                         val trackFillColor = when {
                             isFcw -> BEV_COLOR_FCW_GLOW
                             isAcc -> BEV_COLOR_ACC_GLOW
+                            isFused -> BEV_COLOR_TRACK_FUSED_FILL
+                            isClutter -> BEV_COLOR_TRACK_CLUTTER_FILL
+                            isPassiveDim && track.isStationary -> BEV_COLOR_TRACK_STATIONARY_FILL.copy(alpha = 0.08f)
+                            isPassiveDim -> BEV_COLOR_TRACK_DEFAULT_FILL.copy(alpha = 0.09f)
                             track.isStationary -> BEV_COLOR_TRACK_STATIONARY_FILL
                             else -> BEV_COLOR_TRACK_DEFAULT_FILL
                         }
 
-                        val trackRadius = if (isFcw || isAcc) 16f else 14f
+                        val trackRadius = if (isFcw || isAcc || isFused) 16f else 14f
 
                         if (isFcw) {
                             drawCircle(
@@ -1268,7 +1304,7 @@ private fun RadarBevCanvas(
                             color = trackColor,
                             center = Offset(tx, ty),
                             radius = trackRadius,
-                            style = if (isFcw || isAcc) BEV_STROKE_TRACK_PRIORITY else BEV_STROKE_TRACK_NORMAL
+                            style = if (isFcw || isAcc || isFused) BEV_STROKE_TRACK_PRIORITY else BEV_STROKE_TRACK_NORMAL
                         )
 
                         val vxPx = track.vx * scale * 0.75f
@@ -1278,6 +1314,10 @@ private fun RadarBevCanvas(
                         val vectorColor = when {
                             isFcw -> BEV_COLOR_VEC_FCW
                             isAcc -> BEV_COLOR_VEC_ACC
+                            isFused -> BEV_COLOR_TRACK_FUSED
+                            isClutter -> BEV_COLOR_TRACK_CLUTTER
+                            isPassiveDim && track.isStationary -> BEV_COLOR_VEC_STATIONARY.copy(alpha = 0.42f)
+                            isPassiveDim -> BEV_COLOR_VEC_DEFAULT.copy(alpha = 0.42f)
                             track.isStationary -> BEV_COLOR_VEC_STATIONARY
                             else -> BEV_COLOR_VEC_DEFAULT
                         }
@@ -1331,24 +1371,38 @@ private fun RadarBevCanvas(
                             isAcc -> " [ACC]"
                             else -> ""
                         }
-                        val labelText = "#${track.tid}$adasTag"
-                        trackLabelPaint.color = when {
-                            isFcw -> android.graphics.Color.argb(255, 255, 82, 82)
-                            isAcc -> android.graphics.Color.argb(255, 128, 216, 255)
-                            else -> android.graphics.Color.WHITE
+                        val labelText = if (isFusionLinked) {
+                            when {
+                                isFused -> "${fusedTrack?.shortClassTag ?: "OBJ"}$adasTag"
+                                isFcw || isAcc -> adasTag.trim()
+                                else -> ""
+                            }
+                        } else {
+                            "#${track.tid}$adasTag"
                         }
+                        if (labelText.isNotEmpty()) {
+                            trackLabelPaint.color = when {
+                                isFcw -> android.graphics.Color.argb(255, 255, 82, 82)
+                                isAcc -> android.graphics.Color.argb(255, 128, 216, 255)
+                                isFused -> android.graphics.Color.argb(255, 105, 240, 174)
+                                else -> android.graphics.Color.WHITE
+                            }
 
-                        drawContext.canvas.nativeCanvas.drawText(
-                            labelText,
-                            tx,
-                            ty - trackRadius - 6f,
-                            trackLabelPaint
-                        )
+                            drawContext.canvas.nativeCanvas.drawText(
+                                labelText,
+                                tx,
+                                ty - trackRadius - 6f,
+                                trackLabelPaint
+                            )
+                        }
                     }
                 }
 
+                val suppressFcwBanner = isFusionLinked &&
+                    fusionMode == FusionDisplayMode.FUSED_CLEAN &&
+                    activeFusedScene?.fcwDecision?.level == FusedFcwLevel.SUPPRESSED_CLUTTER_ALERT
                 // 8.5 Draw Fallback FCW Target if firmware has active alert but track list didn't associate
-                if (fcwAlert != null && fcwAlert.stage > 0 && matchedFcwIndex == null && fcwAlert.targetY > 0.5f) {
+                if (!suppressFcwBanner && fcwAlert != null && fcwAlert.stage > 0 && matchedFcwIndex == null && fcwAlert.targetY > 0.5f) {
                     val ftx = originX + fcwAlert.targetX * scale
                     val fty = originY - fcwAlert.targetY * scale
                     if (fty in 0f..originY && ftx in 0f..canvasWidth) {
@@ -1369,7 +1423,7 @@ private fun RadarBevCanvas(
                 }
 
                 // 8.6 Draw Top-of-Canvas FCW Warning Banner if FCW is active
-                if (fcwAlert != null && fcwAlert.stage > 0) {
+                if (!suppressFcwBanner && fcwAlert != null && fcwAlert.stage > 0) {
                     val stageText = if (fcwAlert.stage == 2) "FCW HAZARD: AUDIBLE ALERT" else "FCW: VISUAL WARNING"
                     val ttcText = if (fcwAlert.ttcSec > 0f) " • TTC ${"%.1f".format(fcwAlert.ttcSec)}s" else ""
                     val distText = if (fcwAlert.targetY > 0f) " • ${"%.1f".format(fcwAlert.targetY)}m" else ""
@@ -1384,11 +1438,16 @@ private fun RadarBevCanvas(
                 }
             }
 
-            // 8.7 Optional unclutttered Electric Violet wireframe boxes for confirmed Vision IPM tracks
+            // 8.7 Optional uncluttered Electric Violet wireframe boxes for unmatched Vision IPM tracks
             val visionTracks = visionResultState?.value?.tracks
             if (visionTracks != null) {
                 for (trk in visionTracks) {
                     if (trk.status == VisionTrackStatus.TENTATIVE || !trk.hasGroundProjection) continue
+                    if (isFusionLinked &&
+                        activeFusedScene?.visionStatusById?.get(trk.trackId)?.status == FusionTrackStatus.CONFIRMED_FUSED
+                    ) {
+                        continue
+                    }
                     val tx = originX + trk.xM * scale
                     val ty = originY - trk.yM * scale
                     if (ty !in 0f..originY || tx !in 0f..canvasWidth) continue

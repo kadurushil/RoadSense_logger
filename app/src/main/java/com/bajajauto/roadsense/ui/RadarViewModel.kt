@@ -86,8 +86,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import com.bajajauto.roadsense.fusion.engine.CameraIntrinsics
 import com.bajajauto.roadsense.fusion.engine.CameraIntrinsicsProvider
+import com.bajajauto.roadsense.fusion.engine.RadarVisionFusionEngine
 import com.bajajauto.roadsense.fusion.engine.SpatialProjectionEngine
 import com.bajajauto.roadsense.fusion.model.CalibrationParameters
+import com.bajajauto.roadsense.fusion.model.FusedSceneSnapshot
+import com.bajajauto.roadsense.fusion.model.FusionDisplayMode
 import com.bajajauto.roadsense.fusion.storage.CalibrationStorageManager
 import androidx.compose.runtime.Immutable
 
@@ -323,6 +326,91 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         maxQueueDepth = 3
     )
     val latestFrame: StateFlow<RadarFrame?> = displayPacer.latestFrame
+
+    // Phase 3: Zero-GC 20 Hz Radar–Camera Sensor Fusion Engine
+    private val radarVisionFusionEngine = RadarVisionFusionEngine()
+    private val fusionLock = Any()
+    private val _latestFusedScene = MutableStateFlow<FusedSceneSnapshot?>(null)
+    val latestFusedScene: StateFlow<FusedSceneSnapshot?> = _latestFusedScene.asStateFlow()
+    private val fusedSceneListeners = java.util.concurrent.CopyOnWriteArrayList<(FusedSceneSnapshot?) -> Unit>()
+
+    fun addFusedSceneListener(listener: (FusedSceneSnapshot?) -> Unit) {
+        if (!fusedSceneListeners.contains(listener)) {
+            fusedSceneListeners.add(listener)
+        }
+        listener(_latestFusedScene.value)
+    }
+
+    fun removeFusedSceneListener(listener: (FusedSceneSnapshot?) -> Unit) {
+        fusedSceneListeners.remove(listener)
+    }
+
+    private fun publishFusedScene(snapshot: FusedSceneSnapshot?) {
+        if (_latestFusedScene.value === snapshot) return
+        _latestFusedScene.value = snapshot
+        val count = fusedSceneListeners.size
+        for (i in 0 until count) {
+            try {
+                fusedSceneListeners[i](snapshot)
+            } catch (_: IndexOutOfBoundsException) {
+                break
+            }
+        }
+    }
+
+    private fun clearFusedScene() {
+        synchronized(fusionLock) {
+            radarVisionFusionEngine.reset()
+        }
+        publishFusedScene(null)
+    }
+
+    private fun updateFusedSceneForFrame(frame: RadarFrame?) {
+        val vState = visionController.uiState.value
+        val isVisionLiveActive = vState.isEnabled &&
+            !vState.isRecordingLocked &&
+            !vState.isSoftPaused &&
+            vState.inputSource == VisionInputSource.LIVE_CAMERA
+        if (!isVisionLiveActive) {
+            if (_latestFusedScene.value != null) {
+                clearFusedScene()
+            }
+            return
+        }
+        if (frame == null) {
+            val vRes = visionController.latestResult.value
+            if (vRes == null) {
+                publishFusedScene(null)
+                return
+            }
+            val snap = synchronized(fusionLock) {
+                radarVisionFusionEngine.fuse(
+                    radarFrame = null,
+                    visionResult = vRes,
+                    calibrationParams = _calibrationParams.value,
+                    intrinsics = _activeIntrinsics.value,
+                    isVisionLiveActive = true,
+                    extrinsicsMode = vState.extrinsicsMode,
+                    confirmedTracksOnly = DebugToggles.bevConfirmedTracksOnly
+                )
+            }
+            publishFusedScene(snap)
+            return
+        }
+
+        val snap = synchronized(fusionLock) {
+            radarVisionFusionEngine.fuse(
+                radarFrame = frame,
+                visionResult = visionController.latestResult.value,
+                calibrationParams = _calibrationParams.value,
+                intrinsics = _activeIntrinsics.value,
+                isVisionLiveActive = true,
+                extrinsicsMode = vState.extrinsicsMode,
+                confirmedTracksOnly = DebugToggles.bevConfirmedTracksOnly
+            )
+        }
+        publishFusedScene(snap)
+    }
 
     private val _isHexPreviewEnabled = MutableStateFlow(false)
     val isHexPreviewEnabled: StateFlow<Boolean> = _isHexPreviewEnabled.asStateFlow()
@@ -824,7 +912,33 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         DebugToggles.setBevFlipZ(appPreferences.bevFlipZ)
         DebugToggles.setBevTrackOrientationMode(appPreferences.bevTrackOrientationMode)
         DebugToggles.setBevConfirmedTracksOnly(appPreferences.bevConfirmedTracksOnly)
+        DebugToggles.setFusionDisplayMode(appPreferences.fusionDisplayMode)
         DebugToggles.setHudOverlayMode(appPreferences.hudOverlayMode)
+
+        // Register fusion engine ahead of UI renderers so latestFusedScene updates in lockstep with each paced 20 Hz RadarFrame
+        displayPacer.addFrameListener { pacedFrame ->
+            updateFusedSceneForFrame(pacedFrame)
+        }
+
+        // Keep VISION_ONLY fusion snapshots fresh when Radar is disconnected, and clear immediately when Vision stops
+        viewModelScope.launch {
+            visionController.uiState.collect { vState ->
+                val active = vState.isEnabled &&
+                    !vState.isRecordingLocked &&
+                    !vState.isSoftPaused &&
+                    vState.inputSource == VisionInputSource.LIVE_CAMERA
+                if (!active) {
+                    clearFusedScene()
+                }
+            }
+        }
+        viewModelScope.launch {
+            visionController.latestResult.collect { _ ->
+                if (displayPacer.latestFrame.value == null) {
+                    updateFusedSceneForFrame(null)
+                }
+            }
+        }
 
         // Periodic 1-second ticker for multi-sensor rates & battery/CPU telemetry
         viewModelScope.launch(Dispatchers.Default) {
@@ -1632,6 +1746,15 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     fun setBevConfirmedTracksOnly(enabled: Boolean) {
         appPreferences.bevConfirmedTracksOnly = enabled
         DebugToggles.setBevConfirmedTracksOnly(enabled)
+    }
+
+    fun setFusionDisplayMode(mode: FusionDisplayMode) {
+        appPreferences.fusionDisplayMode = mode
+        DebugToggles.setFusionDisplayMode(mode)
+    }
+
+    fun cycleFusionDisplayMode() {
+        setFusionDisplayMode(DebugToggles.fusionDisplayMode.next())
     }
 
     fun requestBevCameraReset() {

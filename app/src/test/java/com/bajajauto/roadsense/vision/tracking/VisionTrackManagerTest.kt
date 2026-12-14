@@ -62,7 +62,7 @@ class VisionTrackManagerTest {
     }
 
     @Test
-    fun `promotes from TENTATIVE on hits 1-2 to CONFIRMED on hit 3 within 500ms`() {
+    fun `promotes from TENTATIVE on hit 1 to CONFIRMED on hit 2 within 500ms`() {
         val manager = VisionTrackManager()
         val t0 = 1_000_000_000L
 
@@ -74,12 +74,7 @@ class VisionTrackManagerTest {
         val f2 = manager.update(listOf(detAtGround(0.2f, 17.8f)), ipm, t0 + 100_000_000L)
         assertEquals(1, f2.size)
         assertEquals(tid, f2[0].trackId)
-        assertEquals(VisionTrackStatus.TENTATIVE, f2[0].status)
-
-        val f3 = manager.update(listOf(detAtGround(0.2f, 17.6f)), ipm, t0 + 200_000_000L)
-        assertEquals(1, f3.size)
-        assertEquals(tid, f3[0].trackId)
-        assertEquals(VisionTrackStatus.CONFIRMED, f3[0].status)
+        assertEquals(VisionTrackStatus.CONFIRMED, f2[0].status)
     }
 
     @Test

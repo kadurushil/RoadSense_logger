@@ -1,5 +1,9 @@
 package com.bajajauto.roadsense.ui.components.gl
 
+import com.bajajauto.roadsense.fusion.model.FusedFcwLevel
+import com.bajajauto.roadsense.fusion.model.FusedSceneSnapshot
+import com.bajajauto.roadsense.fusion.model.FusionDisplayMode
+import com.bajajauto.roadsense.fusion.model.FusionTrackStatus
 import com.bajajauto.roadsense.models.RadarFrame
 import com.bajajauto.roadsense.vision.tracking.VisionTrackStatus
 import com.bajajauto.roadsense.vision.tracking.VisionTrackedObject
@@ -47,6 +51,10 @@ class BevGlVertexPacker(
         const val COLOR_ID_REC = 1f
         const val COLOR_ID_STAT = 2f
 
+        const val STYLE_TRACK_CLUTTER = -6f
+        const val STYLE_TRACK_PASSIVE_STAT = -5f
+        const val STYLE_TRACK_PASSIVE = -4f
+        const val STYLE_TRACK_FUSED = -3f
         const val STYLE_TRACK_STATIONARY = -2f
         const val STYLE_CLUSTER = -1f
         const val STYLE_TRACK_DEFAULT = 0f
@@ -316,11 +324,14 @@ class BevGlVertexPacker(
         showRoadLanes: Boolean = false,
         flipZ: Boolean = false,
         visionTracks: List<VisionTrackedObject> = emptyList(),
-        confirmedTracksOnly: Boolean = false
+        confirmedTracksOnly: Boolean = false,
+        fusedScene: FusedSceneSnapshot? = null,
+        fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.RAW_RADAR
     ) {
         resetCounts()
         val effectiveDecayFrames = decayFrameCount.coerceIn(1, MAX_TRAIL_FRAMES)
         recordTrailFrame(frame, effectiveDecayFrames)
+        val isFusionLinked = fusionDisplayMode.isFusionActive && fusedScene?.isVisionLinked == true
 
         if (!metrics.isValid) {
             commitAll()
@@ -442,20 +453,36 @@ class BevGlVertexPacker(
             for (idx in tracks.indices) {
                 val track = tracks[idx]
                 if (confirmedTracksOnly && !track.isConfirmedOrCoasted) continue
+                val fusedTrack = if (isFusionLinked) fusedScene?.radarStatusByTid?.get(track.tid) else null
+                val fStatus = fusedTrack?.status
+                if (isFusionLinked &&
+                    fusionDisplayMode == FusionDisplayMode.FUSED_CLEAN &&
+                    fStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED
+                ) {
+                    continue
+                }
                 val tx = originX + track.x * scale
                 val ty = originY - track.y * scale
                 if (ty in 0f..originY && tx in 0f..w) {
                     val isFcw = idx == matchedFcwIndex
                     val isAcc = idx == matchedAccIndex
-                    val trackRadius = if (isFcw || isAcc) 16f else 14f
+                    val isFused = isFusionLinked && fStatus == FusionTrackStatus.CONFIRMED_FUSED
+                    val isClutter = isFusionLinked && fStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED
+                    val isPassiveDim = isFusionLinked && fStatus == FusionTrackStatus.RADAR_ONLY_PASSIVE
+                    val trackRadius = if (isFcw || isAcc || isFused) 16f else 14f
                     val outerExtent = when {
                         isFcw -> trackRadius + 5f
                         isAcc -> trackRadius + 4.5f
+                        isFused -> trackRadius + 4.0f
                         else -> trackRadius + 2f
                     }
                     val style = when {
                         isFcw -> STYLE_TRACK_FCW
                         isAcc -> STYLE_TRACK_ACC
+                        isFused -> STYLE_TRACK_FUSED
+                        isClutter -> STYLE_TRACK_CLUTTER
+                        isPassiveDim && track.isStationary -> STYLE_TRACK_PASSIVE_STAT
+                        isPassiveDim -> STYLE_TRACK_PASSIVE
                         track.isStationary -> STYLE_TRACK_STATIONARY
                         else -> STYLE_TRACK_DEFAULT
                     }
@@ -469,11 +496,20 @@ class BevGlVertexPacker(
                         val vr: Float
                         val vg: Float
                         val vb: Float
+                        val va: Float
                         when {
-                            isFcw -> { vr = 1.0f; vg = 0x52 / 255f; vb = 0x52 / 255f }
-                            isAcc -> { vr = 0x80 / 255f; vg = 0xD8 / 255f; vb = 1.0f }
-                            track.isStationary -> { vr = 0.506f; vg = 0.780f; vb = 0.518f }
-                            else -> { vr = 1.0f; vg = 0xD5 / 255f; vb = 0x4F / 255f }
+                            isFcw -> { vr = 1.0f; vg = 0x52 / 255f; vb = 0x52 / 255f; va = 1.0f }
+                            isAcc -> { vr = 0x80 / 255f; vg = 0xD8 / 255f; vb = 1.0f; va = 1.0f }
+                            isFused -> { vr = 0.0f; vg = 0.902f; vb = 0.463f; va = 1.0f }
+                            isClutter -> { vr = 0.471f; vg = 0.565f; vb = 0.612f; va = 0.22f }
+                            track.isStationary -> {
+                                vr = 0.506f; vg = 0.780f; vb = 0.518f
+                                va = if (isPassiveDim) 0.42f else 1.0f
+                            }
+                            else -> {
+                                vr = 1.0f; vg = 0xD5 / 255f; vb = 0x4F / 255f
+                                va = if (isPassiveDim) 0.42f else 1.0f
+                            }
                         }
                         val theta = atan2(vyPx, vxPx)
                         val ux = cos(theta)
@@ -491,22 +527,36 @@ class BevGlVertexPacker(
                         val b1Y = circY - uy * 2f + py * triWidth
                         val b2X = circX - ux * 2f - px * triWidth
                         val b2Y = circY - uy * 2f - py * triWidth
-                        pushTriangle2D(tipX, tipY, b1X, b1Y, b2X, b2Y, vr, vg, vb, 1.0f)
+                        pushTriangle2D(tipX, tipY, b1X, b1Y, b2X, b2Y, vr, vg, vb, va)
 
                         if (vSpeed > trackRadius) {
                             val endX = tx + vxPx
                             val endY = ty + vyPx
-                            pushThickSegment2D(tipX, tipY, endX, endY, 1.0f, vr, vg, vb, 1.0f)
-                            pushDisc2D(endX, endY, 3.0f, vr, vg, vb, 1.0f)
+                            pushThickSegment2D(tipX, tipY, endX, endY, 1.0f, vr, vg, vb, va)
+                            pushDisc2D(endX, endY, 3.0f, vr, vg, vb, va)
                         }
                     }
 
-                    appendTrackLabel(track.tid, isFcw, isAcc, track.isStationary, tx, ty - trackRadius - 6f, atlas)
+                    appendTrackLabel(
+                        tid = track.tid,
+                        isFcw = isFcw,
+                        isAcc = isAcc,
+                        isStationary = track.isStationary,
+                        centerX = tx,
+                        baselineY = ty - trackRadius - 6f,
+                        atlas = atlas,
+                        isFusionLinked = isFusionLinked,
+                        fusionStatus = fStatus,
+                        semanticTag = fusedTrack?.shortClassTag
+                    )
                 }
             }
 
             // Fallback FCW target
-            if (fcwAlert != null && fcwAlert.stage > 0 && matchedFcwIndex < 0 && fcwAlert.targetY > 0.5f) {
+            val suppressFcwBanner = isFusionLinked &&
+                fusionDisplayMode == FusionDisplayMode.FUSED_CLEAN &&
+                fusedScene?.fcwDecision?.level == FusedFcwLevel.SUPPRESSED_CLUTTER_ALERT
+            if (!suppressFcwBanner && fcwAlert != null && fcwAlert.stage > 0 && matchedFcwIndex < 0 && fcwAlert.targetY > 0.5f) {
                 val ftx = originX + fcwAlert.targetX * scale
                 val fty = originY - fcwAlert.targetY * scale
                 if (fty in 0f..originY && ftx in 0f..w) {
@@ -527,12 +577,12 @@ class BevGlVertexPacker(
                 }
             }
 
-            if (fcwAlert != null && fcwAlert.stage > 0) {
+            if (!suppressFcwBanner && fcwAlert != null && fcwAlert.stage > 0) {
                 pushFcwBanner(fcwAlert.stage, fcwAlert.ttcSec, fcwAlert.targetY, metrics.widthPx * 0.5f, atlas)
             }
         }
 
-        packVisionTracks2D(visionTracks, originX, originY, scale, metrics.widthPx)
+        packVisionTracks2D(visionTracks, originX, originY, scale, metrics.widthPx, fusedScene, isFusionLinked)
 
         finalizeCountsAndCommit()
     }
@@ -570,11 +620,14 @@ class BevGlVertexPacker(
         visionRelCamSin: Float = 0f,
         visionRelCamCos: Float = 1f,
         trackOrientationMode: BevTrackOrientationMode = BevTrackOrientationMode.VELOCITY,
-        confirmedTracksOnly: Boolean = false
+        confirmedTracksOnly: Boolean = false,
+        fusedScene: FusedSceneSnapshot? = null,
+        fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.RAW_RADAR
     ) {
         resetCounts()
         val effectiveDecayFrames = decayFrameCount.coerceIn(1, MAX_TRAIL_FRAMES)
         recordTrailFrame(frame, effectiveDecayFrames)
+        val isFusionLinked = fusionDisplayMode.isFusionActive && fusedScene?.isVisionLinked == true
 
         if (widthPx <= 0f || heightPx <= 0f || maxRangeMeters <= 0f) {
             commitAll()
@@ -706,13 +759,24 @@ class BevGlVertexPacker(
             for (idx in tracks.indices) {
                 val track = tracks[idx]
                 if (confirmedTracksOnly && !track.isConfirmedOrCoasted) continue
+                val fusedTrack = if (isFusionLinked) fusedScene?.radarStatusByTid?.get(track.tid) else null
+                val fStatus = fusedTrack?.status
+                if (isFusionLinked &&
+                    fusionDisplayMode == FusionDisplayMode.FUSED_CLEAN &&
+                    fStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED
+                ) {
+                    continue
+                }
                 val isFcw = idx == matchedFcwIndex
                 val isAcc = idx == matchedAccIndex
+                val isFused = isFusionLinked && fStatus == FusionTrackStatus.CONFIRMED_FUSED
+                val isClutter = isFusionLinked && fStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED
+                val isPassiveDim = isFusionLinked && fStatus == FusionTrackStatus.RADAR_ONLY_PASSIVE
                 // Firmware TLV 3 sends majorSize/minorSize as semi-axes (length = 2*major, width = 2*minor);
                 // xSize == majorSize & ySize == minorSize in RadarTlvDecoder, so map minor->halfW and major->halfL.
                 val halfW = (if (track.minorSize > 0.2f) track.minorSize else 0.40f).coerceIn(0.40f, 3.0f)
                 val halfL = (if (track.majorSize > 0.2f) track.majorSize else 0.75f).coerceIn(0.75f, 8.0f)
-                val boxH = if (isFcw || isAcc) 1.75f else 1.50f
+                val boxH = if (isFcw || isAcc || isFused) 1.70f else 1.50f
                 // Radar heading: Velocity-aligned (above 0.6 m/s, 0° when slow/stationary), Fixed parallel (0°),
                 // or Raw UART orientationDeg (clockwise positive -> -deg for right-handed Z-up CCW).
                 val yawRad = when (trackOrientationMode) {
@@ -726,19 +790,31 @@ class BevGlVertexPacker(
 
                 val r: Float; val g: Float; val b: Float
                 when {
-                    isFcw -> { r = 1.0f; g = 0.090f; b = 0.267f }         // #FF1744
-                    isAcc -> { r = 0.0f; g = 0.898f; b = 1.0f }           // #00E5FF
+                    isFcw -> { r = 1.0f; g = 0.090f; b = 0.267f }                // #FF1744
+                    isAcc -> { r = 0.0f; g = 0.898f; b = 1.0f }                  // #00E5FF
+                    isFused -> { r = 0.0f; g = 0.902f; b = 0.463f }              // #00E676 CONFIRMED_FUSED
+                    isClutter -> { r = 0.471f; g = 0.565f; b = 0.612f }          // #78909C Suppressed clutter
                     track.isStationary -> { r = 0.298f; g = 0.686f; b = 0.314f } // #4CAF50 Stationary foliage/wall
-                    else -> { r = 1.0f; g = 0.702f; b = 0.0f }            // #FFB300 Moving vehicle track
+                    else -> { r = 1.0f; g = 0.702f; b = 0.0f }                   // #FFB300 Moving vehicle track
                 }
 
                 // Translucent ground footprint quad + crisp 12-edge 3D wireframe box
                 val fpAlpha = when {
                     isFcw || isAcc -> 0.36f
+                    isFused -> 0.34f
+                    isClutter -> 0.05f
+                    isPassiveDim -> 0.08f
                     track.isStationary -> 0.16f
                     else -> 0.24f
                 }
-                val boxAlpha = if (!isFcw && !isAcc && track.isStationary) 0.85f else 0.96f
+                val boxAlpha = when {
+                    isFcw || isAcc -> 0.98f
+                    isFused -> 0.98f
+                    isClutter -> 0.22f
+                    isPassiveDim -> 0.40f
+                    track.isStationary -> 0.85f
+                    else -> 0.96f
+                }
                 pushFilledFootprint3D(track.x, track.y, 0.05f, halfW, halfL, yawRad, r, g, b, fpAlpha)
                 pushWireBox3D(track.x, track.y, halfW, halfL, boxH, yawRad, r, g, b, boxAlpha)
                 trackRingCount++
@@ -748,17 +824,25 @@ class BevGlVertexPacker(
                 val vyM = track.vy * 0.75f
                 val vLen = hypot(vxM, vyM)
                 if (vLen > 0.4f) {
-                    val vr: Float; val vg: Float; val vb: Float
+                    val vr: Float; val vg: Float; val vb: Float; val va: Float
                     when {
-                        isFcw -> { vr = 1.0f; vg = 0x52 / 255f; vb = 0x52 / 255f }
-                        isAcc -> { vr = 0x80 / 255f; vg = 0xD8 / 255f; vb = 1.0f }
-                        track.isStationary -> { vr = 0.506f; vg = 0.780f; vb = 0.518f }
-                        else -> { vr = 1.0f; vg = 0xD5 / 255f; vb = 0x4F / 255f }
+                        isFcw -> { vr = 1.0f; vg = 0x52 / 255f; vb = 0x52 / 255f; va = 1.0f }
+                        isAcc -> { vr = 0x80 / 255f; vg = 0xD8 / 255f; vb = 1.0f; va = 1.0f }
+                        isFused -> { vr = 0.0f; vg = 0.902f; vb = 0.463f; va = 1.0f }
+                        isClutter -> { vr = 0.471f; vg = 0.565f; vb = 0.612f; va = 0.20f }
+                        track.isStationary -> {
+                            vr = 0.506f; vg = 0.780f; vb = 0.518f
+                            va = if (isPassiveDim) 0.42f else 1.0f
+                        }
+                        else -> {
+                            vr = 1.0f; vg = 0xD5 / 255f; vb = 0x4F / 255f
+                            va = if (isPassiveDim) 0.42f else 1.0f
+                        }
                     }
                     val zVec = 0.35f
                     val ex = track.x + vxM
                     val ey = track.y + vyM
-                    pushLine3D(track.x, track.y, zVec, ex, ey, zVec, vr, vg, vb, 1.0f)
+                    pushLine3D(track.x, track.y, zVec, ex, ey, zVec, vr, vg, vb, va)
                     val ux = vxM / vLen
                     val uy = vyM / vLen
                     val px = -uy
@@ -769,18 +853,32 @@ class BevGlVertexPacker(
                         ex, ey, zVec,
                         ex - ux * headLen + px * headW, ey - uy * headLen + py * headW, zVec,
                         ex - ux * headLen - px * headW, ey - uy * headLen - py * headW, zVec,
-                        vr, vg, vb, 1.0f
+                        vr, vg, vb, va
                     )
                 }
 
                 // Billboard track label floating above the 3D bounding box roof
                 if (BevCameraController.projectWorldToScreen(track.x, track.y, boxH + 0.55f, mvp3d16, widthPx, heightPx, projXY)) {
-                    appendTrackLabel(track.tid, isFcw, isAcc, track.isStationary, projXY[0], projXY[1], atlas)
+                    appendTrackLabel(
+                        tid = track.tid,
+                        isFcw = isFcw,
+                        isAcc = isAcc,
+                        isStationary = track.isStationary,
+                        centerX = projXY[0],
+                        baselineY = projXY[1],
+                        atlas = atlas,
+                        isFusionLinked = isFusionLinked,
+                        fusionStatus = fStatus,
+                        semanticTag = fusedTrack?.shortClassTag
+                    )
                 }
             }
 
             // Fallback FCW 3D pillar box
-            if (fcwAlert != null && fcwAlert.stage > 0 && matchedFcwIndex < 0 && fcwAlert.targetY > 0.5f) {
+            val suppressFcwBanner = isFusionLinked &&
+                fusionDisplayMode == FusionDisplayMode.FUSED_CLEAN &&
+                fusedScene?.fcwDecision?.level == FusedFcwLevel.SUPPRESSED_CLUTTER_ALERT
+            if (!suppressFcwBanner && fcwAlert != null && fcwAlert.stage > 0 && matchedFcwIndex < 0 && fcwAlert.targetY > 0.5f) {
                 pushFilledFootprint3D(fcwAlert.targetX, fcwAlert.targetY, 0.06f, 1.0f, 1.6f, 0f, 1.0f, 0.090f, 0.267f, 0.35f)
                 pushWireBox3D(fcwAlert.targetX, fcwAlert.targetY, 1.0f, 1.6f, 1.85f, 0f, 1.0f, 0.090f, 0.267f, 1.0f)
                 trackRingCount++
@@ -798,12 +896,12 @@ class BevGlVertexPacker(
                 }
             }
 
-            if (fcwAlert != null && fcwAlert.stage > 0) {
+            if (!suppressFcwBanner && fcwAlert != null && fcwAlert.stage > 0) {
                 pushFcwBanner(fcwAlert.stage, fcwAlert.ttcSec, fcwAlert.targetY, widthPx * 0.5f, atlas)
             }
         }
 
-        packVisionTracks3D(visionTracks, visionRelCamSin, visionRelCamCos)
+        packVisionTracks3D(visionTracks, visionRelCamSin, visionRelCamCos, fusedScene, isFusionLinked)
 
         finalizeCountsAndCommit()
     }
@@ -813,11 +911,19 @@ class BevGlVertexPacker(
         originX: Float,
         originY: Float,
         scale: Float,
-        canvasWidth: Float
+        canvasWidth: Float,
+        fusedScene: FusedSceneSnapshot? = null,
+        isFusionLinked: Boolean = false
     ) {
         for (idx in visionTracks.indices) {
             val trk = visionTracks[idx]
             if (trk.status == VisionTrackStatus.TENTATIVE || !trk.hasGroundProjection) continue
+            // Deduplicate: hide separate magenta Vision box when fused into a unified #00E676 Radar+Vision box
+            if (isFusionLinked &&
+                fusedScene?.visionStatusById?.get(trk.trackId)?.status == FusionTrackStatus.CONFIRMED_FUSED
+            ) {
+                continue
+            }
             val tx = originX + trk.xM * scale
             val ty = originY - trk.yM * scale
             if (ty !in 0f..originY || tx !in 0f..canvasWidth) continue
@@ -851,12 +957,20 @@ class BevGlVertexPacker(
     private fun packVisionTracks3D(
         visionTracks: List<VisionTrackedObject>,
         relCamSin: Float = 0f,
-        relCamCos: Float = 1f
+        relCamCos: Float = 1f,
+        fusedScene: FusedSceneSnapshot? = null,
+        isFusionLinked: Boolean = false
     ) {
         val boxYawRad = -kotlin.math.atan2(relCamSin.toDouble(), relCamCos.toDouble()).toFloat()
         for (idx in visionTracks.indices) {
             val trk = visionTracks[idx]
             if (trk.status == VisionTrackStatus.TENTATIVE || !trk.hasGroundProjection) continue
+            // Deduplicate: hide separate magenta Vision box when fused into a unified #00E676 Radar+Vision box
+            if (isFusionLinked &&
+                fusedScene?.visionStatusById?.get(trk.trackId)?.status == FusionTrackStatus.CONFIRMED_FUSED
+            ) {
+                continue
+            }
 
             val halfW: Float
             val halfL: Float
@@ -1042,19 +1156,45 @@ class BevGlVertexPacker(
         isStationary: Boolean,
         centerX: Float,
         baselineY: Float,
-        atlas: BevGlyphAtlasMetrics
+        atlas: BevGlyphAtlasMetrics,
+        isFusionLinked: Boolean = false,
+        fusionStatus: FusionTrackStatus? = null,
+        semanticTag: String? = null
     ) {
         labelSb.setLength(0)
-        labelSb.append('#').append(tid)
-        when {
-            isFcw && isAcc -> labelSb.append(" [FCW+ACC]")
-            isFcw -> labelSb.append(" [FCW]")
-            isAcc -> labelSb.append(" [ACC]")
+        if (isFusionLinked) {
+            // Declutter Fusion modes: hide noisy radar #ID labels on unfused passive & clutter tracks
+            val isFused = fusionStatus == FusionTrackStatus.CONFIRMED_FUSED
+            if (!isFused && !isFcw && !isAcc) return
+            if (isFused) {
+                labelSb.append(semanticTag ?: "OBJ")
+                when {
+                    isFcw && isAcc -> labelSb.append(" [FCW+ACC]")
+                    isFcw -> labelSb.append(" [FCW]")
+                    isAcc -> labelSb.append(" [ACC]")
+                }
+            } else {
+                when {
+                    isFcw && isAcc -> labelSb.append("[FCW+ACC]")
+                    isFcw -> labelSb.append("[FCW]")
+                    isAcc -> labelSb.append("[ACC]")
+                }
+            }
+        } else {
+            labelSb.append('#').append(tid)
+            when {
+                isFcw && isAcc -> labelSb.append(" [FCW+ACC]")
+                isFcw -> labelSb.append(" [FCW]")
+                isAcc -> labelSb.append(" [ACC]")
+            }
         }
         val lr: Float; val lg: Float; val lb: Float
         when {
             isFcw -> { lr = 1.0f; lg = 82f / 255f; lb = 82f / 255f }
             isAcc -> { lr = 128f / 255f; lg = 216f / 255f; lb = 1.0f }
+            isFusionLinked && fusionStatus == FusionTrackStatus.CONFIRMED_FUSED -> {
+                lr = 105f / 255f; lg = 240f / 255f; lb = 174f / 255f // #69F0AE crisp emerald label
+            }
             isStationary -> { lr = 129f / 255f; lg = 199f / 255f; lb = 132f / 255f }
             else -> { lr = 1.0f; lg = 1.0f; lb = 1.0f }
         }

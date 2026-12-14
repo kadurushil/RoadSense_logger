@@ -244,6 +244,7 @@ fun RadarGlBevView(
         flipZ = debugState.bevFlipZ,
         trackOrientationMode = debugState.bevTrackOrientationMode,
         confirmedTracksOnly = debugState.bevConfirmedTracksOnly,
+        fusionDisplayMode = debugState.fusionDisplayMode,
         enableTimingLog = debugState.masterDebugEnabled && debugState.canvasTimingLogs,
         enablePerfWindowLog = debugState.uiPerfProfilingLogs || debugState.masterDebugEnabled
     )
@@ -319,12 +320,17 @@ fun RadarGlBevView(
         }
     }
 
-    // Bind directly to RadarDisplayPacer + Activity lifecycle; clean teardown on unmount/toggle
+    // Bind directly to RadarDisplayPacer + FusionEngine + Activity lifecycle; clean teardown on unmount/toggle
     DisposableEffect(lifecycleOwner, viewModel.displayPacer, renderer) {
+        val fusedListener: (com.bajajauto.roadsense.fusion.model.FusedSceneSnapshot?) -> Unit = { snap ->
+            renderer.updateFusedScene(snap)
+        }
         val frameListener: (RadarFrame?) -> Unit = { frame ->
+            renderer.updateFusedScene(viewModel.latestFusedScene.value)
             renderer.updateFrame(frame)
             glViewRef.get()?.requestRender()
         }
+        viewModel.addFusedSceneListener(fusedListener)
         viewModel.displayPacer.addFrameListener(frameListener)
 
         val lifecycleObserver = LifecycleEventObserver { _, event ->
@@ -346,6 +352,7 @@ fun RadarGlBevView(
 
         onDispose {
             viewModel.displayPacer.removeFrameListener(frameListener)
+            viewModel.removeFusedSceneListener(fusedListener)
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             val view = glViewRef.getAndSet(null)
             try {

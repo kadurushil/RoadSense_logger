@@ -29,6 +29,8 @@ class YuvFrameScratchBuffer(initialCapacityBytes: Int = 640 * 360) {
     var uvRowStride: Int = 0
     var uvPixelStride: Int = 1
     var timestampNs: Long = 0L
+    /** Host monotonic capture timestamp (`SystemClock.elapsedRealtimeNanos()`) matching Radar clock domain. */
+    var hostCaptureMonoNs: Long = 0L
     var rotationDeg: Int = 0
     /** Target preview stream aspect ratio (landscape width/height, e.g. 16/9 = 1.778f); 0f = no crop. */
     var targetAspectRatio: Float = 0f

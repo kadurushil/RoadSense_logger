@@ -31,7 +31,7 @@ class VisionTrackManager(
         /** Tunable longitudinal acceleration variance (m²/s⁴; σ_ay ≈ 1.6 m/s² ≈ 0.16g braking/accel). */
         const val DEFAULT_PROCESS_NOISE_Y = 2.5f
 
-        const val CONFIRM_MIN_HITS = 3
+        const val CONFIRM_MIN_HITS = 2
         const val CONFIRM_WINDOW_NS = 500_000_000L
         const val MAX_COAST_NS = 400_000_000L
         const val STALE_GAP_RESET_NS = 1_500_000_000L

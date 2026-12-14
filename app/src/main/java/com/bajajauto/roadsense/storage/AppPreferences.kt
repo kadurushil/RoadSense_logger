@@ -9,6 +9,7 @@ import com.bajajauto.roadsense.chart.ChartLayoutMode
 import com.bajajauto.roadsense.chart.ChartPreset
 import com.bajajauto.roadsense.chart.ChartSignal
 import com.bajajauto.roadsense.chart.ChartYScaleMode
+import com.bajajauto.roadsense.fusion.model.FusionDisplayMode
 import com.bajajauto.roadsense.ui.components.gl.BevColorMap
 import com.bajajauto.roadsense.ui.components.gl.BevDecayPreset
 import com.bajajauto.roadsense.ui.components.gl.BevPointColorMode
@@ -57,6 +58,7 @@ class AppPreferences(context: Context) {
         private const val KEY_BEV_FLIP_Z = "bev_flip_z"
         private const val KEY_BEV_TRACK_ORIENTATION = "bev_track_orientation_mode"
         private const val KEY_BEV_CONFIRMED_ONLY = "bev_confirmed_tracks_only"
+        private const val KEY_FUSION_DISPLAY_MODE = "fusion_display_mode"
         private const val KEY_HUD_OVERLAY_MODE = "hud_overlay_mode"
 
         private const val KEY_CAMERA_RES = "camera_resolution"
@@ -232,6 +234,17 @@ class AppPreferences(context: Context) {
     var bevConfirmedTracksOnly: Boolean
         get() = prefs.getBoolean(KEY_BEV_CONFIRMED_ONLY, false)
         set(value) = prefs.edit().putBoolean(KEY_BEV_CONFIRMED_ONLY, value).apply()
+
+    var fusionDisplayMode: FusionDisplayMode
+        get() {
+            val name = prefs.getString(KEY_FUSION_DISPLAY_MODE, FusionDisplayMode.FUSED_DIAGNOSTIC.name)
+            return try {
+                FusionDisplayMode.valueOf(name ?: FusionDisplayMode.FUSED_DIAGNOSTIC.name)
+            } catch (_: Exception) {
+                FusionDisplayMode.FUSED_DIAGNOSTIC
+            }
+        }
+        set(value) = prefs.edit().putString(KEY_FUSION_DISPLAY_MODE, value.name).apply()
 
     var cameraResolution: CameraResolution
         get() {

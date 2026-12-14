@@ -1,6 +1,9 @@
 package com.bajajauto.roadsense.fusion.engine
 
 import com.bajajauto.roadsense.fusion.model.CalibrationParameters
+import com.bajajauto.roadsense.fusion.model.FusedSceneSnapshot
+import com.bajajauto.roadsense.fusion.model.FusionDisplayMode
+import com.bajajauto.roadsense.fusion.model.FusionTrackStatus
 import com.bajajauto.roadsense.models.RadarFrame
 import com.bajajauto.roadsense.models.RadarPoint
 import com.bajajauto.roadsense.models.RadarTrack
@@ -513,11 +516,14 @@ object SpatialProjectionEngine {
         includeUntrackedPoints: Boolean = !filterUntrackedClutter,
         maxRangeM: Float = 80f,
         includeFootprints: Boolean = true,
-        confirmedTracksOnly: Boolean = false
+        confirmedTracksOnly: Boolean = false,
+        fusedScene: FusedSceneSnapshot? = null,
+        fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.RAW_RADAR
     ): List<ProjectedRadarLollipop> {
         val roadZ = -abs(params.radarHeightM.takeIf { it > 0.1f } ?: 0.95f)
         val proj = PrecomputedProjection(params, intrinsics, viewWidth, viewHeight)
         val lollipops = ArrayList<ProjectedRadarLollipop>(radarFrame.tracks.size + 4)
+        val isFusionLinkedActive = fusionDisplayMode.isFusionActive && fusedScene?.isVisionLinked == true
 
         val fcwAlert = radarFrame.canOutputs?.fcw
         val accTarget = radarFrame.canOutputs?.acc
@@ -587,6 +593,14 @@ object SpatialProjectionEngine {
         val trackedPositions = if (includeUntrackedPoints) mutableListOf<Pair<Float, Float>>() else null
         for ((index, track) in radarFrame.tracks.withIndex()) {
             if (confirmedTracksOnly && !track.isConfirmedOrCoasted) continue
+            val fusedTrack = if (isFusionLinkedActive) fusedScene?.radarStatusByTid?.get(track.tid) else null
+            val fStatus = fusedTrack?.status
+            if (isFusionLinkedActive &&
+                fusionDisplayMode == FusionDisplayMode.FUSED_CLEAN &&
+                fStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED
+            ) {
+                continue
+            }
             val x = track.x
             val y = track.y
             if (y <= 0.5f) continue
@@ -620,7 +634,17 @@ object SpatialProjectionEngine {
                 isAcc -> " [ACC]"
                 else -> ""
             }
-            val label = "ID:${track.tid}$adasTag • ${range.toInt()}m"
+            val label = if (isFusionLinkedActive) {
+                when {
+                    fStatus == FusionTrackStatus.CONFIRMED_FUSED ->
+                        "${fusedTrack.shortClassTag}$adasTag • ${range.toInt()}m"
+                    isFcw || isAcc ->
+                        "${adasTag.trim()} • ${range.toInt()}m"
+                    else -> "" // Hide noisy radar track IDs on unfused/clutter tracks in Fusion modes
+                }
+            } else {
+                "ID:${track.tid}$adasTag • ${range.toInt()}m"
+            }
 
             lollipops.add(
                 ProjectedRadarLollipop(
@@ -637,7 +661,9 @@ object SpatialProjectionEngine {
                     isFcwTarget = isFcw,
                     isAccTarget = isAcc,
                     fcwStage = fcwStage,
-                    isStationaryTarget = track.isStationary
+                    isStationaryTarget = track.isStationary,
+                    fusionStatus = fStatus,
+                    semanticLabel = fusedTrack?.semanticLabel
                 )
             )
         }
@@ -807,5 +833,7 @@ data class ProjectedRadarLollipop(
     val isFcwTarget: Boolean = false,
     val isAccTarget: Boolean = false,
     val fcwStage: Int = 0,
-    val isStationaryTarget: Boolean = false
+    val isStationaryTarget: Boolean = false,
+    val fusionStatus: FusionTrackStatus? = null,
+    val semanticLabel: String? = null
 )

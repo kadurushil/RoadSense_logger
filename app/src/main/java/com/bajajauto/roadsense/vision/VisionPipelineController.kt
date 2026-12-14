@@ -899,7 +899,9 @@ class VisionPipelineController(
                 extrinsicsMode = curState.extrinsicsMode,
                 estimatedHeightM = effHeightM,
                 livePitchDeg = effPitchDeg,
-                liveRollDeg = effRollDeg
+                liveRollDeg = effRollDeg,
+                hostCaptureMonoNs = scratch.hostCaptureMonoNs.takeIf { it > 0L }
+                    ?: SystemClock.elapsedRealtimeNanos()
             )
             _latestResult.value = result
             val heightChangedSignificantly =

@@ -184,6 +184,7 @@ fun CameraDashboardCard(
                         if (isRadarOverlayEnabled) {
                             ViewfinderRadarOverlay(
                                 radarFrameProducer = { radarFrameState.value },
+                                fusedSceneProducer = { viewModel.latestFusedScene.value },
                                 calibrationParams = calibrationParams,
                                 intrinsics = activeIntrinsics,
                                 viewWidth = previewWidth,
@@ -369,6 +370,7 @@ fun CameraDashboardCard(
                         if (isRadarOverlayEnabled) {
                             ViewfinderRadarOverlay(
                                 radarFrameProducer = { radarFrameState.value },
+                                fusedSceneProducer = { viewModel.latestFusedScene.value },
                                 calibrationParams = calibrationParams,
                                 intrinsics = activeIntrinsics,
                                 viewWidth = previewWidth,

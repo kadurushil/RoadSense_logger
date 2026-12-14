@@ -410,6 +410,13 @@ fun FullscreenSbsPreview(
                                 onClick = { viewModel.setBevConfirmedTracksOnly(!debugState.bevConfirmedTracksOnly) }
                             )
                             SbsFloatingChip(
+                                label = "Fus:${debugState.fusionDisplayMode.shortLabel}",
+                                selected = debugState.fusionDisplayMode.isFusionActive,
+                                selectedBg = Color(0xFF0A3A24).copy(alpha = 0.85f),
+                                selectedFg = Color(0xFF00E676),
+                                onClick = { viewModel.cycleFusionDisplayMode() }
+                            )
+                            SbsFloatingChip(
                                 label = if (debugState.bevShowRoadLanes) "Lanes ON" else "Lanes OFF",
                                 selected = debugState.bevShowRoadLanes,
                                 selectedBg = Color(0xFF1B5E20).copy(alpha = 0.75f),
@@ -507,6 +514,7 @@ private fun FullscreenSbsCameraPane(
                     val overlayFrameProducer: () -> RadarFrame? = remember(radarFrameState) { { radarFrameState.value } }
                     ViewfinderRadarOverlay(
                         radarFrameProducer = overlayFrameProducer,
+                        fusedSceneProducer = { viewModel.latestFusedScene.value },
                         calibrationParams = calibrationParams,
                         intrinsics = activeIntrinsics,
                         viewWidth = previewWidth,

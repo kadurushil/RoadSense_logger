@@ -20,6 +20,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import com.bajajauto.roadsense.DebugToggles
+import com.bajajauto.roadsense.fusion.model.FusedSceneSnapshot
+import com.bajajauto.roadsense.fusion.model.FusionDisplayMode
+import com.bajajauto.roadsense.fusion.model.FusionTrackStatus
 import com.bajajauto.roadsense.ui.RadarViewModel
 import com.bajajauto.roadsense.vision.VisionExtrinsicsMode
 import com.bajajauto.roadsense.vision.VisionFrameResult
@@ -72,6 +76,8 @@ fun ReplayVideoCanvas(
 fun VisionDetectionOverlay(
     visionResultState: State<VisionFrameResult?>,
     isVisionEnabled: Boolean,
+    fusedSceneState: State<FusedSceneSnapshot?>? = null,
+    fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.RAW_RADAR,
     showHudPill: Boolean = true,
     compactHud: Boolean = false,
     modifier: Modifier = Modifier
@@ -174,11 +180,21 @@ fun VisionDetectionOverlay(
             0f
         }
 
+        val fusedScene = fusedSceneState?.value
+        val isFusionLinkedActive = fusionDisplayMode.isFusionActive && fusedScene?.isVisionLinked == true
+
         val tracks = res.tracks
         if (tracks.isNotEmpty()) {
             for (trk in tracks) {
                 val isTentative = trk.status == VisionTrackStatus.TENTATIVE
                 val isCoasting = trk.status == VisionTrackStatus.COASTING
+                val fusedMatch = if (isFusionLinkedActive && !isTentative) {
+                    fusedScene?.visionStatusById?.get(trk.trackId)
+                } else {
+                    null
+                }
+                val isConfirmedFused = fusedMatch?.status == FusionTrackStatus.CONFIRMED_FUSED
+
                 if (isTentative) {
                     interpBox[0] = trk.left
                     interpBox[1] = trk.top
@@ -194,58 +210,81 @@ fun VisionDetectionOverlay(
                 val b = (interpBox[3] * h).coerceIn(0f, h)
                 if (r <= l + 2f || b <= t + 2f) continue
 
-                val baseColor = when (trk.label) {
-                    "car" -> 0xFF22C55E.toInt()
-                    "motorcycle", "bicycle" -> 0xFFF59E0B.toInt()
-                    "truck", "bus" -> 0xFF38BDF8.toInt()
+                val baseColor = when {
+                    isConfirmedFused -> 0xFF00E676.toInt() // Vivid fused emerald
+                    trk.label == "car" -> 0xFF22C55E.toInt()
+                    trk.label == "motorcycle" || trk.label == "bicycle" -> 0xFFF59E0B.toInt()
+                    trk.label == "truck" || trk.label == "bus" -> 0xFF38BDF8.toInt()
                     else -> 0xFFE879F9.toInt()
                 }
-                val isTtcWarn = !isTentative && trk.ttcSec < 3.0f
+                val effTtc = if (isConfirmedFused) fusedMatch!!.ttcSec else trk.ttcSec
+                val isTtcWarn = !isTentative && effTtc < 3.0f
                 val strokeColor = if (isTtcWarn) 0xFFFF5252.toInt() else baseColor
 
                 val activePaint = when {
-                    isCoasting -> coastPaint
+                    isCoasting && !isConfirmedFused -> coastPaint
                     isTentative -> tentativePaint
                     else -> boxPaint
                 }
-                activePaint.color = if (isCoasting) (strokeColor and 0x00FFFFFF) or 0x99000000.toInt() else strokeColor
+                activePaint.color = if (isCoasting && !isConfirmedFused) {
+                    (strokeColor and 0x00FFFFFF) or 0x99000000.toInt()
+                } else {
+                    strokeColor
+                }
                 rect.set(l, t, r, b)
                 nc.drawRoundRect(rect, 4f * density, 4f * density, activePaint)
 
                 // Confirmed / Coasting ground contact dot
-                if (!isTentative && trk.hasGroundProjection) {
+                if (!isTentative && (trk.hasGroundProjection || isConfirmedFused)) {
                     dotPaint.color = strokeColor
                     nc.drawCircle((l + r) * 0.5f, b, 3.2f * density, dotPaint)
                 }
 
-                // TENTATIVE: class + % only; CONFIRMED/COASTING: #ID, class, distance, speed/TTC
-                val tagText = if (isTentative) {
-                    String.format(
+                // TENTATIVE: class + %; CONFIRMED_FUSED: Radar-backed class + range + speed; VISION_ONLY: #ID + IPM range
+                val tagText = when {
+                    isTentative -> String.format(
                         Locale.US,
                         "%s %d%%",
                         trk.label.uppercase(Locale.US),
                         (trk.confidence * 100f).toInt()
                     )
-                } else {
-                    val distPrefix = if (!trk.hasGroundProjection) {
-                        ""
-                    } else {
-                        val approx = if (trk.sigmaYM > 3.0f || trk.isBottomClipped) "~" else ""
-                        String.format(Locale.US, " %s%.1fm", approx, trk.extrapolatedRangeM(dtSec))
+                    isConfirmedFused -> {
+                        val fm = fusedMatch!!
+                        val radSpeedMps = kotlin.math.hypot(fm.vxMps, fm.vyMps)
+                        val kinSuffix = when {
+                            fm.ttcSec < 3.0f -> String.format(Locale.US, " TTC %.1fs", fm.ttcSec)
+                            radSpeedMps >= 0.6f -> String.format(Locale.US, " %dkm/h", (radSpeedMps * 3.6f).toInt())
+                            else -> ""
+                        }
+                        String.format(
+                            Locale.US,
+                            "%s %.1fm%s [FUS]",
+                            trk.label.uppercase(Locale.US),
+                            fm.rangeM,
+                            kinSuffix
+                        )
                     }
-                    val kinSuffix = when {
-                        trk.ttcSec < 3.0f -> String.format(Locale.US, " TTC %.1fs", trk.ttcSec)
-                        trk.speedMps >= 0.6f -> String.format(Locale.US, " %dkm/h", (trk.speedMps * 3.6f).toInt())
-                        else -> ""
+                    else -> {
+                        val distPrefix = if (!trk.hasGroundProjection) {
+                            ""
+                        } else {
+                            val approx = if (isFusionLinkedActive || trk.sigmaYM > 3.0f || trk.isBottomClipped) "~" else ""
+                            String.format(Locale.US, " %s%.1fm", approx, trk.extrapolatedRangeM(dtSec))
+                        }
+                        val kinSuffix = when {
+                            trk.ttcSec < 3.0f -> String.format(Locale.US, " TTC %.1fs", trk.ttcSec)
+                            trk.speedMps >= 0.6f -> String.format(Locale.US, " %dkm/h", (trk.speedMps * 3.6f).toInt())
+                            else -> ""
+                        }
+                        String.format(
+                            Locale.US,
+                            "#%d %s%s%s",
+                            trk.trackId,
+                            trk.label.uppercase(Locale.US),
+                            distPrefix,
+                            kinSuffix
+                        )
                     }
-                    String.format(
-                        Locale.US,
-                        "#%d %s%s%s",
-                        trk.trackId,
-                        trk.label.uppercase(Locale.US),
-                        distPrefix,
-                        kinSuffix
-                    )
                 }
 
                 val textW = labelPaint.measureText(tagText)
@@ -299,10 +338,21 @@ fun VisionDetectionOverlay(
 
         if (showHudPill) {
             // Top-left live inference HUD pill
-            val handheldSuffix = if (res.extrinsicsMode == VisionExtrinsicsMode.HANDHELD_DYNAMIC && res.estimatedHeightM > 0f) {
-                String.format(Locale.US, " | HH %.2fm", res.estimatedHeightM)
-            } else {
-                ""
+            val statusSuffix = when {
+                res.extrinsicsMode == VisionExtrinsicsMode.HANDHELD_DYNAMIC && res.estimatedHeightM > 0f -> {
+                    val fusPart = if (isFusionLinkedActive && fusedScene!!.confirmedFusedCount > 0) {
+                        String.format(Locale.US, " · %d FUS", fusedScene.confirmedFusedCount)
+                    } else ""
+                    String.format(Locale.US, " | HH %.2fm%s", res.estimatedHeightM, fusPart)
+                }
+                isFusionLinkedActive ->
+                    String.format(
+                        Locale.US,
+                        " | %d FUS · %d CLUT",
+                        fusedScene!!.confirmedFusedCount,
+                        fusedScene.clutterSuppressedCount
+                    )
+                else -> ""
             }
             val hudStr = when {
                 res.thermalMode == VisionThermalMode.PAUSED_HOT ->
@@ -314,7 +364,7 @@ fun VisionDetectionOverlay(
                         res.effectiveFps,
                         res.totalMs,
                         res.detections.size,
-                        handheldSuffix
+                        statusSuffix
                     )
                 else ->
                     String.format(
@@ -327,7 +377,7 @@ fun VisionDetectionOverlay(
                         res.inferMs,
                         res.postprocessMs,
                         res.detections.size,
-                        handheldSuffix
+                        statusSuffix
                     )
             }
             val hudW = hudTextPaint.measureText(hudStr)
@@ -373,9 +423,15 @@ fun IsolatedVisionDetectionOverlay(
     if (!isActive) return
 
     val visionResultState = viewModel.latestVisionResult.collectAsState()
+    val fusedSceneState = viewModel.latestFusedScene.collectAsState()
+    val fusionDisplayMode by remember {
+        DebugToggles.state.map { it.fusionDisplayMode }.distinctUntilChanged()
+    }.collectAsState(initial = DebugToggles.fusionDisplayMode)
     VisionDetectionOverlay(
         visionResultState = visionResultState,
         isVisionEnabled = true,
+        fusedSceneState = fusedSceneState,
+        fusionDisplayMode = fusionDisplayMode,
         showHudPill = showHudPill,
         compactHud = compactHud,
         modifier = modifier

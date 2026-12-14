@@ -2,6 +2,8 @@ package com.bajajauto.roadsense.ui.components.gl
 
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
+import com.bajajauto.roadsense.fusion.model.FusedSceneSnapshot
+import com.bajajauto.roadsense.fusion.model.FusionDisplayMode
 import com.bajajauto.roadsense.logging.AppLogger
 import com.bajajauto.roadsense.models.RadarFrame
 import com.bajajauto.roadsense.vision.tracking.VisionTrackedObject
@@ -37,6 +39,7 @@ data class BevRenderConfig(
     val flipZ: Boolean = false,
     val trackOrientationMode: BevTrackOrientationMode = BevTrackOrientationMode.VELOCITY,
     val confirmedTracksOnly: Boolean = false,
+    val fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.FUSED_DIAGNOSTIC,
     val enableTimingLog: Boolean = false,
     val enablePerfWindowLog: Boolean = false
 )
@@ -65,6 +68,7 @@ class RadarGlBevRenderer(
 
     private val latestFrameRef = AtomicReference<RadarFrame?>(null)
     private val latestVisionTracksRef = AtomicReference<List<VisionTrackedObject>>(emptyList())
+    private val latestFusedSceneRef = AtomicReference<FusedSceneSnapshot?>(null)
     private val configRef = AtomicReference(BevRenderConfig())
 
     private val packer = BevGlVertexPacker()
@@ -148,6 +152,10 @@ class RadarGlBevRenderer(
 
     fun updateVisionTracks(tracks: List<VisionTrackedObject>) {
         latestVisionTracksRef.set(tracks)
+    }
+
+    fun updateFusedScene(snapshot: FusedSceneSnapshot?) {
+        latestFusedSceneRef.set(snapshot)
     }
 
     fun updateConfig(config: BevRenderConfig) {
@@ -379,7 +387,9 @@ class RadarGlBevRenderer(
             showRoadLanes = cfg.showRoadLanes,
             flipZ = cfg.flipZ,
             visionTracks = latestVisionTracksRef.get(),
-            confirmedTracksOnly = cfg.confirmedTracksOnly
+            confirmedTracksOnly = cfg.confirmedTracksOnly,
+            fusedScene = latestFusedSceneRef.get(),
+            fusionDisplayMode = cfg.fusionDisplayMode
         )
 
         if (packer.solidVertexCount > 0) {
@@ -534,7 +544,9 @@ class RadarGlBevRenderer(
             visionRelCamSin = if (usedArMvp) arAnchor.relCamSin else 0f,
             visionRelCamCos = if (usedArMvp) arAnchor.relCamCos else 1f,
             trackOrientationMode = cfg.trackOrientationMode,
-            confirmedTracksOnly = cfg.confirmedTracksOnly
+            confirmedTracksOnly = cfg.confirmedTracksOnly,
+            fusedScene = latestFusedSceneRef.get(),
+            fusionDisplayMode = cfg.fusionDisplayMode
         )
 
         if (packer.grid3dVertexCount > 0) {

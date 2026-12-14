@@ -399,7 +399,24 @@ void main() {
     float dPx = length(gl_PointCoord - vec2(0.5)) * vBoxSizePx;
     vec4 col = vec4(0.0);
 
-    if (vStyle < -1.5) {
+    if (vStyle < -5.5) {
+        vec3 clutGray = vec3(0.471, 0.565, 0.612); // #78909C Suppressed clutter (Diag mode only)
+        col = over(col, vec4(clutGray, 0.06 * discCov(dPx, 13.0)));
+        col = over(col, vec4(clutGray, 0.24 * strokeCov(dPx, 13.0, 1.5)));
+    } else if (vStyle < -4.5) {
+        vec3 statGreen = vec3(0.298, 0.686, 0.314); // Dimmed unfused stationary radar track
+        col = over(col, vec4(statGreen, 0.08 * discCov(dPx, 14.0)));
+        col = over(col, vec4(statGreen, 0.38 * strokeCov(dPx, 14.0, 1.8)));
+    } else if (vStyle < -3.5) {
+        vec3 gold = vec3(1.0, 0.702, 0.0); // Dimmed unfused moving radar-only track
+        col = over(col, vec4(gold, 0.09 * discCov(dPx, 14.0)));
+        col = over(col, vec4(gold, 0.40 * strokeCov(dPx, 14.0, 1.8)));
+    } else if (vStyle < -2.5) {
+        vec3 fusedEmerald = vec3(0.0, 0.902, 0.463); // #00E676 CONFIRMED_FUSED Radar+Vision track
+        col = over(col, vec4(fusedEmerald, 0.55 * strokeCov(dPx, 18.5, 1.6)));
+        col = over(col, vec4(fusedEmerald, 0.26 * discCov(dPx, 15.0)));
+        col = over(col, vec4(fusedEmerald, strokeCov(dPx, 15.0, 2.4)));
+    } else if (vStyle < -1.5) {
         vec3 statGreen = vec3(0.298, 0.686, 0.314); // #4CAF50 Stationary track (wall / foliage)
         col = over(col, vec4(statGreen, 0.20 * discCov(dPx, 14.0)));
         col = over(col, vec4(statGreen, strokeCov(dPx, 14.0, 2.0)));

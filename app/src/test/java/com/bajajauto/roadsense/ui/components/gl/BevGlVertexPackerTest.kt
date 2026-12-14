@@ -1,6 +1,13 @@
 package com.bajajauto.roadsense.ui.components.gl
 
+import com.bajajauto.roadsense.fusion.model.FusedFcwDecision
+import com.bajajauto.roadsense.fusion.model.FusedSceneSnapshot
+import com.bajajauto.roadsense.fusion.model.FusedTrack
+import com.bajajauto.roadsense.fusion.model.FusionDisplayMode
+import com.bajajauto.roadsense.fusion.model.FusionTrackStatus
 import com.bajajauto.roadsense.models.RadarAccTarget
+import com.bajajauto.roadsense.vision.tracking.VisionTrackStatus
+import com.bajajauto.roadsense.vision.tracking.VisionTrackedObject
 import com.bajajauto.roadsense.models.RadarBsdAlert
 import com.bajajauto.roadsense.models.RadarCanOutputs
 import com.bajajauto.roadsense.models.RadarCluster
@@ -455,5 +462,90 @@ class BevGlVertexPackerTest {
         assertEquals(0.298f, lines.get(firstTrackLineRgbOffset), 0.01f)
         assertEquals(0.686f, lines.get(firstTrackLineRgbOffset + 1), 0.01f)
         assertEquals(0.314f, lines.get(firstTrackLineRgbOffset + 2), 0.01f)
+    }
+
+    @Test
+    fun fusionModesHideClutterDeduplicateVisionBoxesAndDeclutterUnfusedLabels() {
+        val fusedRad = RadarTrack(tid = 1, x = 0f, y = 15f, vx = 0f, vy = 0f, xSize = 2f, ySize = 1f, state = 3)
+        val clutterRad = RadarTrack(tid = 2, x = -2f, y = 12f, vx = 0f, vy = 0f, xSize = 1f, ySize = 1f, state = 3, isStationary = true)
+        val passiveRad = RadarTrack(tid = 3, x = 20f, y = 40f, vx = 0f, vy = 0f, xSize = 2f, ySize = 1f, state = 3)
+        val frame = makeFrame(tracks = listOf(fusedRad, clutterRad, passiveRad))
+
+        val visMatched = VisionTrackedObject(
+            trackId = 7, classId = 2, label = "car", confidence = 0.9f, status = VisionTrackStatus.CONFIRMED,
+            left = 0.4f, top = 0.4f, right = 0.6f, bottom = 0.7f,
+            hasGroundProjection = true, xM = 0f, yM = 15f, vxMps = 0f, vyMps = 0f,
+            speedMps = 0f, headingRad = null, rangeM = 15f, sigmaXM = 0.5f, sigmaYM = 1.0f,
+            ttcSec = Float.POSITIVE_INFINITY, isBottomClipped = false, ageFrames = 5, missedFrames = 0
+        )
+        val visUnmatched = visMatched.copy(trackId = 8, xM = 3f, yM = 18f, rangeM = 18.2f)
+
+        val ftFused = FusedTrack(FusionTrackStatus.CONFIRMED_FUSED, 1, 0, 7, "car", 0.9f, 0f, 15f, 0f, 0f, 15f, Float.POSITIVE_INFINITY)
+        val ftClutter = FusedTrack(FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED, 2, 1, null, null, 0f, -2f, 12f, 0f, 0f, 12.2f, Float.POSITIVE_INFINITY, isStationary = true)
+        val ftPassive = FusedTrack(FusionTrackStatus.RADAR_ONLY_PASSIVE, 3, 2, null, null, 0f, 20f, 40f, 0f, 0f, 44.7f, Float.POSITIVE_INFINITY)
+        val ftVisOnly = FusedTrack(FusionTrackStatus.VISION_ONLY, null, -1, 8, "car", 0.9f, 3f, 18f, 0f, 0f, 18.2f, Float.POSITIVE_INFINITY)
+
+        val snapshot = FusedSceneSnapshot(
+            radarFrameNumber = 42L, radarTimestampNs = 1_000_000_000L, visionTimestampNs = 1_000_000_000L,
+            timeDeltaMs = 0f, isVisionLinked = true, inactiveReason = null,
+            fusedTracks = listOf(ftFused, ftClutter, ftPassive, ftVisOnly),
+            radarStatusByTid = mapOf(1 to ftFused, 2 to ftClutter, 3 to ftPassive),
+            visionStatusById = mapOf(7 to ftFused, 8 to ftVisOnly),
+            fcwDecision = FusedFcwDecision(),
+            confirmedFusedCount = 1, clutterSuppressedCount = 1, radarOnlyCount = 1, visionOnlyCount = 1,
+            fusionComputeMs = 0.05f
+        )
+
+        val mvp3d = FloatArray(16)
+        BevCameraController.buildPerspectiveMvpMatrix(BevCameraState(is3D = true), 1200f, 800f, 60f, mvp3d)
+        val atlas = BevGlyphAtlasMetrics.defaultForTests()
+        val packer = BevGlVertexPacker()
+
+        // FUSED_CLEAN: skips clutter track (#2) and deduplicates matched vision box (#7)
+        // Expected 3D wireframe boxes: Ego (24 verts) + 2 radar tracks (#1, #3 = 48) + 1 unmatched vision box (#8 = 24) = 96
+        packer.packFrame3D(
+            frame = frame, widthPx = 1200f, heightPx = 800f, maxRangeMeters = 60f,
+            mvp3d16 = mvp3d, atlas = atlas,
+            dynamicOnly = false, minSnrFilter = false, showGrid = false, showClusters = false,
+            showRawPoints = false, showTracks = true, showRoadLanes = false,
+            visionTracks = listOf(visMatched, visUnmatched),
+            fusedScene = snapshot,
+            fusionDisplayMode = FusionDisplayMode.FUSED_CLEAN
+        )
+        assertEquals(2, packer.trackRingCount)
+        assertEquals(96, packer.lineVertexCount)
+        // Only the fused track ("CAR" = 3 glyphs * 6 verts = 18 verts) gets a floating label; passive #3 has no ID label
+        assertEquals(3 * BevGlVertexPacker.VERTS_PER_GLYPH, packer.textVertexCount)
+
+        // FUSED_DIAGNOSTIC: draws all 3 radar tracks (with #2 dimmed) and still deduplicates matched vision box (#7)
+        // Expected 3D wireframe boxes: Ego (24) + 3 radar tracks (72) + 1 unmatched vision box (24) = 120
+        packer.packFrame3D(
+            frame = frame, widthPx = 1200f, heightPx = 800f, maxRangeMeters = 60f,
+            mvp3d16 = mvp3d, atlas = atlas,
+            dynamicOnly = false, minSnrFilter = false, showGrid = false, showClusters = false,
+            showRawPoints = false, showTracks = true, showRoadLanes = false,
+            visionTracks = listOf(visMatched, visUnmatched),
+            fusedScene = snapshot,
+            fusionDisplayMode = FusionDisplayMode.FUSED_DIAGNOSTIC
+        )
+        assertEquals(3, packer.trackRingCount)
+        assertEquals(120, packer.lineVertexCount)
+        assertEquals(3 * BevGlVertexPacker.VERTS_PER_GLYPH, packer.textVertexCount)
+
+        // 2D FUSED_DIAGNOSTIC ring styles: #1 = STYLE_TRACK_FUSED (-3f), #2 = STYLE_TRACK_CLUTTER (-6f), #3 = STYLE_TRACK_PASSIVE (-4f)
+        val metrics = BevProjectionMath.computeMetrics(1200f, 800f, 60f)
+        packer.packFrame(
+            frame = frame, metrics = metrics, atlas = atlas,
+            dynamicOnly = false, minSnrFilter = false, showGrid = false, showClusters = false,
+            showRawPoints = false, showTracks = true, showRoadLanes = false,
+            visionTracks = listOf(visMatched, visUnmatched),
+            fusedScene = snapshot,
+            fusionDisplayMode = FusionDisplayMode.FUSED_DIAGNOSTIC
+        )
+        assertEquals(3, packer.trackRingCount)
+        val rings = packer.ringsBuffer()
+        assertEquals(BevGlVertexPacker.STYLE_TRACK_FUSED, rings.get(3), 1e-4f)
+        assertEquals(BevGlVertexPacker.STYLE_TRACK_CLUTTER, rings.get(7), 1e-4f)
+        assertEquals(BevGlVertexPacker.STYLE_TRACK_PASSIVE, rings.get(11), 1e-4f)
     }
 }

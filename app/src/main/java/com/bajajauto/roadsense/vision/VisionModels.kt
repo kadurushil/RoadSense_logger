@@ -149,7 +149,8 @@ data class VisionFrameResult(
     val extrinsicsMode: VisionExtrinsicsMode = DEFAULT_VISION_EXTRINSICS_MODE,
     val estimatedHeightM: Float = 0f,
     val livePitchDeg: Float = 0f,
-    val liveRollDeg: Float = 0f
+    val liveRollDeg: Float = 0f,
+    val hostCaptureMonoNs: Long = frameTimestampNs
 )
 
 @Immutable

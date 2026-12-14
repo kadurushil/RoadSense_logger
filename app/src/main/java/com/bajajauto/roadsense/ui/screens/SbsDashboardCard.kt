@@ -455,6 +455,7 @@ private fun SbsCameraFeedPane(
                             }
                             ViewfinderRadarOverlay(
                                 radarFrameProducer = overlayFrameProducer,
+                                fusedSceneProducer = { viewModel.latestFusedScene.value },
                                 calibrationParams = calibrationParams,
                                 intrinsics = activeIntrinsics,
                                 viewWidth = previewWidth,

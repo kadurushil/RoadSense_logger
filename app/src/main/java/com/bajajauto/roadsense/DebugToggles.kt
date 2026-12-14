@@ -1,5 +1,6 @@
 package com.bajajauto.roadsense
 
+import com.bajajauto.roadsense.fusion.model.FusionDisplayMode
 import com.bajajauto.roadsense.ui.components.gl.BevColorMap
 import com.bajajauto.roadsense.ui.components.gl.BevDecayPreset
 import com.bajajauto.roadsense.ui.components.gl.BevPointColorMode
@@ -52,6 +53,7 @@ data class DebugToggleSnapshot(
     val bevFlipZ: Boolean = false,
     val bevTrackOrientationMode: BevTrackOrientationMode = BevTrackOrientationMode.VELOCITY,
     val bevConfirmedTracksOnly: Boolean = false,
+    val fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.FUSED_DIAGNOSTIC,
     val hudOverlayMode: HudOverlayMode = HudOverlayMode.TRACKS_LOLLIPOP_80M,
     val canedgeVerboseLogs: Boolean = false,
     val sessionLifecycleDebugLogs: Boolean = false
@@ -177,6 +179,10 @@ object DebugToggles {
 
     @Volatile
     var bevConfirmedTracksOnly: Boolean = false
+        private set
+
+    @Volatile
+    var fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.FUSED_DIAGNOSTIC
         private set
 
     @Volatile
@@ -365,6 +371,11 @@ object DebugToggles {
         publishState()
     }
 
+    fun setFusionDisplayMode(mode: FusionDisplayMode) {
+        fusionDisplayMode = mode
+        publishState()
+    }
+
     fun setHudOverlayMode(mode: HudOverlayMode) {
         hudOverlayMode = mode
         publishState()
@@ -407,6 +418,7 @@ object DebugToggles {
         bevFlipZ = false
         bevTrackOrientationMode = BevTrackOrientationMode.VELOCITY
         bevConfirmedTracksOnly = false
+        fusionDisplayMode = FusionDisplayMode.FUSED_DIAGNOSTIC
         hudOverlayMode = HudOverlayMode.TRACKS_LOLLIPOP_80M
         canedgeVerboseLogs = false
         sessionLifecycleDebugLogs = false
@@ -441,6 +453,7 @@ object DebugToggles {
             bevFlipZ = bevFlipZ,
             bevTrackOrientationMode = bevTrackOrientationMode,
             bevConfirmedTracksOnly = bevConfirmedTracksOnly,
+            fusionDisplayMode = fusionDisplayMode,
             hudOverlayMode = hudOverlayMode,
             canedgeVerboseLogs = canedgeVerboseLogs,
             sessionLifecycleDebugLogs = sessionLifecycleDebugLogs

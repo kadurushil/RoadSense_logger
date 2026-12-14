@@ -326,6 +326,13 @@ fun FullscreenRadarBevPreview(
                                 onClick = { viewModel.setBevConfirmedTracksOnly(!debugState.bevConfirmedTracksOnly) }
                             )
                             SbsFloatingChip(
+                                label = "Fus:${debugState.fusionDisplayMode.shortLabel}",
+                                selected = debugState.fusionDisplayMode.isFusionActive,
+                                selectedBg = Color(0xFF0A3A24).copy(alpha = 0.85f),
+                                selectedFg = Color(0xFF00E676),
+                                onClick = { viewModel.cycleFusionDisplayMode() }
+                            )
+                            SbsFloatingChip(
                                 label = if (debugState.bevShowClusters) "Clst ON" else "Clst OFF",
                                 selected = debugState.bevShowClusters,
                                 selectedBg = Color(0xFF102A22),

@@ -6,6 +6,7 @@ import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
+import android.os.SystemClock
 import android.view.Surface
 import com.bajajauto.roadsense.logging.AppLogger
 import com.bajajauto.roadsense.vision.preprocess.YuvFrameScratchBuffer
@@ -100,6 +101,7 @@ class VisionFrameTap(
                 }
 
                 val tsNs = image.timestamp
+                val hostMonoNs = SystemClock.elapsedRealtimeNanos()
                 val minIntervalNs = minIntervalNsProvider()
                 if (minIntervalNs == Long.MAX_VALUE) {
                     droppedPausedCounter.incrementAndGet()
@@ -124,7 +126,7 @@ class VisionFrameTap(
 
                 val copyStartNs = System.nanoTime()
                 try {
-                    copyImageToScratch(image, tsNs)
+                    copyImageToScratch(image, tsNs, hostMonoNs)
                     lastFrameGapMs = if (lastDispatchedNs != 0L) (tsNs - lastDispatchedNs) / 1_000_000f else 0f
                     lastDispatchedNs = tsNs
                 } catch (e: Exception) {
@@ -162,7 +164,7 @@ class VisionFrameTap(
         isInferenceBusy.set(false)
     }
 
-    private fun copyImageToScratch(image: Image, timestampNs: Long) {
+    private fun copyImageToScratch(image: Image, timestampNs: Long, hostCaptureMonoNs: Long) {
         val planes = image.planes
         val yBuf = planes[0].buffer
         val uBuf = planes[1].buffer
@@ -183,6 +185,7 @@ class VisionFrameTap(
         scratchBuffer.uvRowStride = planes[1].rowStride
         scratchBuffer.uvPixelStride = planes[1].pixelStride
         scratchBuffer.timestampNs = timestampNs
+        scratchBuffer.hostCaptureMonoNs = hostCaptureMonoNs
         scratchBuffer.rotationDeg = rotationProvider()
         scratchBuffer.targetAspectRatio = targetAspectProvider()
     }

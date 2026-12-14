@@ -54,6 +54,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bajajauto.roadsense.DebugToggles
+import com.bajajauto.roadsense.fusion.model.FusedSceneSnapshot
+import com.bajajauto.roadsense.fusion.model.FusionDisplayMode
 import com.bajajauto.roadsense.ui.RadarViewModel
 import com.bajajauto.roadsense.ui.components.IsolatedVisionDetectionOverlay
 import com.bajajauto.roadsense.ui.components.ReplayVideoCanvas
@@ -631,6 +634,14 @@ private fun VisionControlsColumn(
                     }
                 }
             }
+
+            // Radar–Camera Sensor Fusion Mode & Live Status
+            VisionFusionControlSection(
+                viewModel = viewModel,
+                isLocked = isLocked,
+                isVisionEnabled = visionState.isEnabled,
+                extrinsicsMode = visionState.extrinsicsMode
+            )
         }
     }
 
@@ -1064,4 +1075,104 @@ private fun VisionHandheldStatusBadge(
         maxLines = 1,
         softWrap = false
     )
+}
+
+@Composable
+private fun VisionFusionControlSection(
+    viewModel: RadarViewModel,
+    isLocked: Boolean,
+    isVisionEnabled: Boolean,
+    extrinsicsMode: VisionExtrinsicsMode
+) {
+    val debugState by DebugToggles.state.collectAsState()
+    val fusionMode = debugState.fusionDisplayMode
+
+    // Isolated 2 Hz leaf listener so 20 Hz fusion updates never recompose parent VisionDashboardCard
+    var snap by remember { mutableStateOf<FusedSceneSnapshot?>(null) }
+    androidx.compose.runtime.LaunchedEffect(viewModel, isVisionEnabled) {
+        if (!isVisionEnabled) {
+            snap = null
+            return@LaunchedEffect
+        }
+        var lastEmitMs = 0L
+        viewModel.latestFusedScene.collect { latest ->
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (latest == null || (nowMs - lastEmitMs) >= 500L) {
+                lastEmitMs = nowMs
+                snap = latest
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "RADAR–CAMERA FUSION",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.Gray,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        val statusText = when {
+            !isVisionEnabled -> "Idle"
+            snap == null -> "Waiting Radar"
+            !snap!!.isVisionLinked -> snap!!.inactiveReason ?: "Passive"
+            extrinsicsMode == VisionExtrinsicsMode.HANDHELD_DYNAMIC -> String.format(
+                Locale.US,
+                "HH • F:%d • V:%d • %.0fms",
+                snap!!.confirmedFusedCount,
+                snap!!.visionOnlyCount,
+                snap!!.timeDeltaMs
+            )
+            else -> String.format(
+                Locale.US,
+                "F:%d • Clut:%d • V:%d • %.0fms",
+                snap!!.confirmedFusedCount,
+                snap!!.clutterSuppressedCount,
+                snap!!.visionOnlyCount,
+                snap!!.timeDeltaMs
+            )
+        }
+        Text(
+            text = statusText,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+            color = if (snap?.isVisionLinked == true && fusionMode.isFusionActive) Color(0xFF00E676) else Color.Gray,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        FusionDisplayMode.entries.forEach { mode ->
+            val selected = fusionMode == mode
+            if (selected) {
+                Button(
+                    onClick = {},
+                    enabled = !isLocked,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(mode.shortLabel, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { viewModel.setFusionDisplayMode(mode) },
+                    enabled = !isLocked,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(mode.shortLabel, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
 }
