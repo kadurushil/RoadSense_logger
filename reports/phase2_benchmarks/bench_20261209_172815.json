@@ -1,0 +1,54 @@
+{
+  "session_id": "session_20261209_172815",
+  "frames_replayed": 28176,
+  "custom_latency_p50_ms": 5.458,
+  "custom_latency_p95_ms": 10.621,
+  "onboard_tlv3": {
+    "standstill_frames": 2919,
+    "standstill_mean_tracks": 0.911,
+    "standstill_mean_stationary_tracks": 0.028,
+    "moving_mean_tracks": 3.846,
+    "moving_mean_stationary_tracks": 1.146,
+    "vision_recall_overall_pct": 61.23,
+    "vision_recall_moving_pct": 64.85,
+    "vision_recall_stationary_pct": 40.64,
+    "vision_recall_by_range_pct": {
+      "0-20m": 66.91,
+      "20-40m": 46.85,
+      "40-70m": 38.05
+    },
+    "in_fov_tracks_evaluated": 75431,
+    "in_fov_unmatched_pct": 72.17,
+    "in_fov_dynamic_evaluated": 48102,
+    "in_fov_dynamic_unmatched_pct": 66.22,
+    "unique_tracks": 3602,
+    "median_lifespan_frames": 13.0,
+    "short_churn_lt_10_frames_pct": 38.28,
+    "lon_mae_lt35m": 1.839,
+    "lat_mae_lt35m": 0.769
+  },
+  "custom_dual_path": {
+    "standstill_frames": 2919,
+    "standstill_mean_tracks": 3.488,
+    "standstill_mean_stationary_tracks": 2.209,
+    "moving_mean_tracks": 5.663,
+    "moving_mean_stationary_tracks": 3.251,
+    "vision_recall_overall_pct": 65.97,
+    "vision_recall_moving_pct": 68.63,
+    "vision_recall_stationary_pct": 50.78,
+    "vision_recall_by_range_pct": {
+      "0-20m": 71.82,
+      "20-40m": 49.78,
+      "40-70m": 52.63
+    },
+    "in_fov_tracks_evaluated": 94759,
+    "in_fov_unmatched_pct": 75.6,
+    "in_fov_dynamic_evaluated": 43423,
+    "in_fov_dynamic_unmatched_pct": 60.09,
+    "unique_tracks": 6758,
+    "median_lifespan_frames": 10.0,
+    "short_churn_lt_10_frames_pct": 46.3,
+    "lon_mae_lt35m": 1.782,
+    "lat_mae_lt35m": 0.741
+  }
+}

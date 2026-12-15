@@ -1,0 +1,683 @@
+#!/usr/bin/env python3
+"""
+Head-to-Head Replay Benchmark & Non-Destructive Foxglove Dual-Tracker MCAP Exporter (Plan #132).
+
+Compares `RadarPerceptionEngine` (Custom Dual-Path Tracker) directly against Onboard TLV 3
+tracks on identical Vision-matched RoadSense drives, computing:
+  - Standstill stationary tracks/frame
+  - Vision Recall across 0-20m, 20-40m, 40-70m (overall, moving, stationary)
+  - In-FOV Unmatched False Positive Rate (%)
+  - Short-lived Track Churn (< 10 frames) & Median Track Lifespan
+  - Range / Lateral MAE vs. Vision within 35 m
+  - Python per-frame CPU latency (P50 / P95 ms)
+
+Optionally injects 3 Foxglove channels into a copy of `*_with_vision.mcap` without modifying
+the source file:
+  - /radar/custom_tracks          (foxglove.SceneUpdate, static entity ID -> zero ghost tracks)
+  - /radar/custom_occupancy_grid  (foxglove.Grid, 2D world-locked occupancy + clutter class)
+  - /radar/custom_point_ownership (foxglove.PointCloud, raw points with ownership/class fields)
+"""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import json
+import math
+import os
+import struct
+import sys
+import time
+from collections import defaultdict
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from tools.radar_characterization.projection import compute_reliable_camera_fov_mask
+from tools.radar_characterization.session_reader import AlignedSession, load_raw_session
+from tools.radar_perception_core.engine import RadarPerceptionEngine
+from tools.radar_perception_core.profile import RadarSensorProfile
+from tools.radar_perception_core.data_models import EgoHint, PerceptionFrameResult, TrackOutput
+
+
+def _eval_tracker_stream(
+    session: AlignedSession,
+    frame_tracks: Sequence[List[Tuple[int, float, float, bool]]],
+    standstill_flags: Sequence[bool],
+) -> Dict[str, Any]:
+    """
+    Scores a per-frame list of confirmed tracks `[(tid, x_radar, y_radar, is_stationary), ...]`
+    on identical metrics for apples-to-apples Custom vs. Onboard TLV 3 comparison.
+    """
+    ss_frames = 0
+    ss_stat_sum = 0
+    ss_tot_sum = 0
+    mv_frames = 0
+    mv_stat_sum = 0
+    mv_tot_sum = 0
+
+    tid_lifespan: Dict[int, int] = defaultdict(int)
+
+    vis_all: Dict[str, int] = defaultdict(int)
+    hit_all: Dict[str, int] = defaultdict(int)
+    vis_stat = 0
+    hit_stat = 0
+    vis_mov = 0
+    hit_mov = 0
+
+    in_fov_total = 0
+    in_fov_unmatched = 0
+    in_fov_dyn_total = 0
+    in_fov_dyn_unmatched = 0
+    lon_errs: List[float] = []
+    lat_errs: List[float] = []
+
+    for rf, v_idx, trks, is_ss in zip(session.radar_frames, session.radar_to_vision_idx, frame_tracks, standstill_flags):
+        n_tot = len(trks)
+        n_stat = sum(1 for t in trks if t[3])
+        if is_ss:
+            ss_frames += 1
+            ss_tot_sum += n_tot
+            ss_stat_sum += n_stat
+        else:
+            mv_frames += 1
+            mv_tot_sum += n_tot
+            mv_stat_sum += n_stat
+
+        for t in trks:
+            tid_lifespan[t[0]] += 1
+
+        if v_idx >= 0 and session.has_vision:
+            vf = session.vision_frames[v_idx]
+            valid_v = [vt for vt in vf.tracks if vt.confidence >= 0.35 and 3.0 <= vt.range_m <= 70.0]
+            tx = np.array([t[1] for t in trks], dtype=np.float64) if n_tot > 0 else np.empty(0)
+            ty = np.array([t[2] for t in trks], dtype=np.float64) if n_tot > 0 else np.empty(0)
+            t_matched = np.zeros(n_tot, dtype=bool)
+
+            for vt in valid_v:
+                b = "0-20m" if vt.range_m < 20.0 else ("20-40m" if vt.range_m < 40.0 else "40-70m")
+                vis_all[b] += 1
+                if vt.is_moving:
+                    vis_mov += 1
+                else:
+                    vis_stat += 1
+
+                if n_tot > 0:
+                    d_lat = np.abs(tx - vt.x_radar_m)
+                    d_lon = np.abs(ty - vt.y_radar_m)
+                    max_dlon = max(4.5, 0.20 * vt.range_m + 0.004 * vt.range_m * vt.range_m)
+                    max_dlat = max(2.5, 0.14 * vt.range_m)
+                    hits = (d_lon <= max_dlon) & (d_lat <= max_dlat)
+                    if np.any(hits):
+                        hit_all[b] += 1
+                        if vt.is_moving:
+                            hit_mov += 1
+                        else:
+                            hit_stat += 1
+                        best_k = int(np.argmin(np.where(hits, d_lon + d_lat, np.inf)))
+                        t_matched[best_k] = True
+                        if vt.range_m <= 35.0:
+                            lon_errs.append(float(d_lon[best_k]))
+                            lat_errs.append(float(d_lat[best_k]))
+
+            if n_tot > 0:
+                in_fov = compute_reliable_camera_fov_mask(tx, ty, session.calib, min_y_m=4.0, max_y_m=50.0)
+                is_dyn = np.array([not t[3] for t in trks], dtype=bool)
+                in_fov_total += int(np.sum(in_fov))
+                in_fov_unmatched += int(np.sum(in_fov & (~t_matched)))
+                in_fov_dyn_total += int(np.sum(in_fov & is_dyn))
+                in_fov_dyn_unmatched += int(np.sum(in_fov & is_dyn & (~t_matched)))
+
+    ls = np.array(list(tid_lifespan.values()), dtype=np.float64) if tid_lifespan else np.empty(0)
+    recall_bins = {
+        b: round(100.0 * hit_all[b] / max(vis_all[b], 1), 2) if vis_all[b] > 0 else None
+        for b in ("0-20m", "20-40m", "40-70m")
+    }
+    tot_v = sum(vis_all.values())
+    tot_h = sum(hit_all.values())
+
+    return {
+        "standstill_frames": ss_frames,
+        "standstill_mean_tracks": round(ss_tot_sum / max(ss_frames, 1), 3),
+        "standstill_mean_stationary_tracks": round(ss_stat_sum / max(ss_frames, 1), 3),
+        "moving_mean_tracks": round(mv_tot_sum / max(mv_frames, 1), 3),
+        "moving_mean_stationary_tracks": round(mv_stat_sum / max(mv_frames, 1), 3),
+        "vision_recall_overall_pct": round(100.0 * tot_h / max(tot_v, 1), 2) if tot_v > 0 else None,
+        "vision_recall_moving_pct": round(100.0 * hit_mov / max(vis_mov, 1), 2) if vis_mov > 0 else None,
+        "vision_recall_stationary_pct": round(100.0 * hit_stat / max(vis_stat, 1), 2) if vis_stat > 0 else None,
+        "vision_recall_by_range_pct": recall_bins,
+        "in_fov_tracks_evaluated": in_fov_total,
+        "in_fov_unmatched_pct": round(100.0 * in_fov_unmatched / max(in_fov_total, 1), 2) if in_fov_total > 0 else None,
+        "in_fov_dynamic_evaluated": in_fov_dyn_total,
+        "in_fov_dynamic_unmatched_pct": round(100.0 * in_fov_dyn_unmatched / max(in_fov_dyn_total, 1), 2) if in_fov_dyn_total > 0 else None,
+        "unique_tracks": int(ls.size),
+        "median_lifespan_frames": round(float(np.median(ls)), 1) if ls.size > 0 else 0.0,
+        "short_churn_lt_10_frames_pct": round(100.0 * float(np.mean(ls < 10.0)), 2) if ls.size > 0 else 0.0,
+        "lon_mae_lt35m": round(float(np.mean(lon_errs)), 3) if lon_errs else None,
+        "lat_mae_lt35m": round(float(np.mean(lat_errs)), 3) if lat_errs else None,
+    }
+
+
+def _load_direct_wheel_speeds_from_mcap(
+    source_mcap_path: str,
+    session: AlignedSession,
+) -> Optional[List[float]]:
+    """
+    Extracts direct VCU CAN wheel speed (/can/VCU_Vehicle_Info3.ETS_VCU_trueWheel_Speed_kph,
+    fallback /can/VCU_Vehicle_Info1.ETS_VCU_VehSpeed_Act_kmph) from source MCAP and aligns
+    to each radar frame by UTC/monotonic timestamp, bypassing radar TLV 5 CAN lag/freeze.
+    """
+    from mcap.reader import make_reader
+    from mcap_protobuf.decoder import DecoderFactory
+
+    if not session.radar_frames:
+        return None
+
+    t_radar_ns: List[int] = []
+    can_topics: List[str] = []
+    with open(source_mcap_path, "rb") as f:
+        r = make_reader(f)
+        summary = r.get_summary()
+        if summary is None:
+            return None
+        topics_present = {ch.topic for ch in summary.channels.values()}
+        if "/can/VCU_Vehicle_Info3" in topics_present:
+            can_topics.append("/can/VCU_Vehicle_Info3")
+        if "/can/VCU_Vehicle_Info1" in topics_present:
+            can_topics.append("/can/VCU_Vehicle_Info1")
+        if not can_topics:
+            return None
+        for _, _, msg in r.iter_messages(topics=["/radar/points"]):
+            t_radar_ns.append(int(msg.log_time))
+
+    if not t_radar_ns:
+        return None
+
+    v3_times: List[int] = []
+    v3_vals: List[float] = []
+    v1_times: List[int] = []
+    v1_vals: List[float] = []
+    with open(source_mcap_path, "rb") as f:
+        r = make_reader(f, decoder_factories=[DecoderFactory()])
+        for _, ch, msg, proto in r.iter_decoded_messages(topics=can_topics):
+            t_ns = int(msg.log_time)
+            if ch.topic == "/can/VCU_Vehicle_Info3":
+                kph = getattr(proto, "ETS_VCU_trueWheel_Speed_kph", float("nan"))
+                if math.isfinite(kph):
+                    v3_times.append(t_ns)
+                    v3_vals.append(float(kph) / 3.6)
+            elif ch.topic == "/can/VCU_Vehicle_Info1":
+                kph = getattr(proto, "ETS_VCU_VehSpeed_Act_kmph", float("nan"))
+                if math.isfinite(kph):
+                    v1_times.append(t_ns)
+                    v1_vals.append(float(kph) / 3.6)
+
+    if not v3_times and not v1_times:
+        return None
+
+    def _nearest(times: List[int], vals: List[float], target_ns: int, max_dt_ns: int = 500_000_000) -> float:
+        if not times:
+            return float("nan")
+        idx = bisect.bisect_left(times, target_ns)
+        best_v = float("nan")
+        best_dt = max_dt_ns + 1
+        for cand in (idx - 1, idx):
+            if 0 <= cand < len(times):
+                dt = abs(times[cand] - target_ns)
+                if dt < best_dt:
+                    best_dt = dt
+                    best_v = vals[cand]
+        return best_v
+
+    n_rf = len(session.radar_frames)
+    t_r0 = t_radar_ns[0]
+    m_r0 = session.radar_frames[0].mono_ns
+    exact_1to1 = len(t_radar_ns) == n_rf
+
+    aligned: List[float] = []
+    matched_v3 = 0
+    matched_v1 = 0
+    for i, rf in enumerate(session.radar_frames):
+        q_ns = t_radar_ns[i] if exact_1to1 else (t_r0 + (rf.mono_ns - m_r0))
+        ws = _nearest(v3_times, v3_vals, q_ns)
+        if math.isfinite(ws):
+            matched_v3 += 1
+        else:
+            ws = _nearest(v1_times, v1_vals, q_ns)
+            if math.isfinite(ws):
+                matched_v1 += 1
+        aligned.append(ws)
+
+    print(
+        f"[+] Direct VCU CAN wheel speed aligned: VCU_Info3={matched_v3:,}/{n_rf:,}, "
+        f"VCU_Info1 fallback={matched_v1:,}/{n_rf:,}"
+    )
+    return aligned
+
+
+def replay_session(
+    session: AlignedSession,
+    profile: RadarSensorProfile,
+    keep_grid_stride: int = 0,
+    wheel_speeds_mps: Optional[Sequence[float]] = None,
+) -> Tuple[List[PerceptionFrameResult], Dict[str, Any]]:
+    """Replays an AlignedSession through RadarPerceptionEngine and scores against Onboard TLV 3."""
+    engine = RadarPerceptionEngine(profile)
+    results: List[PerceptionFrameResult] = []
+
+    custom_tracks_eval: List[List[Tuple[int, float, float, bool]]] = []
+    onboard_tracks_eval: List[List[Tuple[int, float, float, bool]]] = []
+    ss_flags: List[bool] = []
+    latencies_ms: List[float] = []
+
+    prev_mono_ns = 0
+    for idx, rf in enumerate(session.radar_frames):
+        dt_s = 0.05
+        if prev_mono_ns > 0 and rf.mono_ns > prev_mono_ns:
+            dt_s = float(np.clip((rf.mono_ns - prev_mono_ns) * 1e-9, 0.01, 0.25))
+        prev_mono_ns = rf.mono_ns
+
+        pts = rf.points
+        xr = pts["x"] if len(pts) > 0 else np.empty(0, dtype=np.float32)
+        yr = pts["y"] if len(pts) > 0 else np.empty(0, dtype=np.float32)
+        zr = pts["z"] if len(pts) > 0 else np.empty(0, dtype=np.float32)
+        vr = pts["doppler"] if len(pts) > 0 else np.empty(0, dtype=np.float32)
+        snr = pts["snr_db"] if len(pts) > 0 else np.empty(0, dtype=np.float32)
+
+        ws = float(wheel_speeds_mps[idx]) if (wheel_speeds_mps is not None and idx < len(wheel_speeds_mps)) else float("nan")
+        hint = EgoHint(
+            can_valid=rf.can_valid,
+            can_speed_mps=rf.can_speed_mps,
+            can_yaw_rate_radps=rf.can_yaw_rate_radps,
+            can_imu_stuck=rf.can_imu_stuck,
+            phone_yaw_rate_radps=rf.phone_yaw_rate_radps,
+            phone_gyro_norm_radps=rf.phone_gyro_norm_radps,
+            gnss_speed_mps=rf.gnss_speed_mps,
+            wheel_speed_mps=ws,
+        )
+        res = engine.process_frame(xr, yr, zr, vr, snr, dt_s=dt_s, ego_hint=hint, frame_number=rf.frame_number, mono_ns=rf.mono_ns)
+        if keep_grid_stride <= 0 or (idx % keep_grid_stride != 0):
+            res.occupancy_grid = None
+        results.append(res)
+        latencies_ms.append(res.proc_time_ms)
+        ss_flags.append(res.ego_state.is_standstill)
+
+        c_list = [(t.tid, t.x, t.y, t.is_stationary) for t in res.confirmed_tracks]
+        custom_tracks_eval.append(c_list)
+
+        ob_list: List[Tuple[int, float, float, bool]] = []
+        if len(rf.tracks) > 0:
+            for tr in rf.tracks:
+                if int(tr["state"]) in (3, 4):
+                    ob_list.append((int(tr["tid"]), float(tr["x"]), float(tr["y"]), bool(tr["is_stationary"] != 0)))
+        onboard_tracks_eval.append(ob_list)
+
+    custom_metrics = _eval_tracker_stream(session, custom_tracks_eval, ss_flags)
+    onboard_metrics = _eval_tracker_stream(session, onboard_tracks_eval, ss_flags)
+
+    lat_arr = np.asarray(latencies_ms, dtype=np.float64)
+    scorecard = {
+        "session_id": session.session_id,
+        "frames_replayed": len(results),
+        "custom_latency_p50_ms": round(float(np.percentile(lat_arr, 50)), 3) if lat_arr.size else 0.0,
+        "custom_latency_p95_ms": round(float(np.percentile(lat_arr, 95)), 3) if lat_arr.size else 0.0,
+        "onboard_tlv3": onboard_metrics,
+        "custom_dual_path": custom_metrics,
+    }
+    return results, scorecard
+
+
+def _build_custom_tracks_scene_update(res: PerceptionFrameResult, utc_ns: int):
+    """Builds atomic foxglove.SceneUpdate (static ID -> Bug #13 zero ghost tracks) in radar_link FLU."""
+    from foxglove_schemas_protobuf.SceneUpdate_pb2 import SceneUpdate
+
+    sec = utc_ns // 1_000_000_000
+    nano = utc_ns % 1_000_000_000
+    su = SceneUpdate()
+    ent = su.entities.add()
+    ent.id = "custom_radar_tracks"
+    ent.frame_id = "radar_link"
+    ent.timestamp.seconds = sec
+    ent.timestamp.nanos = nano
+    ent.lifetime.seconds = 0
+    ent.lifetime.nanos = 150_000_000
+
+    for t in res.confirmed_tracks:
+        # Convert Radar ISO (+x right, +y fwd) -> ROS FLU (+x fwd, +y left, +z up)
+        x_flu = float(t.y)
+        y_flu = float(-t.x)
+        cube = ent.cubes.add()
+        cube.pose.position.x = x_flu
+        cube.pose.position.y = y_flu
+        cube.pose.position.z = 0.0
+        yaw_flu = math.radians(-t.orientation_deg)
+        cube.pose.orientation.z = math.sin(0.5 * yaw_flu)
+        cube.pose.orientation.w = math.cos(0.5 * yaw_flu)
+        cube.size.x = max(0.8, float(t.major_size))
+        cube.size.y = max(0.7, float(t.minor_size))
+        cube.size.z = 1.4 if not t.is_stationary else 1.2
+        if t.is_stationary:
+            # Amber for world-locked Static Obstacles
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 1.0, 0.72, 0.08, 0.65
+        else:
+            # Bright Cyan for Dynamic GTRACK tracks
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.0, 0.90, 1.0, 0.72
+
+        txt = ent.texts.add()
+        txt.pose.position.x = x_flu
+        txt.pose.position.y = y_flu
+        txt.pose.position.z = 1.15
+        txt.billboard = True
+        txt.font_size = 0.55
+        txt.scale_invariant = False
+        spd = math.hypot(t.vx, t.vy)
+        prefix = "S" if t.is_stationary else "D"
+        txt.text = f"{prefix}{t.tid} {spd:.1f}m/s ({t.confidence_pct}%)"
+        txt.color.r, txt.color.g, txt.color.b, txt.color.a = 1.0, 1.0, 1.0, 0.95
+
+    return su
+
+
+def _build_occupancy_grid_msg(res: PerceptionFrameResult, utc_ns: int):
+    """Builds foxglove.Grid in radar_link FLU (column=+X fwd 0..80m, row=+Y left -30..+30m)."""
+    from foxglove_schemas_protobuf.Grid_pb2 import Grid
+    from foxglove_schemas_protobuf.PackedElementField_pb2 import PackedElementField
+
+    snap = res.occupancy_grid
+    assert snap is not None
+    sec = utc_ns // 1_000_000_000
+    nano = utc_ns % 1_000_000_000
+
+    grid = Grid()
+    grid.timestamp.seconds = sec
+    grid.timestamp.nanos = nano
+    grid.frame_id = "radar_link"
+    grid.pose.position.x = snap.y_min_m
+    grid.pose.position.y = -30.0
+    grid.pose.position.z = -0.35
+    grid.pose.orientation.w = 1.0
+    grid.column_count = snap.ny  # 160 columns along +X fwd
+    grid.cell_size.x = snap.cell_size_m
+    grid.cell_size.y = snap.cell_size_m
+    grid.cell_stride = 2
+    grid.row_stride = snap.ny * 2
+
+    f0 = grid.fields.add()
+    f0.name = "occupancy"
+    f0.offset = 0
+    f0.type = PackedElementField.NumericType.UINT8
+    f1 = grid.fields.add()
+    f1.name = "class_id"
+    f1.offset = 1
+    f1.type = PackedElementField.NumericType.UINT8
+
+    # Map (ny=160, nx=120) -> (rows=nx=120 along +Y left, cols=ny=160 along +X fwd)
+    # Row 0 is y_ros = -30 (x_radar = +30 -> ix = nx-1), row nx-1 is y_ros = +30 (x_radar = -30 -> ix = 0)
+    # Encode ONLY positive occupancy evidence (occ_prob > 0.55 -> 1..255; empty/unobserved -> 0)
+    # so empty space does not paint Foxglove bright green!
+    pos_occ = np.clip((snap.occ_prob - 0.55) / 0.45, 0.0, 1.0)
+    occ_u8 = (pos_occ * 255.0).astype(np.uint8)[:, ::-1].T   # (nx, ny)
+    cls_u8 = snap.cell_class[:, ::-1].T.astype(np.uint8)     # (nx, ny)
+    interleaved = np.empty((snap.nx, snap.ny, 2), dtype=np.uint8)
+    interleaved[:, :, 0] = occ_u8
+    interleaved[:, :, 1] = cls_u8
+    grid.data = interleaved.tobytes()
+    return grid
+
+
+def _build_point_ownership_pc(rf_pts: np.ndarray, res: PerceptionFrameResult, utc_ns: int, z_sign: float = -1.0):
+    """Builds foxglove.PointCloud with per-point track ownership, motion class, and multipath flag."""
+    from foxglove_schemas_protobuf.PackedElementField_pb2 import PackedElementField
+    from foxglove_schemas_protobuf.PointCloud_pb2 import PointCloud
+
+    sec = utc_ns // 1_000_000_000
+    nano = utc_ns % 1_000_000_000
+    pc = PointCloud()
+    pc.timestamp.seconds = sec
+    pc.timestamp.nanos = nano
+    pc.frame_id = "radar_link"
+    pc.point_stride = 28
+    field_specs = [
+        ("x", 0, PackedElementField.NumericType.FLOAT32),
+        ("y", 4, PackedElementField.NumericType.FLOAT32),
+        ("z", 8, PackedElementField.NumericType.FLOAT32),
+        ("world_vr", 12, PackedElementField.NumericType.FLOAT32),
+        ("excess_snr", 16, PackedElementField.NumericType.FLOAT32),
+        ("track_id", 20, PackedElementField.NumericType.INT32),
+        ("clutter_hint", 24, PackedElementField.NumericType.UINT8),
+        ("motion_class", 25, PackedElementField.NumericType.UINT8),
+        ("multipath_flag", 26, PackedElementField.NumericType.UINT8),
+    ]
+    for name, off, ftype in field_specs:
+        pf = pc.fields.add()
+        pf.name = name
+        pf.offset = off
+        pf.type = ftype
+
+    n = len(rf_pts)
+    if n > 0:
+        ann = res.point_annotations
+        buf = bytearray(n * 28)
+        for i in range(n):
+            struct.pack_into(
+                "<fffffiBBBB",
+                buf,
+                i * 28,
+                float(rf_pts["y"][i]),             # ROS +X fwd
+                float(-rf_pts["x"][i]),            # ROS +Y left
+                float(rf_pts["z"][i]) * z_sign,    # ROS +Z up (flipped from inverted TI DSP -sin(el))
+                float(ann.world_vr_mps[i]),
+                float(ann.excess_snr_db[i]),
+                int(ann.assigned_track_id[i]),
+                int(ann.clutter_hint[i]),
+                int(ann.motion_class[i]),
+                int(ann.multipath_flag[i]),
+                0,
+            )
+        pc.data = bytes(buf)
+    return pc
+
+
+def export_dual_tracker_mcap(
+    source_mcap_path: str,
+    out_mcap_path: str,
+    session: AlignedSession,
+    results: Sequence[PerceptionFrameResult],
+    grid_stride_frames: int = 2,
+) -> str:
+    """
+    Non-destructively copies `source_mcap_path` and chronologically injects `/radar/custom_tracks`,
+    `/radar/custom_occupancy_grid`, and `/radar/custom_point_ownership` aligned to UTC log_time.
+    """
+    from mcap.reader import make_reader
+    from mcap.writer import CompressionType, Writer as RawWriter
+    from mcap_protobuf.schema import build_file_descriptor_set
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_mcap_path)), exist_ok=True)
+
+    # Align custom results to exact UTC log_time of /radar/points in source MCAP
+    src_radar_times: List[int] = []
+    with open(source_mcap_path, "rb") as f:
+        r = make_reader(f)
+        for _, _, msg in r.iter_messages(topics=["/radar/points"]):
+            src_radar_times.append(int(msg.log_time))
+
+    n_align = min(len(src_radar_times), len(results))
+
+    from foxglove_schemas_protobuf.Grid_pb2 import Grid
+    from foxglove_schemas_protobuf.PointCloud_pb2 import PointCloud
+    from foxglove_schemas_protobuf.SceneUpdate_pb2 import SceneUpdate
+
+    with open(source_mcap_path, "rb") as fin, open(out_mcap_path, "wb") as fout:
+        reader = make_reader(fin)
+        writer = RawWriter(fout, compression=CompressionType.ZSTD)
+        writer.start()
+
+        # 1. Copy original schemas & channels
+        schema_id_map: Dict[int, int] = {}
+        channel_id_map: Dict[int, int] = {}
+        summary = reader.get_summary()
+        assert summary is not None
+        for old_sid, sc in summary.schemas.items():
+            schema_id_map[old_sid] = writer.register_schema(sc.name, sc.encoding, sc.data)
+        for old_cid, ch in summary.channels.items():
+            channel_id_map[old_cid] = writer.register_channel(
+                topic=ch.topic,
+                message_encoding=ch.message_encoding,
+                schema_id=schema_id_map[ch.schema_id],
+                metadata=ch.metadata,
+            )
+
+        # 2. Register 3 new custom tracker channels
+        sid_su = writer.register_schema(
+            "foxglove.SceneUpdate", "protobuf", build_file_descriptor_set(SceneUpdate).SerializeToString()
+        )
+        sid_grid = writer.register_schema(
+            "foxglove.Grid", "protobuf", build_file_descriptor_set(Grid).SerializeToString()
+        )
+        sid_pc = writer.register_schema(
+            "foxglove.PointCloud", "protobuf", build_file_descriptor_set(PointCloud).SerializeToString()
+        )
+        ch_tracks = writer.register_channel("/radar/custom_tracks", "protobuf", sid_su)
+        ch_grid = writer.register_channel("/radar/custom_occupancy_grid", "protobuf", sid_grid)
+        ch_pts = writer.register_channel("/radar/custom_point_ownership", "protobuf", sid_pc)
+
+        def _emit_frame(idx: int) -> None:
+            t_ns = src_radar_times[idx]
+            res = results[idx]
+            rf_pts = session.radar_frames[idx].points
+            writer.add_message(
+                ch_tracks,
+                log_time=t_ns,
+                data=_build_custom_tracks_scene_update(res, t_ns).SerializeToString(),
+                publish_time=t_ns,
+            )
+            writer.add_message(
+                ch_pts,
+                log_time=t_ns,
+                data=_build_point_ownership_pc(rf_pts, res, t_ns).SerializeToString(),
+                publish_time=t_ns,
+            )
+            if res.occupancy_grid is not None and (idx % grid_stride_frames == 0):
+                writer.add_message(
+                    ch_grid,
+                    log_time=t_ns,
+                    data=_build_occupancy_grid_msg(res, t_ns).SerializeToString(),
+                    publish_time=t_ns,
+                )
+
+        # 3. Streaming chronological merge (zero full-session protobuf RAM buffering!)
+        inj_i = 0
+        for _, ch, msg in reader.iter_messages():
+            while inj_i < n_align and src_radar_times[inj_i] <= msg.log_time:
+                _emit_frame(inj_i)
+                inj_i += 1
+            writer.add_message(
+                channel_id_map[ch.id],
+                log_time=msg.log_time,
+                data=msg.data,
+                publish_time=msg.publish_time,
+                sequence=msg.sequence,
+            )
+
+        while inj_i < n_align:
+            _emit_frame(inj_i)
+            inj_i += 1
+
+        # 4. Preserve attachments byte-for-byte
+        for att in reader.iter_attachments():
+            writer.add_attachment(
+                create_time=att.create_time,
+                log_time=att.log_time,
+                name=att.name,
+                media_type=att.media_type,
+                data=att.data,
+            )
+        writer.finish()
+
+    return out_mcap_path
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Phase 2 Custom vs. Onboard TLV 3 Replay Benchmark (Plan #132)")
+    parser.add_argument("--session", type=str, required=True, help="Path to raw RoadSense session directory")
+    parser.add_argument("--vision-json", type=str, default=None, help="Paired *_vision_tracks.json")
+    parser.add_argument("--profile", type=str, default=None, help="Path to radar_sensor_profile.json")
+    parser.add_argument("--source-mcap", type=str, default=None, help="Source MCAP for Dual-Tracker injection")
+    parser.add_argument("--export-mcap", type=str, default=None, help="Output Dual-Tracker MCAP path")
+    parser.add_argument("--out-json", type=str, default=None, help="Output benchmark scorecard JSON path")
+    parser.add_argument("--max-frames", type=int, default=None, help="Optional frame cap")
+    parser.add_argument("--grid-stride", type=int, default=2, help="Emit occupancy grid every K frames into MCAP")
+    args = parser.parse_args(argv)
+
+    t0 = time.time()
+    profile = RadarSensorProfile.from_json(args.profile) if args.profile else RadarSensorProfile.load_default()
+    print(f"[+] Loading session: {args.session}")
+    sess = load_raw_session(args.session, vision_json_path=args.vision_json, max_frames=args.max_frames)
+    print(f"[+] Replaying {len(sess.radar_frames):,} frames (Vision synced: {sum(i >= 0 for i in sess.radar_to_vision_idx):,})...")
+
+    wheel_speeds: Optional[List[float]] = None
+    if args.source_mcap and os.path.isfile(args.source_mcap):
+        wheel_speeds = _load_direct_wheel_speeds_from_mcap(args.source_mcap, sess)
+
+    keep_stride = args.grid_stride if (args.source_mcap and args.export_mcap) else 0
+    results, scorecard = replay_session(
+        sess,
+        profile,
+        keep_grid_stride=keep_stride,
+        wheel_speeds_mps=wheel_speeds,
+    )
+
+    print("\n" + "=" * 78)
+    print(f" HEAD-TO-HEAD BENCHMARK: {sess.session_id} ({len(results):,} frames)")
+    print("=" * 78)
+    ob = scorecard["onboard_tlv3"]
+    cu = scorecard["custom_dual_path"]
+    rows = [
+        ("Standstill Stationary Trks/Fr", ob["standstill_mean_stationary_tracks"], cu["standstill_mean_stationary_tracks"]),
+        ("Vision Recall Overall (%)", ob["vision_recall_overall_pct"], cu["vision_recall_overall_pct"]),
+        ("Vision Recall Moving (%)", ob["vision_recall_moving_pct"], cu["vision_recall_moving_pct"]),
+        ("Vision Recall Stationary (%)", ob["vision_recall_stationary_pct"], cu["vision_recall_stationary_pct"]),
+        ("Vision Recall 0-20m (%)", ob["vision_recall_by_range_pct"]["0-20m"], cu["vision_recall_by_range_pct"]["0-20m"]),
+        ("Vision Recall 20-40m (%)", ob["vision_recall_by_range_pct"]["20-40m"], cu["vision_recall_by_range_pct"]["20-40m"]),
+        ("Vision Recall 40-70m (%)", ob["vision_recall_by_range_pct"]["40-70m"], cu["vision_recall_by_range_pct"]["40-70m"]),
+        ("In-FOV Unmatched FP (%)", ob["in_fov_unmatched_pct"], cu["in_fov_unmatched_pct"]),
+        ("Track Churn <10 frames (%)", ob["short_churn_lt_10_frames_pct"], cu["short_churn_lt_10_frames_pct"]),
+        ("Median Lifespan (frames)", ob["median_lifespan_frames"], cu["median_lifespan_frames"]),
+        ("Longitudinal MAE <=35m (m)", ob["lon_mae_lt35m"], cu["lon_mae_lt35m"]),
+        ("Lateral MAE <=35m (m)", ob["lat_mae_lt35m"], cu["lat_mae_lt35m"]),
+    ]
+    print(f"{'Metric':34s} | {'Onboard TLV 3':>16s} | {'Custom Dual-Path':>16s}")
+    print("-" * 78)
+    for name, v_ob, v_cu in rows:
+        print(f"{name:34s} | {str(v_ob):>16s} | {str(v_cu):>16s}")
+    print("-" * 78)
+    print(f"Python Latency: P50 = {scorecard['custom_latency_p50_ms']:.2f} ms | P95 = {scorecard['custom_latency_p95_ms']:.2f} ms")
+
+    if args.out_json:
+        os.makedirs(os.path.dirname(os.path.abspath(args.out_json)), exist_ok=True)
+        with open(args.out_json, "w", encoding="utf-8") as f:
+            json.dump(scorecard, f, indent=2)
+        print(f"[+] Scorecard saved: {args.out_json}")
+
+    if args.source_mcap and args.export_mcap:
+        print(f"[+] Exporting Dual-Tracker Foxglove MCAP -> {args.export_mcap} ...")
+        out_p = export_dual_tracker_mcap(
+            args.source_mcap,
+            args.export_mcap,
+            sess,
+            results,
+            grid_stride_frames=args.grid_stride,
+        )
+        print(f"[+] Foxglove MCAP ready: {out_p}")
+
+    print(f"[OK] Benchmark finished in {time.time() - t0:.1f}s")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
