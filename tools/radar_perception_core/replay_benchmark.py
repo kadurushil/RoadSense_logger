@@ -45,7 +45,7 @@ _PC_OWNERSHIP_DTYPE = np.dtype(
         ("clutter_hint", "<u1"),
         ("motion_class", "<u1"),
         ("multipath_flag", "<u1"),
-        ("pad", "<u1"),
+        ("scene_zone", "<u1"),
     ]
 )
 
@@ -367,6 +367,8 @@ def replay_session(
             mono_ns=rf.mono_ns,
             build_grid_snapshot=need_grid,
         )
+        if not need_grid:
+            res.road_corridor = None
         results.append(res)
         latencies_ms.append(res.proc_time_ms)
         ss_flags.append(res.ego_state.is_standstill)
@@ -522,6 +524,7 @@ def _build_point_ownership_pc(rf_pts: np.ndarray, res: PerceptionFrameResult, ut
         ("clutter_hint", 24, PackedElementField.NumericType.UINT8),
         ("motion_class", 25, PackedElementField.NumericType.UINT8),
         ("multipath_flag", 26, PackedElementField.NumericType.UINT8),
+        ("scene_zone", 27, PackedElementField.NumericType.UINT8),
     ]
     for name, off, ftype in field_specs:
         pf = pc.fields.add()
@@ -542,9 +545,185 @@ def _build_point_ownership_pc(rf_pts: np.ndarray, res: PerceptionFrameResult, ut
         arr["clutter_hint"] = ann.clutter_hint
         arr["motion_class"] = ann.motion_class
         arr["multipath_flag"] = ann.multipath_flag
-        arr["pad"] = 0
+        arr["scene_zone"] = ann.scene_zone if ann.scene_zone.size == n else 0
         pc.data = arr.tobytes()
     return pc
+
+
+def _build_road_corridor_scene_update(res: PerceptionFrameResult, utc_ns: int):
+    """
+    Builds foxglove.SceneUpdate on /radar/road_corridor (Plan #132B):
+      - Translucent green drivable-road ribbon (TriangleListPrimitive) smoothed longitudinally
+        across y_bins so sparse roadside trees/posts never notch jagged steps into the ribbon.
+      - Thin clean left/right corridor boundary rails tracing the smoothed envelope.
+      (Jagged per-cluster wall/building polylines removed; PCA shapes live cleanly on /radar/sceneanalyzer.)
+    """
+    from foxglove_schemas_protobuf.LinePrimitive_pb2 import LinePrimitive
+    from foxglove_schemas_protobuf.SceneUpdate_pb2 import SceneUpdate
+
+    sec = utc_ns // 1_000_000_000
+    nano = utc_ns % 1_000_000_000
+    su = SceneUpdate()
+    ent = su.entities.add()
+    ent.id = "radar_road_corridor"
+    ent.frame_id = "radar_link"
+    ent.timestamp.seconds = sec
+    ent.timestamp.nanos = nano
+    ent.lifetime.seconds = 0
+    ent.lifetime.nanos = 350_000_000
+
+    rc = res.road_corridor
+    if rc is None:
+        return su
+
+    n_b = len(rc.y_bins_m)
+    xl_arr = np.empty(n_b, dtype=np.float64)
+    xr_arr = np.empty(n_b, dtype=np.float64)
+    for b_i in range(n_b):
+        xc = float(rc.x_center_m[b_i])
+        xl = float(rc.x_left_wall_m[b_i])
+        xr = float(rc.x_right_wall_m[b_i])
+        if not math.isfinite(xl):
+            xl = xc - 4.5
+        if not math.isfinite(xr):
+            xr = xc + 4.5
+        xl_arr[b_i] = max(xc - 10.0, min(xc - 1.5, xl))
+        xr_arr[b_i] = min(xc + 10.0, max(xc + 1.5, xr))
+
+    # 5-tap median + 3-tap box smoothing across longitudinal depth bins -> eliminates comb/step notches
+    xl_med = np.empty(n_b, dtype=np.float64)
+    xr_med = np.empty(n_b, dtype=np.float64)
+    for b_i in range(n_b):
+        i0 = max(0, b_i - 2)
+        i1 = min(n_b, b_i + 3)
+        xl_med[b_i] = float(np.median(xl_arr[i0:i1]))
+        xr_med[b_i] = float(np.median(xr_arr[i0:i1]))
+
+    # 1. Translucent green drivable-road ribbon (every 2 m from y=2..50 m)
+    tri = ent.triangles.add()
+    tri.pose.orientation.w = 1.0
+    tri.color.r, tri.color.g, tri.color.b, tri.color.a = 0.10, 0.85, 0.35, 0.16
+
+    left_rail_pts: List[Tuple[float, float]] = []
+    right_rail_pts: List[Tuple[float, float]] = []
+    for b_i in range(1, min(48, n_b - 2), 2):
+        y0 = float(rc.y_bins_m[b_i])
+        y1 = float(rc.y_bins_m[b_i + 2])
+        xl0, xr0 = float(xl_med[b_i]), float(xr_med[b_i])
+        xl1, xr1 = float(xl_med[b_i + 2]), float(xr_med[b_i + 2])
+        if not left_rail_pts:
+            left_rail_pts.append((y0, -xl0))
+            right_rail_pts.append((y0, -xr0))
+        left_rail_pts.append((y1, -xl1))
+        right_rail_pts.append((y1, -xr1))
+        # Radar ISO (x right, y fwd) -> ROS FLU (x=y, y=-x, z=-0.30)
+        p00 = (y0, -xl0, -0.30)
+        p01 = (y0, -xr0, -0.30)
+        p10 = (y1, -xl1, -0.30)
+        p11 = (y1, -xr1, -0.30)
+        for px, py, pz in (p00, p01, p11, p00, p11, p10):
+            pt = tri.points.add()
+            pt.x, pt.y, pt.z = px, py, pz
+
+    # 2. Clean subtle emerald corridor edge rails hugging the smoothed green ribbon
+    for rail in (left_rail_pts, right_rail_pts):
+        if len(rail) >= 2:
+            ln = ent.lines.add()
+            ln.type = LinePrimitive.Type.LINE_STRIP
+            ln.pose.orientation.w = 1.0
+            ln.thickness = 0.15
+            ln.scale_invariant = False
+            ln.color.r, ln.color.g, ln.color.b, ln.color.a = 0.20, 0.92, 0.45, 0.55
+            for rx_flu, ry_flu in rail:
+                pt = ln.points.add()
+                pt.x, pt.y, pt.z = rx_flu, ry_flu, -0.25
+
+    return su
+
+
+def _build_sceneanalyzer_scene_update(res: PerceptionFrameResult, utc_ns: int):
+    """
+    Builds foxglove.SceneUpdate on /radar/sceneanalyzer (Plan #132B):
+      Visualizes every PCA-classified structural shape evaluated by SceneStructureAnalyzer:
+        - BUILDING (Purple translucent oriented cuboid + size/area label)
+        - WALL / WALL_BAND (Crimson oriented cuboid + length/eig_ratio label)
+        - HARD_GUARD (Bright Amber-Gold cuboid protected inside <=2.2 m safety corridor)
+        - ROAD_OBJECT (Emerald translucent cuboid for >=4-cell road obstacles kept)
+        - POLE_EXEMPT (Gold pillar for bright metallic poles rescued off wall bands)
+    """
+    from foxglove_schemas_protobuf.SceneUpdate_pb2 import SceneUpdate
+
+    sec = utc_ns // 1_000_000_000
+    nano = utc_ns % 1_000_000_000
+    su = SceneUpdate()
+    ent = su.entities.add()
+    ent.id = "scene_analyzer_shapes"
+    ent.frame_id = "radar_link"
+    ent.timestamp.seconds = sec
+    ent.timestamp.nanos = nano
+    ent.lifetime.seconds = 0
+    ent.lifetime.nanos = 350_000_000
+
+    rc = res.road_corridor
+    if rc is None or not rc.detected_structures:
+        return su
+
+    for det in rc.detected_structures:
+        if det.label == "ROAD_OBJECT" and det.area_m2 < 2.0 and det.l_maj_m < 2.5:
+            continue
+        # Radar ISO (+x right, +y fwd, PCA angle from +X toward +Y)
+        # -> ROS FLU (X_flu = y_radar, Y_flu = -x_radar): yaw_flu = angle_rad - pi/2
+        x_flu = float(det.cy_m)
+        y_flu = float(-det.cx_m)
+        yaw_flu = float(det.angle_rad - math.pi * 0.5)
+
+        cube = ent.cubes.add()
+        cube.pose.position.x = x_flu
+        cube.pose.position.y = y_flu
+        cube.pose.orientation.z = math.sin(0.5 * yaw_flu)
+        cube.pose.orientation.w = math.cos(0.5 * yaw_flu)
+        cube.size.x = max(0.6, float(det.l_maj_m))
+        cube.size.y = max(0.6, float(det.l_min_m))
+
+        if det.label == "BUILDING":
+            cube.pose.position.z = 0.85
+            cube.size.z = 2.4
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.72, 0.22, 0.95, 0.38
+            pfx = f"{det.sid} " if det.sid else ""
+            tag = f"{pfx}BLDG {det.area_m2:.1f}m2 ({det.l_maj_m:.1f}x{det.l_min_m:.1f}m)"
+        elif det.label in ("WALL", "WALL_BAND"):
+            cube.pose.position.z = 0.45
+            cube.size.z = 1.6
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.95, 0.20, 0.28, 0.42
+            pfx = f"{det.sid} " if det.sid else ""
+            tag = f"{pfx}{det.label} {det.l_maj_m:.1f}m (er={det.eig_ratio:.1f})"
+        elif det.label == "HARD_GUARD":
+            cube.pose.position.z = 0.55
+            cube.size.z = 1.8
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 1.0, 0.78, 0.05, 0.35
+            tag = f"HARD_GUARD {det.l_maj_m:.1f}x{det.l_min_m:.1f}m"
+        elif det.label == "POLE_EXEMPT":
+            cube.pose.position.z = 1.2
+            cube.size.z = 3.0
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 1.0, 0.88, 0.15, 0.65
+            tag = "POLE_EXEMPT"
+        else:  # ROAD_OBJECT
+            cube.pose.position.z = 0.35
+            cube.size.z = 1.2
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.15, 0.85, 0.55, 0.32
+            tag = f"ROAD_OBJ {det.l_maj_m:.1f}x{det.l_min_m:.1f}m"
+
+        txt = ent.texts.add()
+        txt.pose.position.x = x_flu
+        txt.pose.position.y = y_flu
+        txt.pose.position.z = cube.pose.position.z + 0.55 * cube.size.z + 0.35
+        txt.billboard = True
+        txt.font_size = 0.50
+        txt.scale_invariant = False
+        txt.text = tag
+        txt.color.r, txt.color.g, txt.color.b, txt.color.a = 1.0, 1.0, 1.0, 0.92
+
+    return su
 
 
 def _resolve_compression_type(name: str):
@@ -628,6 +807,8 @@ def export_overlay_mcap(
             "foxglove.PointCloud", "protobuf", build_file_descriptor_set(PointCloud).SerializeToString()
         )
         ch_tracks = writer.register_channel("/radar/custom_tracks", "protobuf", sid_su)
+        ch_corridor = writer.register_channel("/radar/road_corridor", "protobuf", sid_su)
+        ch_scene = writer.register_channel("/radar/sceneanalyzer", "protobuf", sid_su)
         ch_grid = writer.register_channel("/radar/custom_occupancy_grid", "protobuf", sid_grid)
         ch_pts = writer.register_channel("/radar/custom_point_ownership", "protobuf", sid_pc)
 
@@ -654,6 +835,19 @@ def export_overlay_mcap(
                     data=_build_occupancy_grid_msg(res, t_ns).SerializeToString(),
                     publish_time=t_ns,
                 )
+                if res.road_corridor is not None:
+                    writer.add_message(
+                        ch_corridor,
+                        log_time=t_ns,
+                        data=_build_road_corridor_scene_update(res, t_ns).SerializeToString(),
+                        publish_time=t_ns,
+                    )
+                    writer.add_message(
+                        ch_scene,
+                        log_time=t_ns,
+                        data=_build_sceneanalyzer_scene_update(res, t_ns).SerializeToString(),
+                        publish_time=t_ns,
+                    )
         writer.finish()
     return out_mcap_path
 
@@ -751,6 +945,8 @@ def export_dual_tracker_mcap(
                     "foxglove.PointCloud", "protobuf", build_file_descriptor_set(PointCloud).SerializeToString()
                 )
                 ch_tracks = writer.register_channel("/radar/custom_tracks", "protobuf", sid_su)
+                ch_corridor = writer.register_channel("/radar/road_corridor", "protobuf", sid_su)
+                ch_scene = writer.register_channel("/radar/sceneanalyzer", "protobuf", sid_su)
                 ch_grid = writer.register_channel("/radar/custom_occupancy_grid", "protobuf", sid_grid)
                 ch_pts = writer.register_channel("/radar/custom_point_ownership", "protobuf", sid_pc)
 
@@ -778,6 +974,19 @@ def export_dual_tracker_mcap(
                             data=_build_occupancy_grid_msg(res, t_ns).SerializeToString(),
                             publish_time=t_ns,
                         )
+                        if res.road_corridor is not None:
+                            writer.add_message(
+                                ch_corridor,
+                                log_time=t_ns,
+                                data=_build_road_corridor_scene_update(res, t_ns).SerializeToString(),
+                                publish_time=t_ns,
+                            )
+                            writer.add_message(
+                                ch_scene,
+                                log_time=t_ns,
+                                data=_build_sceneanalyzer_scene_update(res, t_ns).SerializeToString(),
+                                publish_time=t_ns,
+                            )
                 writer.finish()
                 t_app = time.perf_counter() - t_app0
             print(f"    [MCAP Fast-Passthrough] raw_copy={t_cp:.2f}s | append_custom={t_app:.2f}s ({n_align:,} radar frames)")
@@ -813,6 +1022,8 @@ def export_dual_tracker_mcap(
             "foxglove.PointCloud", "protobuf", build_file_descriptor_set(PointCloud).SerializeToString()
         )
         ch_tracks = writer.register_channel("/radar/custom_tracks", "protobuf", sid_su)
+        ch_corridor = writer.register_channel("/radar/road_corridor", "protobuf", sid_su)
+        ch_scene = writer.register_channel("/radar/sceneanalyzer", "protobuf", sid_su)
         ch_grid = writer.register_channel("/radar/custom_occupancy_grid", "protobuf", sid_grid)
         ch_pts = writer.register_channel("/radar/custom_point_ownership", "protobuf", sid_pc)
 
@@ -839,6 +1050,19 @@ def export_dual_tracker_mcap(
                     data=_build_occupancy_grid_msg(res, t_ns).SerializeToString(),
                     publish_time=t_ns,
                 )
+                if res.road_corridor is not None:
+                    writer.add_message(
+                        ch_corridor,
+                        log_time=t_ns,
+                        data=_build_road_corridor_scene_update(res, t_ns).SerializeToString(),
+                        publish_time=t_ns,
+                    )
+                    writer.add_message(
+                        ch_scene,
+                        log_time=t_ns,
+                        data=_build_sceneanalyzer_scene_update(res, t_ns).SerializeToString(),
+                        publish_time=t_ns,
+                    )
 
         inj_i = 0
         for _, ch, msg in reader.iter_messages():
