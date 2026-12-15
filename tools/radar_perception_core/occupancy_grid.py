@@ -78,14 +78,12 @@ class StaticOccupancyGrid:
         xs = self.X_MIN + (np.arange(self.NX, dtype=np.float32) + 0.5) * self.CELL_SIZE
         ys = self.Y_MIN + (np.arange(self.NY, dtype=np.float32) + 0.5) * self.CELL_SIZE
         self._grid_x, self._grid_y = np.meshgrid(xs, ys)  # shape (NY, NX)
+        self._ray_fracs = np.array([0.20, 0.35, 0.50, 0.65, 0.78, 0.88], dtype=np.float32)[:, None]
 
-        self.log_odds = np.zeros((self.NY, self.NX), dtype=np.float32)
-        self.hits = np.zeros((self.NY, self.NX), dtype=np.float32)
-        self.snr_mean = np.zeros((self.NY, self.NX), dtype=np.float32)
-        self.snr_var = np.zeros((self.NY, self.NX), dtype=np.float32)
-        self.z_w_sum = np.zeros((self.NY, self.NX), dtype=np.float32)
-        self.z_val_sum = np.zeros((self.NY, self.NX), dtype=np.float32)
-        self.micro_dop_sq = np.zeros((self.NY, self.NX), dtype=np.float32)
+        # Contiguous (7, NY, NX) state tensor + scratch buffer -> single C-level gather on ego warp
+        self._grid = np.zeros((7, self.NY, self.NX), dtype=np.float32)
+        self._grid_tmp = np.zeros((7, self.NY, self.NX), dtype=np.float32)
+        self._bind_grid_views()
         self.cell_class = np.full((self.NY, self.NX), CLUTTER_NOISE, dtype=np.uint8)
 
         self._static_tracks: List[_StaticTrackSlot] = []
@@ -93,14 +91,17 @@ class StaticOccupancyGrid:
         self.left_guardrail_x: float = float("nan")
         self.right_guardrail_x: float = float("nan")
 
+    def _bind_grid_views(self) -> None:
+        self.log_odds = self._grid[0]
+        self.hits = self._grid[1]
+        self.snr_mean = self._grid[2]
+        self.snr_var = self._grid[3]
+        self.z_w_sum = self._grid[4]
+        self.z_val_sum = self._grid[5]
+        self.micro_dop_sq = self._grid[6]
+
     def reset(self) -> None:
-        self.log_odds.fill(0.0)
-        self.hits.fill(0.0)
-        self.snr_mean.fill(0.0)
-        self.snr_var.fill(0.0)
-        self.z_w_sum.fill(0.0)
-        self.z_val_sum.fill(0.0)
-        self.micro_dop_sq.fill(0.0)
+        self._grid.fill(0.0)
         self.cell_class.fill(CLUTTER_NOISE)
         self._static_tracks.clear()
         self._next_static_tid = STATIC_TID_START
@@ -135,20 +136,18 @@ class StaticOccupancyGrid:
         fy = (y_old - self.Y_MIN) / self.CELL_SIZE - 0.5
         ix = np.rint(fx).astype(np.int32)
         iy = np.rint(fy).astype(np.int32)
-        valid = (ix >= 0) & (ix < self.NX) & (iy >= 0) & (iy < self.NY)
+        invalid = (ix < 0) | (ix >= self.NX) | (iy < 0) | (iy >= self.NY)
         ix_c = np.clip(ix, 0, self.NX - 1)
         iy_c = np.clip(iy, 0, self.NY - 1)
+        flat_idx = (iy_c * self.NX + ix_c).ravel()
 
-        def _resample(arr: np.ndarray) -> np.ndarray:
-            return np.where(valid, arr[iy_c, ix_c], 0.0).astype(np.float32)
+        src_flat = self._grid.reshape(7, -1)
+        dst_flat = self._grid_tmp.reshape(7, -1)
+        np.take(src_flat, flat_idx, axis=1, out=dst_flat)
+        dst_flat[:, invalid.ravel()] = 0.0
 
-        self.log_odds = _resample(self.log_odds)
-        self.hits = _resample(self.hits)
-        self.snr_mean = _resample(self.snr_mean)
-        self.snr_var = _resample(self.snr_var)
-        self.z_w_sum = _resample(self.z_w_sum)
-        self.z_val_sum = _resample(self.z_val_sum)
-        self.micro_dop_sq = _resample(self.micro_dop_sq)
+        self._grid, self._grid_tmp = self._grid_tmp, self._grid
+        self._bind_grid_views()
 
     def _warp_xy(self, x: float, y: float, dx: float, dy: float, dyaw: float) -> Tuple[float, float]:
         """Forward transform of a stationary world point from old sensor frame to new sensor frame."""
@@ -166,7 +165,8 @@ class StaticOccupancyGrid:
         annotations: PointAnnotations,
         ego: EgoState,
         dt_s: float,
-    ) -> Tuple[List[TrackOutput], OccupancyGridSnapshot, List[Tuple[float, float, float, float]]]:
+        build_snapshot: bool = True,
+    ) -> Tuple[List[TrackOutput], Optional[OccupancyGridSnapshot], List[Tuple[float, float, float, float]]]:
         """
         Updates the 2D static occupancy grid with static non-multipath points and extracts:
           1. World-anchored StaticObject TrackOutputs (IDs 10001+)
@@ -209,17 +209,16 @@ class StaticOccupancyGrid:
             c_iy = np.floor((sy - self.Y_MIN) / self.CELL_SIZE).astype(np.int32)
             in_grid = (c_ix >= 0) & (c_ix < self.NX) & (c_iy >= 0) & (c_iy < self.NY)
 
-            # Free-space ray carving (6 samples along ray up to R - 1.5 m)
+            # Free-space ray carving (6 samples along ray up to R - 1.5 m, vectorized)
             valid_ray = in_grid & (annotations.range_m[static_idx] >= 4.0)
             if np.any(valid_ray):
-                rx = sx[valid_ray]
-                ry = sy[valid_ray]
-                for frac in (0.20, 0.35, 0.50, 0.65, 0.78, 0.88):
-                    fx_i = np.floor((rx * frac - self.X_MIN) / self.CELL_SIZE).astype(np.int32)
-                    fy_i = np.floor((ry * frac - self.Y_MIN) / self.CELL_SIZE).astype(np.int32)
-                    ok_f = (fx_i >= 0) & (fx_i < self.NX) & (fy_i >= 0) & (fy_i < self.NY)
-                    if np.any(ok_f):
-                        self.log_odds[fy_i[ok_f], fx_i[ok_f]] -= 0.14
+                rx = sx[valid_ray].astype(np.float32)[None, :]
+                ry = sy[valid_ray].astype(np.float32)[None, :]
+                fx_all = np.floor((rx * self._ray_fracs - self.X_MIN) * (1.0 / self.CELL_SIZE)).astype(np.int32)
+                fy_all = np.floor((ry * self._ray_fracs - self.Y_MIN) * (1.0 / self.CELL_SIZE)).astype(np.int32)
+                ok_f = (fx_all >= 0) & (fx_all < self.NX) & (fy_all >= 0) & (fy_all < self.NY)
+                if np.any(ok_f):
+                    self.log_odds[fy_all[ok_f], fx_all[ok_f]] -= 0.14
 
             # Occupied cell update
             for k in np.flatnonzero(in_grid):
@@ -572,17 +571,19 @@ class StaticOccupancyGrid:
                     if annotations.assigned_track_id[p_i] < 0:
                         annotations.clutter_hint[p_i] = cc
 
-        # Build occupancy probability snapshot
-        occ_prob = (1.0 / (1.0 + np.exp(-self.log_odds))).astype(np.float32)
-        snap = OccupancyGridSnapshot(
-            x_min_m=self.X_MIN,
-            y_min_m=self.Y_MIN,
-            cell_size_m=self.CELL_SIZE,
-            nx=self.NX,
-            ny=self.NY,
-            occ_prob=occ_prob,
-            cell_class=self.cell_class.copy(),
-            left_guardrail_x=self.left_guardrail_x,
-            right_guardrail_x=self.right_guardrail_x,
-        )
+        # Build occupancy probability snapshot only when requested (skips 19,200 exp() on strided frames)
+        snap: Optional[OccupancyGridSnapshot] = None
+        if build_snapshot:
+            occ_prob = (1.0 / (1.0 + np.exp(-self.log_odds))).astype(np.float32)
+            snap = OccupancyGridSnapshot(
+                x_min_m=self.X_MIN,
+                y_min_m=self.Y_MIN,
+                cell_size_m=self.CELL_SIZE,
+                nx=self.NX,
+                ny=self.NY,
+                occ_prob=occ_prob,
+                cell_class=self.cell_class.copy(),
+                left_guardrail_x=self.left_guardrail_x,
+                right_guardrail_x=self.right_guardrail_x,
+            )
         return active_outputs, snap, promotions

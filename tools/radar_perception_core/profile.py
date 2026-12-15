@@ -126,6 +126,7 @@ class RadarSensorProfile:
             # enforce >= 3.85 m so real +1.5..+3.1m Z-up vehicles are never culled as overhead signs.
             overhead_z_min_m=max(3.85, float(zt.get("overhead_z_min_m", 3.85))),
             ground_z_max_m=float(zt.get("ground_z_max_m", 2.05)),
+            z_sign=float(zt.get("z_sign", -1.0)),
             cfar_snr_slope_db_per_dec=float(ar.get("empirical_snr_vs_log10r_slope_db_per_dec", -3.1)),
             azimuth_grid_deg=[float(a) for a in ar.get("azimuth_grid_deg", DEFAULT_AZ_GRID_DEG)],
             two_way_gain_lut_db=clean_lut,

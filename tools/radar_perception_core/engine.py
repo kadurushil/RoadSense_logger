@@ -49,6 +49,7 @@ class RadarPerceptionEngine:
         ego_hint: Optional[EgoHint] = None,
         frame_number: int = 0,
         mono_ns: int = 0,
+        build_grid_snapshot: bool = True,
     ) -> PerceptionFrameResult:
         """
         Processes a single 20 Hz radar point cloud frame.
@@ -93,6 +94,7 @@ class RadarPerceptionEngine:
             annotations=annotations,
             ego=ego,
             dt_s=dt_s,
+            build_snapshot=build_grid_snapshot,
         )
 
         # Stage 2B: GTRACK Point-to-Track Allocation + 2-Model IMM-EKF + Polar 2D DBSCAN

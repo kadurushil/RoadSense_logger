@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import copy
 import json
 import math
 import os
@@ -32,6 +33,21 @@ from collections import defaultdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+
+_PC_OWNERSHIP_DTYPE = np.dtype(
+    [
+        ("x", "<f4"),
+        ("y", "<f4"),
+        ("z", "<f4"),
+        ("world_vr", "<f4"),
+        ("excess_snr", "<f4"),
+        ("track_id", "<i4"),
+        ("clutter_hint", "<u1"),
+        ("motion_class", "<u1"),
+        ("multipath_flag", "<u1"),
+        ("pad", "<u1"),
+    ]
+)
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if REPO_ROOT not in sys.path:
@@ -162,62 +178,75 @@ def _eval_tracker_stream(
     }
 
 
-def _load_direct_wheel_speeds_from_mcap(
+def _prescan_source_mcap(
     source_mcap_path: str,
     session: AlignedSession,
-) -> Optional[List[float]]:
+) -> Tuple[Optional[List[float]], List[int]]:
     """
-    Extracts direct VCU CAN wheel speed (/can/VCU_Vehicle_Info3.ETS_VCU_trueWheel_Speed_kph,
-    fallback /can/VCU_Vehicle_Info1.ETS_VCU_VehSpeed_Act_kmph) from source MCAP and aligns
-    to each radar frame by UTC/monotonic timestamp, bypassing radar TLV 5 CAN lag/freeze.
+    Single-pass pre-scan of source MCAP extracting BOTH:
+      1. Direct VCU CAN wheel speed (/can/VCU_Vehicle_Info3, fallback Info1) aligned per radar frame
+      2. Exact UTC log_time array of /radar/points for zero-re-scan MCAP export.
+    Only decodes CAN protobuf messages (skips decoding /radar/points payloads).
     """
     from mcap.reader import make_reader
     from mcap_protobuf.decoder import DecoderFactory
 
     if not session.radar_frames:
-        return None
+        return None, []
 
     t_radar_ns: List[int] = []
-    can_topics: List[str] = []
-    with open(source_mcap_path, "rb") as f:
-        r = make_reader(f)
-        summary = r.get_summary()
-        if summary is None:
-            return None
-        topics_present = {ch.topic for ch in summary.channels.values()}
-        if "/can/VCU_Vehicle_Info3" in topics_present:
-            can_topics.append("/can/VCU_Vehicle_Info3")
-        if "/can/VCU_Vehicle_Info1" in topics_present:
-            can_topics.append("/can/VCU_Vehicle_Info1")
-        if not can_topics:
-            return None
-        for _, _, msg in r.iter_messages(topics=["/radar/points"]):
-            t_radar_ns.append(int(msg.log_time))
-
-    if not t_radar_ns:
-        return None
-
     v3_times: List[int] = []
     v3_vals: List[float] = []
     v1_times: List[int] = []
     v1_vals: List[float] = []
-    with open(source_mcap_path, "rb") as f:
-        r = make_reader(f, decoder_factories=[DecoderFactory()])
-        for _, ch, msg, proto in r.iter_decoded_messages(topics=can_topics):
-            t_ns = int(msg.log_time)
-            if ch.topic == "/can/VCU_Vehicle_Info3":
-                kph = getattr(proto, "ETS_VCU_trueWheel_Speed_kph", float("nan"))
-                if math.isfinite(kph):
-                    v3_times.append(t_ns)
-                    v3_vals.append(float(kph) / 3.6)
-            elif ch.topic == "/can/VCU_Vehicle_Info1":
-                kph = getattr(proto, "ETS_VCU_VehSpeed_Act_kmph", float("nan"))
-                if math.isfinite(kph):
-                    v1_times.append(t_ns)
-                    v1_vals.append(float(kph) / 3.6)
 
-    if not v3_times and not v1_times:
-        return None
+    with open(source_mcap_path, "rb") as f:
+        r = make_reader(f)
+        summary = r.get_summary()
+        if summary is None:
+            return None, []
+        topics_present = {ch.topic for ch in summary.channels.values()}
+        scan_topics: List[str] = []
+        if "/radar/points" in topics_present:
+            scan_topics.append("/radar/points")
+        can_topics: List[str] = []
+        if "/can/VCU_Vehicle_Info3" in topics_present:
+            can_topics.append("/can/VCU_Vehicle_Info3")
+        if "/can/VCU_Vehicle_Info1" in topics_present:
+            can_topics.append("/can/VCU_Vehicle_Info1")
+        scan_topics.extend(can_topics)
+        if not scan_topics:
+            return None, []
+
+        dec_factory = DecoderFactory()
+        can_decoders: Dict[int, Any] = {}
+        for cid, ch in summary.channels.items():
+            if ch.topic in can_topics:
+                schema = summary.schemas.get(ch.schema_id)
+                if schema is not None:
+                    dec = dec_factory.decoder_for(ch.message_encoding, schema)
+                    if dec is not None:
+                        can_decoders[cid] = dec
+
+        for _, ch, msg in r.iter_messages(topics=scan_topics):
+            t_ns = int(msg.log_time)
+            if ch.topic == "/radar/points":
+                t_radar_ns.append(t_ns)
+            elif ch.id in can_decoders:
+                proto = can_decoders[ch.id](msg.data)
+                if ch.topic == "/can/VCU_Vehicle_Info3":
+                    kph = getattr(proto, "ETS_VCU_trueWheel_Speed_kph", float("nan"))
+                    if math.isfinite(kph):
+                        v3_times.append(t_ns)
+                        v3_vals.append(float(kph) / 3.6)
+                elif ch.topic == "/can/VCU_Vehicle_Info1":
+                    kph = getattr(proto, "ETS_VCU_VehSpeed_Act_kmph", float("nan"))
+                    if math.isfinite(kph):
+                        v1_times.append(t_ns)
+                        v1_vals.append(float(kph) / 3.6)
+
+    if not t_radar_ns or (not v3_times and not v1_times):
+        return None, t_radar_ns
 
     def _nearest(times: List[int], vals: List[float], target_ns: int, max_dt_ns: int = 500_000_000) -> float:
         if not times:
@@ -256,7 +285,16 @@ def _load_direct_wheel_speeds_from_mcap(
         f"[+] Direct VCU CAN wheel speed aligned: VCU_Info3={matched_v3:,}/{n_rf:,}, "
         f"VCU_Info1 fallback={matched_v1:,}/{n_rf:,}"
     )
-    return aligned
+    return aligned, t_radar_ns
+
+
+def _load_direct_wheel_speeds_from_mcap(
+    source_mcap_path: str,
+    session: AlignedSession,
+) -> Optional[List[float]]:
+    """Backward-compatible wrapper returning direct VCU CAN wheel speeds from single-pass prescan."""
+    ws, _ = _prescan_source_mcap(source_mcap_path, session)
+    return ws
 
 
 def replay_session(
@@ -275,6 +313,10 @@ def replay_session(
     latencies_ms: List[float] = []
 
     prev_mono_ns = 0
+    n_total = len(session.radar_frames)
+    t_loop0 = time.perf_counter()
+    z_check_samples: List[np.ndarray] = []
+    z_checked = False
     for idx, rf in enumerate(session.radar_frames):
         dt_s = 0.05
         if prev_mono_ns > 0 and rf.mono_ns > prev_mono_ns:
@@ -288,6 +330,19 @@ def replay_session(
         vr = pts["doppler"] if len(pts) > 0 else np.empty(0, dtype=np.float32)
         snr = pts["snr_db"] if len(pts) > 0 else np.empty(0, dtype=np.float32)
 
+        if not z_checked and len(zr) > 0:
+            z_check_samples.append((zr * profile.z_sign).astype(np.float32, copy=False))
+            if len(z_check_samples) >= 200 or idx == n_total - 1:
+                z_cat = np.concatenate(z_check_samples)
+                med_z = float(np.median(z_cat))
+                if med_z < -0.45:
+                    print(
+                        f"[WARN] Z-sign polarity check: median(z_up) = {med_z:+.2f} m with z_sign={profile.z_sign:+.1f}. "
+                        "If this log was recorded on fixed-DSP firmware, rerun with --z-sign 1.0!"
+                    )
+                z_checked = True
+                z_check_samples.clear()
+
         ws = float(wheel_speeds_mps[idx]) if (wheel_speeds_mps is not None and idx < len(wheel_speeds_mps)) else float("nan")
         hint = EgoHint(
             can_valid=rf.can_valid,
@@ -299,9 +354,19 @@ def replay_session(
             gnss_speed_mps=rf.gnss_speed_mps,
             wheel_speed_mps=ws,
         )
-        res = engine.process_frame(xr, yr, zr, vr, snr, dt_s=dt_s, ego_hint=hint, frame_number=rf.frame_number, mono_ns=rf.mono_ns)
-        if keep_grid_stride <= 0 or (idx % keep_grid_stride != 0):
-            res.occupancy_grid = None
+        need_grid = keep_grid_stride > 0 and (idx % keep_grid_stride == 0)
+        res = engine.process_frame(
+            xr,
+            yr,
+            zr,
+            vr,
+            snr,
+            dt_s=dt_s,
+            ego_hint=hint,
+            frame_number=rf.frame_number,
+            mono_ns=rf.mono_ns,
+            build_grid_snapshot=need_grid,
+        )
         results.append(res)
         latencies_ms.append(res.proc_time_ms)
         ss_flags.append(res.ego_state.is_standstill)
@@ -315,6 +380,12 @@ def replay_session(
                 if int(tr["state"]) in (3, 4):
                     ob_list.append((int(tr["tid"]), float(tr["x"]), float(tr["y"]), bool(tr["is_stationary"] != 0)))
         onboard_tracks_eval.append(ob_list)
+
+        if n_total >= 5000 and (idx + 1) % 5000 == 0:
+            el = time.perf_counter() - t_loop0
+            fps = (idx + 1) / max(el, 1e-6)
+            eta = (n_total - idx - 1) / max(fps, 1e-6)
+            print(f"    [Replay] {idx + 1:,}/{n_total:,} ({100.0 * (idx + 1) / n_total:.1f}%) | {fps:.0f} fr/s | elapsed {el:.1f}s | ETA {eta:.1f}s")
 
     custom_metrics = _eval_tracker_stream(session, custom_tracks_eval, ss_flags)
     onboard_metrics = _eval_tracker_stream(session, onboard_tracks_eval, ss_flags)
@@ -461,25 +532,130 @@ def _build_point_ownership_pc(rf_pts: np.ndarray, res: PerceptionFrameResult, ut
     n = len(rf_pts)
     if n > 0:
         ann = res.point_annotations
-        buf = bytearray(n * 28)
-        for i in range(n):
-            struct.pack_into(
-                "<fffffiBBBB",
-                buf,
-                i * 28,
-                float(rf_pts["y"][i]),             # ROS +X fwd
-                float(-rf_pts["x"][i]),            # ROS +Y left
-                float(rf_pts["z"][i]) * z_sign,    # ROS +Z up (flipped from inverted TI DSP -sin(el))
-                float(ann.world_vr_mps[i]),
-                float(ann.excess_snr_db[i]),
-                int(ann.assigned_track_id[i]),
-                int(ann.clutter_hint[i]),
-                int(ann.motion_class[i]),
-                int(ann.multipath_flag[i]),
-                0,
-            )
-        pc.data = bytes(buf)
+        arr = np.empty(n, dtype=_PC_OWNERSHIP_DTYPE)
+        arr["x"] = rf_pts["y"]                    # ROS +X fwd
+        arr["y"] = -rf_pts["x"]                   # ROS +Y left
+        arr["z"] = rf_pts["z"] * z_sign           # ROS +Z up (flipped from inverted TI DSP -sin(el))
+        arr["world_vr"] = ann.world_vr_mps
+        arr["excess_snr"] = ann.excess_snr_db
+        arr["track_id"] = ann.assigned_track_id
+        arr["clutter_hint"] = ann.clutter_hint
+        arr["motion_class"] = ann.motion_class
+        arr["multipath_flag"] = ann.multipath_flag
+        arr["pad"] = 0
+        pc.data = arr.tobytes()
     return pc
+
+
+def _resolve_compression_type(name: str):
+    from mcap.writer import CompressionType
+
+    k = name.strip().lower()
+    if k == "none":
+        return CompressionType.NONE
+    if k == "lz4":
+        try:
+            import lz4.frame  # noqa: F401
+            return CompressionType.LZ4
+        except ImportError:
+            print("[WARN] lz4 package not installed; falling back to ZSTD for new custom chunks.")
+            return CompressionType.ZSTD
+    return CompressionType.ZSTD
+
+
+def _detect_data_end_offset(fin) -> Optional[int]:
+    """
+    Locates the exact DataEnd record byte offset right before Summary in a standard MCAP file.
+    Footer layout at EOF: [Opcode.FOOTER(1B)][len=20(8B)][summary_start(8B)][summary_offset_start(8B)][crc(4B)][MAGIC(8B)] = 37 bytes.
+    """
+    from mcap.opcode import Opcode
+
+    fin.seek(0, os.SEEK_END)
+    fsize = fin.tell()
+    if fsize < 64:
+        return None
+    fin.seek(fsize - 37)
+    tail = fin.read(37)
+    if len(tail) != 37 or tail[0] != Opcode.FOOTER:
+        return None
+    rec_len, summary_start, _, _ = struct.unpack_from("<QQQI", tail, 1)
+    if rec_len != 20 or summary_start < 21 or summary_start > fsize - 37:
+        return None
+    data_end_off = summary_start - 13
+    fin.seek(data_end_off)
+    de_hdr = fin.read(9)
+    if len(de_hdr) != 9 or de_hdr[0] != Opcode.DATA_END:
+        return None
+    (de_len,) = struct.unpack_from("<Q", de_hdr, 1)
+    if de_len != 4:
+        return None
+    return data_end_off
+
+
+def export_overlay_mcap(
+    out_mcap_path: str,
+    session: AlignedSession,
+    results: Sequence[PerceptionFrameResult],
+    src_radar_times: Sequence[int],
+    grid_stride_frames: int = 2,
+    z_sign: float = -1.0,
+    compression: str = "zstd",
+) -> str:
+    """
+    Writes a lightweight (~5-8 MB, ~2s) Foxglove overlay MCAP containing ONLY the 3 custom tracker channels
+    aligned to source UTC timestamps, ideal for rapid multi-file Foxglove iteration.
+    """
+    from mcap.writer import Writer as RawWriter
+    from mcap_protobuf.schema import build_file_descriptor_set
+    from foxglove_schemas_protobuf.Grid_pb2 import Grid
+    from foxglove_schemas_protobuf.PointCloud_pb2 import PointCloud
+    from foxglove_schemas_protobuf.SceneUpdate_pb2 import SceneUpdate
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_mcap_path)), exist_ok=True)
+    comp_type = _resolve_compression_type(compression)
+    n_align = min(len(src_radar_times), len(results))
+
+    with open(out_mcap_path, "wb") as fout:
+        writer = RawWriter(fout, chunk_size=1024 * 1024, compression=comp_type)
+        writer.start()
+        sid_su = writer.register_schema(
+            "foxglove.SceneUpdate", "protobuf", build_file_descriptor_set(SceneUpdate).SerializeToString()
+        )
+        sid_grid = writer.register_schema(
+            "foxglove.Grid", "protobuf", build_file_descriptor_set(Grid).SerializeToString()
+        )
+        sid_pc = writer.register_schema(
+            "foxglove.PointCloud", "protobuf", build_file_descriptor_set(PointCloud).SerializeToString()
+        )
+        ch_tracks = writer.register_channel("/radar/custom_tracks", "protobuf", sid_su)
+        ch_grid = writer.register_channel("/radar/custom_occupancy_grid", "protobuf", sid_grid)
+        ch_pts = writer.register_channel("/radar/custom_point_ownership", "protobuf", sid_pc)
+
+        for idx in range(n_align):
+            t_ns = int(src_radar_times[idx])
+            res = results[idx]
+            rf_pts = session.radar_frames[idx].points
+            writer.add_message(
+                ch_tracks,
+                log_time=t_ns,
+                data=_build_custom_tracks_scene_update(res, t_ns).SerializeToString(),
+                publish_time=t_ns,
+            )
+            writer.add_message(
+                ch_pts,
+                log_time=t_ns,
+                data=_build_point_ownership_pc(rf_pts, res, t_ns, z_sign=z_sign).SerializeToString(),
+                publish_time=t_ns,
+            )
+            if res.occupancy_grid is not None and (grid_stride_frames <= 1 or idx % grid_stride_frames == 0):
+                writer.add_message(
+                    ch_grid,
+                    log_time=t_ns,
+                    data=_build_occupancy_grid_msg(res, t_ns).SerializeToString(),
+                    publish_time=t_ns,
+                )
+        writer.finish()
+    return out_mcap_path
 
 
 def export_dual_tracker_mcap(
@@ -488,36 +664,131 @@ def export_dual_tracker_mcap(
     session: AlignedSession,
     results: Sequence[PerceptionFrameResult],
     grid_stride_frames: int = 2,
+    src_radar_times: Optional[Sequence[int]] = None,
+    z_sign: float = -1.0,
+    compression: str = "zstd",
 ) -> str:
     """
-    Non-destructively copies `source_mcap_path` and chronologically injects `/radar/custom_tracks`,
+    Non-destructively copies `source_mcap_path` and injects `/radar/custom_tracks`,
     `/radar/custom_occupancy_grid`, and `/radar/custom_point_ownership` aligned to UTC log_time.
+
+    Fast-path (Zero-Copy Chunk Passthrough): copies `[0 : DataEnd]` verbatim in 8 MB blocks without
+    decompressing or re-compressing source chunks (zero 4.4M message loop, ~30x faster!), then appends
+    only the 3 new custom channels as fresh compressed chunks and rewrites the unified Summary + Footer.
     """
     from mcap.reader import make_reader
-    from mcap.writer import CompressionType, Writer as RawWriter
+    from mcap.writer import Writer as RawWriter
     from mcap_protobuf.schema import build_file_descriptor_set
-
-    os.makedirs(os.path.dirname(os.path.abspath(out_mcap_path)), exist_ok=True)
-
-    # Align custom results to exact UTC log_time of /radar/points in source MCAP
-    src_radar_times: List[int] = []
-    with open(source_mcap_path, "rb") as f:
-        r = make_reader(f)
-        for _, _, msg in r.iter_messages(topics=["/radar/points"]):
-            src_radar_times.append(int(msg.log_time))
-
-    n_align = min(len(src_radar_times), len(results))
-
     from foxglove_schemas_protobuf.Grid_pb2 import Grid
     from foxglove_schemas_protobuf.PointCloud_pb2 import PointCloud
     from foxglove_schemas_protobuf.SceneUpdate_pb2 import SceneUpdate
 
+    os.makedirs(os.path.dirname(os.path.abspath(out_mcap_path)), exist_ok=True)
+    comp_type = _resolve_compression_type(compression)
+
+    if src_radar_times is None:
+        radar_ts: List[int] = []
+        with open(source_mcap_path, "rb") as f:
+            r = make_reader(f)
+            for _, _, msg in r.iter_messages(topics=["/radar/points"]):
+                radar_ts.append(int(msg.log_time))
+    else:
+        radar_ts = [int(t) for t in src_radar_times]
+
+    n_align = min(len(radar_ts), len(results))
+
+    # --- Fast-Path: Zero-Copy Source Chunk Passthrough ---
+    with open(source_mcap_path, "rb") as fin:
+        data_end_off = _detect_data_end_offset(fin)
+        fin.seek(0)
+        reader = make_reader(fin)
+        summary = reader.get_summary()
+
+        can_fast_append = (
+            data_end_off is not None
+            and summary is not None
+            and summary.statistics is not None
+            and len(summary.chunk_indexes) > 0
+            and set(summary.schemas.keys()) == set(range(1, len(summary.schemas) + 1))
+            and set(summary.channels.keys()) == set(range(1, len(summary.channels) + 1))
+        )
+
+        if can_fast_append:
+            assert data_end_off is not None and summary is not None and summary.statistics is not None
+            t_cp0 = time.perf_counter()
+            with open(out_mcap_path, "wb") as fout:
+                # 1. Raw byte-for-byte copy of [0 : DataEnd] (preserves all source chunks/offsets/attachments!)
+                fin.seek(0)
+                remaining = data_end_off
+                buf_sz = 8 * 1024 * 1024
+                while remaining > 0:
+                    chunk_b = fin.read(min(buf_sz, remaining))
+                    if not chunk_b:
+                        break
+                    fout.write(chunk_b)
+                    remaining -= len(chunk_b)
+                t_cp = time.perf_counter() - t_cp0
+
+                # 2. Seed RawWriter directly at DataEnd with source Summary indexes & Statistics
+                writer = RawWriter(fout, chunk_size=1024 * 1024, compression=comp_type, enable_data_crcs=False)
+                writer._Writer__schemas = dict(summary.schemas)
+                writer._Writer__channels = dict(summary.channels)
+                writer._Writer__chunk_indices = list(summary.chunk_indexes)
+                writer._Writer__attachment_indexes = list(summary.attachment_indexes)
+                writer._Writer__metadata_indexes = list(summary.metadata_indexes)
+                st_copy = copy.deepcopy(summary.statistics)
+                st_copy.channel_message_counts = defaultdict(int, st_copy.channel_message_counts)
+                writer._Writer__statistics = st_copy
+
+                # 3. Register & append ONLY the 3 new custom channels
+                sid_su = writer.register_schema(
+                    "foxglove.SceneUpdate", "protobuf", build_file_descriptor_set(SceneUpdate).SerializeToString()
+                )
+                sid_grid = writer.register_schema(
+                    "foxglove.Grid", "protobuf", build_file_descriptor_set(Grid).SerializeToString()
+                )
+                sid_pc = writer.register_schema(
+                    "foxglove.PointCloud", "protobuf", build_file_descriptor_set(PointCloud).SerializeToString()
+                )
+                ch_tracks = writer.register_channel("/radar/custom_tracks", "protobuf", sid_su)
+                ch_grid = writer.register_channel("/radar/custom_occupancy_grid", "protobuf", sid_grid)
+                ch_pts = writer.register_channel("/radar/custom_point_ownership", "protobuf", sid_pc)
+
+                t_app0 = time.perf_counter()
+                for idx in range(n_align):
+                    t_ns = radar_ts[idx]
+                    res = results[idx]
+                    rf_pts = session.radar_frames[idx].points
+                    writer.add_message(
+                        ch_tracks,
+                        log_time=t_ns,
+                        data=_build_custom_tracks_scene_update(res, t_ns).SerializeToString(),
+                        publish_time=t_ns,
+                    )
+                    writer.add_message(
+                        ch_pts,
+                        log_time=t_ns,
+                        data=_build_point_ownership_pc(rf_pts, res, t_ns, z_sign=z_sign).SerializeToString(),
+                        publish_time=t_ns,
+                    )
+                    if res.occupancy_grid is not None and (grid_stride_frames <= 1 or idx % grid_stride_frames == 0):
+                        writer.add_message(
+                            ch_grid,
+                            log_time=t_ns,
+                            data=_build_occupancy_grid_msg(res, t_ns).SerializeToString(),
+                            publish_time=t_ns,
+                        )
+                writer.finish()
+                t_app = time.perf_counter() - t_app0
+            print(f"    [MCAP Fast-Passthrough] raw_copy={t_cp:.2f}s | append_custom={t_app:.2f}s ({n_align:,} radar frames)")
+            return out_mcap_path
+
+    # --- Fallback: Full Streaming Chronological Merge ---
     with open(source_mcap_path, "rb") as fin, open(out_mcap_path, "wb") as fout:
         reader = make_reader(fin)
-        writer = RawWriter(fout, compression=CompressionType.ZSTD)
+        writer = RawWriter(fout, chunk_size=1024 * 1024, compression=comp_type)
         writer.start()
 
-        # 1. Copy original schemas & channels
         schema_id_map: Dict[int, int] = {}
         channel_id_map: Dict[int, int] = {}
         summary = reader.get_summary()
@@ -532,7 +803,6 @@ def export_dual_tracker_mcap(
                 metadata=ch.metadata,
             )
 
-        # 2. Register 3 new custom tracker channels
         sid_su = writer.register_schema(
             "foxglove.SceneUpdate", "protobuf", build_file_descriptor_set(SceneUpdate).SerializeToString()
         )
@@ -547,7 +817,7 @@ def export_dual_tracker_mcap(
         ch_pts = writer.register_channel("/radar/custom_point_ownership", "protobuf", sid_pc)
 
         def _emit_frame(idx: int) -> None:
-            t_ns = src_radar_times[idx]
+            t_ns = radar_ts[idx]
             res = results[idx]
             rf_pts = session.radar_frames[idx].points
             writer.add_message(
@@ -559,10 +829,10 @@ def export_dual_tracker_mcap(
             writer.add_message(
                 ch_pts,
                 log_time=t_ns,
-                data=_build_point_ownership_pc(rf_pts, res, t_ns).SerializeToString(),
+                data=_build_point_ownership_pc(rf_pts, res, t_ns, z_sign=z_sign).SerializeToString(),
                 publish_time=t_ns,
             )
-            if res.occupancy_grid is not None and (idx % grid_stride_frames == 0):
+            if res.occupancy_grid is not None and (grid_stride_frames <= 1 or idx % grid_stride_frames == 0):
                 writer.add_message(
                     ch_grid,
                     log_time=t_ns,
@@ -570,10 +840,9 @@ def export_dual_tracker_mcap(
                     publish_time=t_ns,
                 )
 
-        # 3. Streaming chronological merge (zero full-session protobuf RAM buffering!)
         inj_i = 0
         for _, ch, msg in reader.iter_messages():
-            while inj_i < n_align and src_radar_times[inj_i] <= msg.log_time:
+            while inj_i < n_align and radar_ts[inj_i] <= msg.log_time:
                 _emit_frame(inj_i)
                 inj_i += 1
             writer.add_message(
@@ -588,7 +857,6 @@ def export_dual_tracker_mcap(
             _emit_frame(inj_i)
             inj_i += 1
 
-        # 4. Preserve attachments byte-for-byte
         for att in reader.iter_attachments():
             writer.add_attachment(
                 create_time=att.create_time,
@@ -608,7 +876,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--vision-json", type=str, default=None, help="Paired *_vision_tracks.json")
     parser.add_argument("--profile", type=str, default=None, help="Path to radar_sensor_profile.json")
     parser.add_argument("--source-mcap", type=str, default=None, help="Source MCAP for Dual-Tracker injection")
-    parser.add_argument("--export-mcap", type=str, default=None, help="Output Dual-Tracker MCAP path")
+    parser.add_argument("--export-mcap", type=str, default=None, help="Output merged Dual-Tracker MCAP path")
+    parser.add_argument("--export-overlay-mcap", type=str, default=None, help="Output lightweight custom-only overlay MCAP path (~2s)")
+    parser.add_argument("--mcap-compression", type=str, default="zstd", choices=["zstd", "lz4", "none"], help="Compression for new custom MCAP chunks")
+    parser.add_argument("--z-sign", type=float, default=None, help="Override DSP Z-axis sign (-1.0 legacy inverted DSP, +1.0 fixed DSP)")
     parser.add_argument("--out-json", type=str, default=None, help="Output benchmark scorecard JSON path")
     parser.add_argument("--max-frames", type=int, default=None, help="Optional frame cap")
     parser.add_argument("--grid-stride", type=int, default=2, help="Emit occupancy grid every K frames into MCAP")
@@ -616,21 +887,33 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     t0 = time.time()
     profile = RadarSensorProfile.from_json(args.profile) if args.profile else RadarSensorProfile.load_default()
-    print(f"[+] Loading session: {args.session}")
+    if args.z_sign is not None:
+        profile.z_sign = float(args.z_sign)
+    t_load0 = time.perf_counter()
+    print(f"[+] Loading session: {args.session} (z_sign={profile.z_sign:+.1f})")
     sess = load_raw_session(args.session, vision_json_path=args.vision_json, max_frames=args.max_frames)
-    print(f"[+] Replaying {len(sess.radar_frames):,} frames (Vision synced: {sum(i >= 0 for i in sess.radar_to_vision_idx):,})...")
+    t_load = time.perf_counter() - t_load0
+    print(f"[+] Loaded {len(sess.radar_frames):,} frames in {t_load:.1f}s (Vision synced: {sum(i >= 0 for i in sess.radar_to_vision_idx):,})")
 
     wheel_speeds: Optional[List[float]] = None
+    src_radar_times: Optional[List[int]] = None
+    t_pre = 0.0
     if args.source_mcap and os.path.isfile(args.source_mcap):
-        wheel_speeds = _load_direct_wheel_speeds_from_mcap(args.source_mcap, sess)
+        t_pre0 = time.perf_counter()
+        wheel_speeds, src_radar_times = _prescan_source_mcap(args.source_mcap, sess)
+        t_pre = time.perf_counter() - t_pre0
+        print(f"[+] Source MCAP single-pass prescan finished in {t_pre:.1f}s")
 
-    keep_stride = args.grid_stride if (args.source_mcap and args.export_mcap) else 0
+    want_export = bool((args.source_mcap and args.export_mcap) or (src_radar_times and args.export_overlay_mcap))
+    keep_stride = args.grid_stride if want_export else 0
+    t_rep0 = time.perf_counter()
     results, scorecard = replay_session(
         sess,
         profile,
         keep_grid_stride=keep_stride,
         wheel_speeds_mps=wheel_speeds,
     )
+    t_rep = time.perf_counter() - t_rep0
 
     print("\n" + "=" * 78)
     print(f" HEAD-TO-HEAD BENCHMARK: {sess.session_id} ({len(results):,} frames)")
@@ -664,7 +947,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             json.dump(scorecard, f, indent=2)
         print(f"[+] Scorecard saved: {args.out_json}")
 
+    t_exp = 0.0
     if args.source_mcap and args.export_mcap:
+        t_exp0 = time.perf_counter()
         print(f"[+] Exporting Dual-Tracker Foxglove MCAP -> {args.export_mcap} ...")
         out_p = export_dual_tracker_mcap(
             args.source_mcap,
@@ -672,10 +957,30 @@ def main(argv: Optional[List[str]] = None) -> int:
             sess,
             results,
             grid_stride_frames=args.grid_stride,
+            src_radar_times=src_radar_times,
+            z_sign=profile.z_sign,
+            compression=args.mcap_compression,
         )
-        print(f"[+] Foxglove MCAP ready: {out_p}")
+        t_exp = time.perf_counter() - t_exp0
+        print(f"[+] Foxglove MCAP ready in {t_exp:.1f}s: {out_p}")
 
-    print(f"[OK] Benchmark finished in {time.time() - t0:.1f}s")
+    if args.export_overlay_mcap and src_radar_times:
+        t_ov0 = time.perf_counter()
+        ov_p = export_overlay_mcap(
+            args.export_overlay_mcap,
+            sess,
+            results,
+            src_radar_times=src_radar_times,
+            grid_stride_frames=args.grid_stride,
+            z_sign=profile.z_sign,
+            compression=args.mcap_compression,
+        )
+        print(f"[+] Overlay MCAP ready in {time.perf_counter() - t_ov0:.1f}s: {ov_p}")
+
+    print(
+        f"[OK] Benchmark finished in {time.time() - t0:.1f}s "
+        f"(Load={t_load:.1f}s | Prescan={t_pre:.1f}s | Replay+Eval={t_rep:.1f}s | Export={t_exp:.1f}s)"
+    )
     return 0
 
 
