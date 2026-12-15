@@ -596,6 +596,204 @@ class TestRadarPerceptionCore(unittest.TestCase):
         self.assertGreaterEqual(len(pole_tracks), 1, f"Bright metallic light pole failed to track! stat={stat_conf}")
         self.assertEqual(int(last_res.point_annotations.clutter_hint[pole_idx]), CLUTTER_OBJECT)
 
+    def test_curved_wall_and_l_corner_building_classified_not_boxed(self) -> None:
+        """
+        Plan #132B regression (Image 1): an L-shaped building corner on the right (x=+4..+8, y=10..18)
+        and an angled left wall MUST be classified as CLUTTER_BUILDING / CLUTTER_GUARDRAIL and
+        NEVER spawn false amber Static Object tracks.
+        """
+        from tools.radar_perception_core.data_models import CLUTTER_BUILDING
+
+        engine = RadarPerceptionEngine(self.profile)
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+        last_res = None
+        for k in range(15):
+            # L-shaped building corner on right: facade along x=4.5..8.5 at y=10..12 + side wall x=4.5 at y=12..18
+            px, py = [], []
+            for bx in np.linspace(4.5, 8.5, 9):
+                for by in (10.0, 10.6, 11.2):
+                    px.append(float(bx))
+                    py.append(float(by))
+            for by in np.linspace(11.8, 17.8, 12):
+                px.append(4.5)
+                py.append(float(by))
+                px.append(5.2)
+                py.append(float(by))
+            n = len(px)
+            last_res = engine.process_frame(
+                np.array(px, dtype=np.float32),
+                np.array(py, dtype=np.float32),
+                np.full(n, -1.0, dtype=np.float32),
+                np.zeros(n, dtype=np.float32),
+                np.full(n, 23.0, dtype=np.float32),
+                dt_s=0.05,
+                ego_hint=hint_stop,
+                frame_number=k,
+            )
+
+        assert last_res is not None
+        assert last_res.road_corridor is not None
+        stat_conf = [t for t in last_res.confirmed_tracks if t.is_stationary]
+        self.assertEqual(len(stat_conf), 0, f"L-shaped building corner spawned false static box: {stat_conf}")
+        self.assertTrue(np.any(last_res.point_annotations.clutter_hint == CLUTTER_BUILDING))
+        bldgs = [d for d in last_res.road_corridor.detected_structures if d.label == "BUILDING"]
+        self.assertEqual(len(bldgs), 1, f"Expected 1 unified BUILDING, got {bldgs}")
+        self.assertTrue(bldgs[0].sid.startswith("B"))
+        # Also verify both Foxglove builders serialize cleanly without NoneType errors
+        from tools.radar_perception_core.replay_benchmark import (
+            _build_road_corridor_scene_update,
+            _build_sceneanalyzer_scene_update,
+        )
+        su_cor = _build_road_corridor_scene_update(last_res, 1_700_000_000_000_000_000)
+        su_scn = _build_sceneanalyzer_scene_update(last_res, 1_700_000_000_000_000_000)
+        self.assertGreater(len(su_cor.SerializeToString()), 20)
+        self.assertGreater(len(su_scn.SerializeToString()), 20)
+
+    def test_behind_wall_mirror_ghost_blocked_by_zone_prior(self) -> None:
+        """
+        Plan #132B regression: once a solid left stone wall is established at x=-3.5 (y=5..22),
+        a dynamic mirror-multipath ghost at x=-6.5 (3 m behind the wall) MUST be tagged
+        ZONE_BEYOND_STRUCTURE / MULTIPATH_MIRROR_WALL and NEVER spawn a dynamic track.
+        """
+        from tools.radar_perception_core.data_models import MULTIPATH_MIRROR_WALL, ZONE_BEYOND_STRUCTURE
+
+        engine = RadarPerceptionEngine(self.profile)
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+        last_res = None
+        for k in range(20):
+            px = [-3.5] * 18
+            py = [float(y) for y in np.linspace(5.0, 22.0, 18)]
+            pvr = [0.0] * 18
+            psnr = [24.0] * 18
+            # Dynamic ghost deep behind the solid left wall (x = -6.5) starting after wall matures
+            if k >= 6:
+                y_g = 18.0 - 6.0 * ((k - 6) * 0.05)
+                px.extend([-6.5, -6.6])
+                py.extend([y_g, y_g + 0.3])
+                pvr.extend([-6.0, -6.1])
+                psnr.extend([21.0, 20.5])
+            n = len(px)
+            last_res = engine.process_frame(
+                np.array(px, dtype=np.float32),
+                np.array(py, dtype=np.float32),
+                np.full(n, -0.8, dtype=np.float32),
+                np.array(pvr, dtype=np.float32),
+                np.array(psnr, dtype=np.float32),
+                dt_s=0.05,
+                ego_hint=hint_stop,
+                frame_number=k,
+            )
+            dyn_conf = [t for t in last_res.confirmed_tracks if not t.is_stationary]
+            self.assertEqual(len(dyn_conf), 0, f"Behind-wall ghost confirmed at frame {k}: {dyn_conf}")
+
+        assert last_res is not None
+        self.assertEqual(int(last_res.point_annotations.scene_zone[-1]), ZONE_BEYOND_STRUCTURE)
+        self.assertEqual(int(last_res.point_annotations.multipath_flag[-1]), MULTIPATH_MIRROR_WALL)
+
+    def test_intersection_gap_allows_side_alley_motorcycle_immediately(self) -> None:
+        """
+        Plan #132B regression: a left wall ends at y=16m (intersection opening). A motorcycle
+        approaching from x=-5.5, y=22..26m in the open gap MUST see ZONE_DRIVABLE_ROAD and confirm.
+        """
+        from tools.radar_perception_core.data_models import ZONE_DRIVABLE_ROAD
+
+        engine = RadarPerceptionEngine(self.profile)
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+        confirmed_moto = False
+        for k in range(18):
+            # Left wall ONLY from y=4..16m (ends before intersection at y=22m)
+            px = [-3.5] * 13
+            py = [float(y) for y in np.linspace(4.0, 16.0, 13)]
+            pvr = [0.0] * 13
+            psnr = [23.0] * 13
+            # Motorcycle moving forward/inward in the open side-street gap at y=26 -> 20m
+            t_s = k * 0.05
+            ym = 26.0 - 6.0 * t_s
+            px.extend([-5.5, -5.3])
+            py.extend([ym, ym + 0.3])
+            pvr.extend([-6.0, -5.9])
+            psnr.extend([24.0, 23.5])
+            n = len(px)
+            res = engine.process_frame(
+                np.array(px, dtype=np.float32),
+                np.array(py, dtype=np.float32),
+                np.full(n, -0.7, dtype=np.float32),
+                np.array(pvr, dtype=np.float32),
+                np.array(psnr, dtype=np.float32),
+                dt_s=0.05,
+                ego_hint=hint_stop,
+                frame_number=k,
+            )
+            self.assertEqual(int(res.point_annotations.scene_zone[-1]), ZONE_DRIVABLE_ROAD)
+            if any((not t.is_stationary) and t.y > 18.0 for t in res.confirmed_tracks):
+                confirmed_moto = True
+        self.assertTrue(confirmed_moto, "Motorcycle emerging in intersection gap was blocked!")
+
+    def test_parked_truck_on_shoulder_preserved_as_obstacle(self) -> None:
+        """
+        Plan #132B regression (Image 2 right side): a 9m parked truck encroaching into x=+1.5..+4.2m
+        MUST be protected by the Hard Inner Safety Gate (<=2.2m) and tracked as STATIC_OBSTACLE.
+        """
+        engine = RadarPerceptionEngine(self.profile)
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+        last_res = None
+        for k in range(15):
+            # 9m long x 2.7m wide truck encroaching to x=+1.5m (inside Hard Inner Safety Gate <= 2.2m!)
+            px, py = [], []
+            for tx in (1.5, 2.2, 3.0, 3.8):
+                for ty in np.linspace(12.0, 20.5, 10):
+                    px.append(float(tx))
+                    py.append(float(ty))
+            n = len(px)
+            last_res = engine.process_frame(
+                np.array(px, dtype=np.float32),
+                np.array(py, dtype=np.float32),
+                np.full(n, -1.2, dtype=np.float32),
+                np.zeros(n, dtype=np.float32),
+                np.full(n, 29.0, dtype=np.float32),
+                dt_s=0.05,
+                ego_hint=hint_stop,
+                frame_number=k,
+            )
+
+        assert last_res is not None
+        stat_conf = [t for t in last_res.confirmed_tracks if t.is_stationary]
+        truck_hits = [t for t in stat_conf if t.x > 0.5 and 10.0 <= t.y <= 22.0]
+        self.assertGreaterEqual(len(truck_hits), 1, f"Parked shoulder truck was misclassified as wall! stat={stat_conf}")
+
+    def test_thick_wall_emits_single_non_overlapping_wall_with_persistent_id(self) -> None:
+        """
+        Single-owner cell mask regression: a 1.5 m-thick left wall spanning 16 m longitudinally
+        MUST produce exactly ONE unified WALL detection (zero stacked overlapping WALL_BAND boxes)
+        and retain the exact same persistent structure ID (W1) across frames.
+        """
+        engine = RadarPerceptionEngine(self.profile)
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+        sids_seen = []
+        last_res = None
+        for k in range(15):
+            px, py = [], []
+            for wx in (-3.2, -3.7, -4.2):  # 3 adjacent 0.5 m columns (1.5 m thick wall!)
+                for wy in np.linspace(6.0, 22.0, 17):
+                    px.append(float(wx))
+                    py.append(float(wy))
+            n = len(px)
+            last_res = engine.process_frame(
+                np.array(px, dtype=np.float32),
+                np.array(py, dtype=np.float32),
+                np.full(n, -0.8, dtype=np.float32),
+                np.zeros(n, dtype=np.float32),
+                np.full(n, 23.0, dtype=np.float32),
+                dt_s=0.05,
+                ego_hint=hint_stop,
+                frame_number=k,
+            )
+            if k >= 6 and last_res.road_corridor is not None:
+                walls = [d for d in last_res.road_corridor.detected_structures if d.label == "WALL"]
+                self.assertEqual(len(walls), 1, f"Stacked overlapping walls at frame {k}: {walls}")
+                sids_seen.append(walls[0].sid)
+        self.assertTrue(len(sids_seen) >= 5 and len(set(sids_seen)) == 1, f"Wall ID flickered: {sids_seen}")
+
 
 if __name__ == "__main__":
     unittest.main()

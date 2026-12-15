@@ -33,8 +33,11 @@ from .data_models import (
     TRACK_STATE_COASTED,
     TRACK_STATE_CONFIRMED,
     TRACK_STATE_TENTATIVE,
+    ZONE_BEYOND_STRUCTURE,
+    ZONE_ROAD_BOUNDARY,
     EgoState,
     PointAnnotations,
+    RoadCorridorState,
     TrackOutput,
 )
 
@@ -381,6 +384,7 @@ class GtrackDynamicTracker:
         ego: EgoState,
         dt_s: float,
         static_promotions: Sequence[Tuple[float, float, float, float]] = (),
+        road_corridor: Optional[RoadCorridorState] = None,
     ) -> List[TrackOutput]:
         """Executes one GTRACK cycle: Predict -> Point Allocation -> IMM Update -> Polar DBSCAN Birth."""
         dt = float(np.clip(dt_s, 0.005, 0.25))
@@ -617,9 +621,15 @@ class GtrackDynamicTracker:
                     disp_rate = slot.max_world_disp_m / elapsed_s
                     # Must physically translate in world space AND match Doppler speed order-of-magnitude
                     dop_consistent = (disp_rate >= 0.24 * min(world_spd, 16.0)) or (slot.max_world_disp_m >= 1.8)
-                    min_hits_conf = 6 if (sidelobe_suspect or rate_err > 1.35) else 4
+                    on_boundary = False
+                    if road_corridor is not None:
+                        b_ix = int(math.floor((meas_x - (-30.0)) / 0.5))
+                        b_iy = int(math.floor((meas_y - 0.0) / 0.5))
+                        if 0 <= b_iy < road_corridor.zone_grid.shape[0] and 0 <= b_ix < road_corridor.zone_grid.shape[1]:
+                            on_boundary = int(road_corridor.zone_grid[b_iy, b_ix]) == ZONE_ROAD_BOUNDARY
+                    min_hits_conf = 6 if (sidelobe_suspect or rate_err > 1.35 or on_boundary) else 4
                     hits_ok = (slot.hits >= min_hits_conf) or (
-                        not sidelobe_suspect and rate_err <= 1.35 and slot.hits >= 3 and slot.max_world_disp_m >= 1.0
+                        not sidelobe_suspect and not on_boundary and rate_err <= 1.35 and slot.hits >= 3 and slot.max_world_disp_m >= 1.0
                     )
                     lat_ok = (abs(vx_w) <= 2.2) or (slot.hits >= 5 and abs(vx_w) <= 6.5 and slot.dop_cons_dur_s >= 0.25)
                     if hits_ok and lat_ok and p_exist >= 0.74 and slot.max_world_disp_m >= 0.60 and dop_consistent:
@@ -704,6 +714,16 @@ class GtrackDynamicTracker:
                 ex_snr_m = float(np.mean(annotations.excess_snr_db[g_idx]))
                 if abs(cx) > 9.0 and (g_idx.size < 2 or ex_snr_m < 0.0):
                     continue
+                # Plan #132B: Zone-aware birth gate (block births behind solid walls/buildings)
+                if road_corridor is not None:
+                    b_ix = int(math.floor((cx - (-30.0)) / 0.5))
+                    b_iy = int(math.floor((cy - 0.0) / 0.5))
+                    if 0 <= b_iy < road_corridor.zone_grid.shape[0] and 0 <= b_ix < road_corridor.zone_grid.shape[1]:
+                        z_here = int(road_corridor.zone_grid[b_iy, b_ix])
+                        if z_here == ZONE_BEYOND_STRUCTURE:
+                            continue
+                        if z_here == ZONE_ROAD_BOUNDARY and g_idx.size < 2 and ex_snr_m < 1.5:
+                            continue
 
                 # Proximity suppression against existing active tracks
                 too_close = False

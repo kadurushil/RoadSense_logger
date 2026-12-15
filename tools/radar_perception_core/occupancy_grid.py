@@ -26,7 +26,9 @@ from typing import Dict, List, Tuple
 import numpy as np
 
 from .profile import RadarSensorProfile
+from .road_corridor import SceneStructureAnalyzer
 from .data_models import (
+    CLUTTER_BUILDING,
     CLUTTER_FOLIAGE,
     CLUTTER_GUARDRAIL,
     CLUTTER_NOISE,
@@ -37,9 +39,11 @@ from .data_models import (
     MULTIPATH_NONE,
     STATIC_TID_START,
     TRACK_STATE_CONFIRMED,
+    ZONE_BEYOND_STRUCTURE,
     EgoState,
     OccupancyGridSnapshot,
     PointAnnotations,
+    RoadCorridorState,
     TrackOutput,
 )
 
@@ -90,6 +94,9 @@ class StaticOccupancyGrid:
         self._next_static_tid: int = STATIC_TID_START
         self.left_guardrail_x: float = float("nan")
         self.right_guardrail_x: float = float("nan")
+        self.structure_analyzer = SceneStructureAnalyzer(
+            x_min=self.X_MIN, y_min=self.Y_MIN, cell_size=self.CELL_SIZE, nx=self.NX, ny=self.NY
+        )
 
     def _bind_grid_views(self) -> None:
         self.log_odds = self._grid[0]
@@ -107,6 +114,11 @@ class StaticOccupancyGrid:
         self._next_static_tid = STATIC_TID_START
         self.left_guardrail_x = float("nan")
         self.right_guardrail_x = float("nan")
+        self.structure_analyzer.reset()
+
+    def get_warped_zone_grid(self, ego: EgoState) -> np.ndarray:
+        """Returns previous frame's 160x120 BEV structural zone grid warped into current sensor frame."""
+        return self.structure_analyzer.get_warped_zone_grid(ego)
 
     def get_mature_static_mask(self) -> np.ndarray:
         """Returns a 1-cell dilated boolean mask of confirmed static cells for BPM & leakage gating."""
@@ -166,7 +178,7 @@ class StaticOccupancyGrid:
         ego: EgoState,
         dt_s: float,
         build_snapshot: bool = True,
-    ) -> Tuple[List[TrackOutput], Optional[OccupancyGridSnapshot], List[Tuple[float, float, float, float]]]:
+    ) -> Tuple[List[TrackOutput], Optional[OccupancyGridSnapshot], List[Tuple[float, float, float, float]], RoadCorridorState]:
         """
         Updates the 2D static occupancy grid with static non-multipath points and extracts:
           1. World-anchored StaticObject TrackOutputs (IDs 10001+)
@@ -288,40 +300,15 @@ class StaticOccupancyGrid:
         self.cell_class[foliage_mask] = CLUTTER_FOLIAGE
         self.cell_class[obstacle_cand_mask] = CLUTTER_OBJECT
 
-        # 4B. Continuous Longitudinal Wall / Concrete Divider Detector (handles 1.5-3 m specular gaps!)
-        # Radar returns discrete specular points along continuous roadside concrete walls & curbs.
-        # Any lateral band (|x| >= 1.6 m, +-1 cell = 1.5 m wide) with >= 4 occupied cells spanning
-        # >= 6.5 m longitudinally is a continuous wall/guardrail, NOT 6 separate static vehicles!
-        left_walls: List[float] = []
-        right_walls: List[float] = []
-        col_counts = np.sum(obstacle_cand_mask, axis=0)
-        wall_mask = np.zeros((self.NY, self.NX), dtype=bool)
-        for ix in range(1, self.NX - 1):
-            cx_band = self.X_MIN + (ix + 0.5) * self.CELL_SIZE
-            if abs(cx_band) < 1.6 or abs(cx_band) > 15.0:
-                continue
-            band_cnt = int(col_counts[ix - 1] + col_counts[ix] + col_counts[ix + 1])
-            if band_cnt < 4:
-                continue
-            ys_hit = np.flatnonzero(np.any(obstacle_cand_mask[:, ix - 1 : ix + 2], axis=1))
-            if ys_hit.size >= 4:
-                span_y_band = float(ys_hit[-1] - ys_hit[0]) * self.CELL_SIZE
-                # Confirm it's a distributed wall (not one compact truck) via >= 6.5 m span
-                if span_y_band >= 6.5:
-                    wall_mask[:, ix - 1 : ix + 2] |= obstacle_cand_mask[:, ix - 1 : ix + 2]
-                    if cx_band < 0.0:
-                        left_walls.append(cx_band)
-                    else:
-                        right_walls.append(cx_band)
-
-        # Preserve genuine isolated high-RCS metallic light poles (e.g. +5.5 dB excess SNR -> ~28-33 dB)
-        # next to median barriers, without fragmenting distributed concrete guardrails.
-        bright_pole_exempt = obstacle_cand_mask & (self.snr_mean >= 5.5) & (self.log_odds >= 5.0)
-        wall_mask = wall_mask & (~bright_pole_exempt)
-
-        if np.any(wall_mask):
-            self.cell_class[wall_mask] = CLUTTER_GUARDRAIL
-            obstacle_cand_mask = obstacle_cand_mask & (~wall_mask)
+        # 4B. Plan #132B: Structural Scene Analysis (Curved Walls, Building Corners & Dynamic Road Corridor)
+        obstacle_cand_mask, road_corridor, left_walls, right_walls = self.structure_analyzer.analyze(
+            obstacle_cand_mask=obstacle_cand_mask,
+            log_odds=self.log_odds,
+            hits=self.hits,
+            snr_mean=self.snr_mean,
+            cell_class=self.cell_class,
+            ego=ego,
+        )
 
         # 5. Fast Gap-Bridging CCL over remaining obstacle candidate cells
         # Connects +-2 cells (+-1.0 m) longitudinally and +-1 cell (+-0.5 m) laterally so a
@@ -378,12 +365,21 @@ class StaticOccupancyGrid:
                     right_walls.append(cx_m)
                 continue
 
-            # Keep full roadside infrastructure in the Occupancy Grid, but only promote
-            # road-corridor + shoulder clusters with strong evidence into discrete Static Objects
-            # (prevents distant compound walls/buildings at |x|>6.5m from flooding object tracks).
+            # Two-Tier Gate (Plan #132B):
+            # 1) Hard Inner Safety Gate (<= 2.2m from ego centerline): ALWAYS kept as road obstacle!
+            # 2) Soft Dynamic Road-Boundary Gate: drop clusters sitting in ZONE_BEYOND_STRUCTURE
+            #    (behind a confirmed solid wall/building) or beyond +-7.5m on open roads.
             max_lo = float(np.max(ws_c))
-            if abs(cx_m) > 6.5 or max_lo < 2.6:
+            if max_lo < 2.6:
                 continue
+            b_idx = int(np.clip(round(cy_m) - 1, 0, len(road_corridor.x_center_m) - 1))
+            xc_here = float(road_corridor.x_center_m[b_idx])
+            min_d_c = float(np.min(np.abs(xs_c - xc_here)))
+            if min_d_c > self.structure_analyzer.HARD_INNER_GATE_M:
+                c_iy = int(np.clip(math.floor((cy_m - self.Y_MIN) / self.CELL_SIZE), 0, self.NY - 1))
+                c_ix = int(np.clip(math.floor((cx_m - self.X_MIN) / self.CELL_SIZE), 0, self.NX - 1))
+                if int(road_corridor.zone_grid[c_iy, c_ix]) == ZONE_BEYOND_STRUCTURE or abs(cx_m - xc_here) > 7.5:
+                    continue
 
             # Filter isolated single-cell weak specks
             if len(comp) == 1 and mean_ex_snr < -1.5:
@@ -499,10 +495,10 @@ class StaticOccupancyGrid:
                 g_ix = int(math.floor((st.x - self.X_MIN) / self.CELL_SIZE))
                 g_iy = int(math.floor((st.y - self.Y_MIN) / self.CELL_SIZE))
                 in_b = (0 <= g_ix < self.NX) and (0 <= g_iy < self.NY)
-                reclassified_clutter = in_b and int(self.cell_class[g_iy, g_ix]) in (
-                    CLUTTER_FOLIAGE,
-                    CLUTTER_OVERHEAD_SIGN,
-                    CLUTTER_GUARDRAIL,
+                reclassified_clutter = in_b and (
+                    int(self.cell_class[g_iy, g_ix])
+                    in (CLUTTER_FOLIAGE, CLUTTER_OVERHEAD_SIGN, CLUTTER_GUARDRAIL, CLUTTER_BUILDING)
+                    or int(road_corridor.zone_grid[g_iy, g_ix]) == ZONE_BEYOND_STRUCTURE
                 )
                 max_miss = 8 if st.hits >= 4 else 2
                 if (not reclassified_clutter) and st.misses <= max_miss and (abs(st.x) <= 7.5) and (1.0 <= st.y <= self.Y_MAX):
@@ -563,10 +559,10 @@ class StaticOccupancyGrid:
 
         self._static_tracks = surviving
 
-        # Write cell-level clutter hints (FOLIAGE, OVERHEAD_SIGN, GUARDRAIL) back to unassigned static points
+        # Write cell-level clutter hints (FOLIAGE, OVERHEAD_SIGN, GUARDRAIL, BUILDING) back to unassigned static points
         for (iy, ix), p_list in pt_cell_map.items():
             cc = int(self.cell_class[iy, ix])
-            if cc in (CLUTTER_FOLIAGE, CLUTTER_OVERHEAD_SIGN, CLUTTER_GUARDRAIL):
+            if cc in (CLUTTER_FOLIAGE, CLUTTER_OVERHEAD_SIGN, CLUTTER_GUARDRAIL, CLUTTER_BUILDING):
                 for p_i in p_list:
                     if annotations.assigned_track_id[p_i] < 0:
                         annotations.clutter_hint[p_i] = cc
@@ -586,4 +582,4 @@ class StaticOccupancyGrid:
                 left_guardrail_x=self.left_guardrail_x,
                 right_guardrail_x=self.right_guardrail_x,
             )
-        return active_outputs, snap, promotions
+        return active_outputs, snap, promotions, road_corridor

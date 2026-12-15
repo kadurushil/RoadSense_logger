@@ -38,6 +38,12 @@ CLUTTER_OVERHEAD_SIGN = 2
 CLUTTER_GUARDRAIL = 3
 CLUTTER_MULTIPATH = 4
 CLUTTER_NOISE = 5
+CLUTTER_BUILDING = 6
+
+# BEV Scene Zone IDs (per-cell in RoadCorridorState & per-point in PointAnnotations)
+ZONE_DRIVABLE_ROAD = 0     # Open free-space corridor ahead of ego
+ZONE_ROAD_BOUNDARY = 1     # On a confirmed wall / guardrail / building facade
+ZONE_BEYOND_STRUCTURE = 2  # Physically behind a confirmed solid wall or building
 
 # Track lifecycle states (aligned with RoadSense RadarTrack.kt)
 TRACK_STATE_FREE = 0
@@ -95,6 +101,7 @@ class PointAnnotations:
     multipath_flag: np.ndarray     # uint8 (N,)
     assigned_track_id: np.ndarray  # int32 (N,) -1 if unassigned, 1..9999 dynamic, 10001+ static
     clutter_hint: np.ndarray       # uint8 (N,)
+    scene_zone: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.uint8))  # uint8 (N,): ZONE_* codes
 
 
 @dataclass(frozen=True)
@@ -143,6 +150,37 @@ class OccupancyGridSnapshot:
     right_guardrail_x: float     # NaN if not detected
 
 
+@dataclass(frozen=True)
+class SceneStructureDetection:
+    """Single classified BEV structure from SceneStructureAnalyzer for /radar/sceneanalyzer."""
+
+    label: str              # "BUILDING" | "WALL" | "HARD_GUARD" | "ROAD_OBJECT" | "POLE_EXEMPT"
+    cx_m: float             # centroid x (Radar ISO +right)
+    cy_m: float             # centroid y (Radar ISO +fwd)
+    l_maj_m: float          # PCA major axis extent (m)
+    l_min_m: float          # PCA minor axis extent (m)
+    angle_rad: float        # PCA major axis angle in Radar ISO (+X toward +Y)
+    area_m2: float          # occupied grid area (m^2)
+    eig_ratio: float        # elongation l1 / l2
+    min_d_center_m: float   # minimum lateral distance to curved ego centerline (m)
+    sid: str = ""           # persistent structure ID (e.g. "B1", "W1") for zero-flicker Foxglove labels
+
+
+@dataclass
+class RoadCorridorState:
+    """Dynamic free-space road corridor & structural scene prior extracted from StaticOccupancyGrid."""
+
+    y_bins_m: np.ndarray              # float32 (60,) longitudinal centers 1.0..60.0 m
+    x_center_m: np.ndarray            # float32 (60,) curvature-predicted ego centerline
+    x_left_wall_m: np.ndarray         # float32 (60,) left boundary (NaN if open)
+    x_right_wall_m: np.ndarray        # float32 (60,) right boundary (NaN if open)
+    left_solid_mask: np.ndarray       # bool (60,) True where backed by confirmed wall/building
+    right_solid_mask: np.ndarray      # bool (60,) True where backed by confirmed wall/building
+    zone_grid: np.ndarray             # uint8 (160, 120): ZONE_DRIVABLE_ROAD / BOUNDARY / BEYOND
+    structure_polylines: List[Tuple[str, List[Tuple[float, float]]]] = field(default_factory=list)
+    detected_structures: List[SceneStructureDetection] = field(default_factory=list)
+
+
 @dataclass
 class PerceptionFrameResult:
     """Complete immutable per-frame output of RadarPerceptionEngine."""
@@ -153,6 +191,7 @@ class PerceptionFrameResult:
     point_annotations: PointAnnotations
     tracks: List[TrackOutput] = field(default_factory=list)
     occupancy_grid: OccupancyGridSnapshot | None = None
+    road_corridor: RoadCorridorState | None = None
     proc_time_ms: float = 0.0
 
     @property

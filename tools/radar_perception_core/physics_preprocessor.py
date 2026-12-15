@@ -34,6 +34,9 @@ from .data_models import (
     MULTIPATH_PARALLEL_WALL_BOUNCE,
     MULTIPATH_SIDELOBE,
     MULTIPATH_WAKE,
+    ZONE_BEYOND_STRUCTURE,
+    ZONE_DRIVABLE_ROAD,
+    ZONE_ROAD_BOUNDARY,
     EgoState,
     PointAnnotations,
 )
@@ -56,6 +59,7 @@ class PointPhysicsPreprocessor:
         left_guardrail_x: float = float("nan"),
         right_guardrail_x: float = float("nan"),
         static_occ_prior: Optional[np.ndarray] = None,
+        zone_grid_prior: Optional[np.ndarray] = None,
         grid_x_min: float = -30.0,
         grid_y_min: float = 0.0,
         grid_cell_size: float = 0.5,
@@ -72,6 +76,7 @@ class PointPhysicsPreprocessor:
                 multipath_flag=np.empty(0, dtype=np.uint8),
                 assigned_track_id=np.empty(0, dtype=np.int32),
                 clutter_hint=np.empty(0, dtype=np.uint8),
+                scene_zone=np.empty(0, dtype=np.uint8),
             )
 
         x = xr.astype(np.float64)
@@ -120,10 +125,11 @@ class PointPhysicsPreprocessor:
         # When a point lands on an already-confirmed static occupancy cell, require a solid breakout
         # velocity (> 2.55 m/s) or demote BPM folds / Doppler FFT leakage cleanly back to static.
         on_static_wall = np.zeros(n, dtype=bool)
+        scene_zone = np.full(n, ZONE_DRIVABLE_ROAD, dtype=np.uint8)
+        g_ix = np.floor((x - grid_x_min) / grid_cell_size).astype(np.int32)
+        g_iy = np.floor((y - grid_y_min) / grid_cell_size).astype(np.int32)
         if static_occ_prior is not None and n > 0:
             ny_g, nx_g = static_occ_prior.shape
-            g_ix = np.floor((x - grid_x_min) / grid_cell_size).astype(np.int32)
-            g_iy = np.floor((y - grid_y_min) / grid_cell_size).astype(np.int32)
             in_g = (g_ix >= 0) & (g_ix < nx_g) & (g_iy >= 0) & (g_iy < ny_g)
             if np.any(in_g):
                 on_static_wall[in_g] = static_occ_prior[g_iy[in_g], g_ix[in_g]]
@@ -137,6 +143,17 @@ class PointPhysicsPreprocessor:
                 | (ego.is_standstill & (abs_wvr >= 7.0))
             )
             motion[wall_demote] = MOTION_STATIC
+
+        # Plan #132B: Structural Zone Prior (warped 50ms BEV corridor & wall/building zones)
+        if zone_grid_prior is not None and n > 0:
+            ny_z, nx_z = zone_grid_prior.shape
+            in_z = (g_ix >= 0) & (g_ix < nx_z) & (g_iy >= 0) & (g_iy < ny_z)
+            if np.any(in_z):
+                scene_zone[in_z] = zone_grid_prior[g_iy[in_z], g_ix[in_z]]
+            # Facade Breakout Guard: points sitting directly on a confirmed wall/building facade
+            # require stronger radial velocity (> 2.2 m/s) to break out as dynamic.
+            facade_demote = (scene_zone == ZONE_ROAD_BOUNDARY) & (motion == MOTION_DYNAMIC) & (abs_wvr <= 2.20)
+            motion[facade_demote] = MOTION_STATIC
 
         # Upgrade 2: Cluster-Level Static Veto (beats bright parked-car Doppler FFT leakage!)
         # Strong stationary metallic cars (~25-35 dB) smear across +-2..3 Doppler bins at the exact
@@ -291,6 +308,15 @@ class PointPhysicsPreprocessor:
                         adj_wall |= in_wall_nbr >= 2
                 mp_flag[near_wall_band & adj_wall] = MULTIPATH_PARALLEL_WALL_BOUNCE
 
+        # 6) Plan #132B: Behind-Wall / Behind-Building Dynamic Multipath Suppression
+        # Real vehicles cannot physically travel behind a confirmed solid concrete wall or building.
+        behind_dyn = (
+            (mp_flag == MULTIPATH_NONE)
+            & (motion == MOTION_DYNAMIC)
+            & (scene_zone == ZONE_BEYOND_STRUCTURE)
+        )
+        mp_flag[behind_dyn] = MULTIPATH_MIRROR_WALL
+
         clutter[mp_flag != MULTIPATH_NONE] = CLUTTER_MULTIPATH
 
         return PointAnnotations(
@@ -303,4 +329,5 @@ class PointPhysicsPreprocessor:
             multipath_flag=mp_flag,
             assigned_track_id=np.full(n, -1, dtype=np.int32),
             clutter_hint=clutter,
+            scene_zone=scene_zone,
         )

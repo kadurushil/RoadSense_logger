@@ -7,6 +7,7 @@ with zero UI/Android/Foxglove coupling.
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Optional
 
@@ -17,7 +18,7 @@ from .gtrack_dynamic_tracker import GtrackDynamicTracker
 from .occupancy_grid import StaticOccupancyGrid
 from .physics_preprocessor import PointPhysicsPreprocessor
 from .profile import RadarSensorProfile
-from .data_models import EgoHint, PerceptionFrameResult
+from .data_models import EgoHint, PerceptionFrameResult, TRACK_STATE_CONFIRMED
 
 
 class RadarPerceptionEngine:
@@ -71,6 +72,7 @@ class RadarPerceptionEngine:
 
         # Stage 1: Physics Preprocessor & Non-Destructive Geometric Multipath Tagger
         static_prior = self.occupancy_grid.get_mature_static_mask()
+        zone_prior = self.occupancy_grid.get_warped_zone_grid(ego)
         annotations = self.preprocessor.process(
             xr=xr,
             yr=yr,
@@ -81,13 +83,14 @@ class RadarPerceptionEngine:
             left_guardrail_x=self.occupancy_grid.left_guardrail_x,
             right_guardrail_x=self.occupancy_grid.right_guardrail_x,
             static_occ_prior=static_prior,
+            zone_grid_prior=zone_prior,
             grid_x_min=self.occupancy_grid.X_MIN,
             grid_y_min=self.occupancy_grid.Y_MIN,
             grid_cell_size=self.occupancy_grid.CELL_SIZE,
         )
 
-        # Stage 2A: Ego-Compensated 2D Static Occupancy Grid + World-Anchored Static Objects
-        static_tracks, grid_snap, promotions = self.occupancy_grid.update(
+        # Stage 2A: Ego-Compensated 2D Static Occupancy Grid + Structural Road Corridor
+        static_tracks, grid_snap, promotions, road_corridor = self.occupancy_grid.update(
             xr=xr,
             yr=yr,
             zr=zr_up,
@@ -107,7 +110,24 @@ class RadarPerceptionEngine:
             ego=ego,
             dt_s=dt_s,
             static_promotions=promotions,
+            road_corridor=road_corridor,
         )
+
+        # Cross-path mutual exclusion: suppress stale static S* tracks sitting directly under
+        # a mature confirmed moving dynamic D* track (prevents stacked cyan + amber boxes on one vehicle).
+        mature_dyn = [
+            d
+            for d in dynamic_tracks
+            if d.state == TRACK_STATE_CONFIRMED
+            and d.hits >= 5
+            and math.hypot(d.vx + ego.vx_right_mps, d.vy + ego.vy_fwd_mps) >= 2.0
+        ]
+        if mature_dyn and static_tracks:
+            static_tracks = [
+                st
+                for st in static_tracks
+                if all(math.hypot(st.x - d.x, st.y - d.y) >= 1.5 for d in mature_dyn)
+            ]
 
         all_tracks = dynamic_tracks + static_tracks
         proc_ms = (time.perf_counter() - t0) * 1000.0
@@ -119,5 +139,6 @@ class RadarPerceptionEngine:
             point_annotations=annotations,
             tracks=all_tracks,
             occupancy_grid=grid_snap,
+            road_corridor=road_corridor,
             proc_time_ms=proc_ms,
         )
