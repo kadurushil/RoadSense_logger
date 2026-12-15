@@ -1,0 +1,160 @@
+"""
+Canonical data contracts for tools/radar_perception_core (Plan #132, Phase 2).
+
+Coordinate Frame (Single-Source Radar ISO Convention):
+  +x : Right lateral offset (meters)
+  +y : Forward longitudinal range (meters)
+  +z : Upward elevation above radar plane (meters)
+  azimuth = atan2(x, y) in radians (positive = right)
+  doppler < 0 approaching, > 0 receding (m/s)
+  yaw_rate > 0 counter-clockwise (left turn) in standard ISO z-up right-handed frame
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import List, Tuple
+
+import numpy as np
+
+# Point motion classes
+MOTION_STATIC = 0
+MOTION_DYNAMIC = 1
+MOTION_JITTER_AMBIGUOUS = 2
+
+# Multipath / DSP artifact flags
+MULTIPATH_NONE = 0
+MULTIPATH_SIDELOBE = 1
+MULTIPATH_DOUBLE_BOUNCE = 2
+MULTIPATH_WAKE = 3
+MULTIPATH_MIRROR_WALL = 4
+MULTIPATH_BPM_GHOST = 5
+MULTIPATH_PARALLEL_WALL_BOUNCE = 6
+
+# Semantic clutter hints (shared by point annotations and occupancy grid cells)
+CLUTTER_OBJECT = 0
+CLUTTER_FOLIAGE = 1
+CLUTTER_OVERHEAD_SIGN = 2
+CLUTTER_GUARDRAIL = 3
+CLUTTER_MULTIPATH = 4
+CLUTTER_NOISE = 5
+
+# Track lifecycle states (aligned with RoadSense RadarTrack.kt)
+TRACK_STATE_FREE = 0
+TRACK_STATE_TENTATIVE = 1
+TRACK_STATE_CONFIRMED = 3
+TRACK_STATE_COASTED = 4
+TRACK_STATE_DEAD = 5
+
+# Track ID namespaces
+DYNAMIC_TID_START = 1
+STATIC_TID_START = 10001
+
+
+@dataclass(frozen=True)
+class EgoHint:
+    """Optional external ego-motion assist (degrades gracefully to pure radar RANSAC when omitted)."""
+
+    can_valid: bool = False
+    can_speed_mps: float = float("nan")
+    can_yaw_rate_radps: float = float("nan")
+    can_imu_stuck: bool = False
+    phone_yaw_rate_radps: float = float("nan")
+    phone_gyro_norm_radps: float = float("nan")
+    gnss_speed_mps: float = float("nan")
+    # Direct VCU CAN wheel speed (/can/VCU_Vehicle_Info3 or Info1), bypassing radar TLV5 echo & IIR lag.
+    # Positive in both forward & reverse; EgoMotionEstimator resolves sign via Radar RANSAC when reversing.
+    wheel_speed_mps: float = float("nan")
+
+
+@dataclass(frozen=True)
+class EgoState:
+    """Estimated ego kinematics and exact frame-to-frame sensor displacement for warping & ML stacking."""
+
+    vx_right_mps: float
+    vy_fwd_mps: float
+    yaw_rate_radps: float
+    is_standstill: bool
+    source_tier: str  # "can_gyro" | "imu_ransac" | "pure_radar" | "zupt_locked"
+    delta_x_m: float
+    delta_y_m: float
+    delta_yaw_rad: float
+    ransac_inlier_ratio: float
+
+
+@dataclass
+class PointAnnotations:
+    """Per-point physics annotations & object ownership aligned 1:1 with input TLV 1 point array."""
+
+    range_m: np.ndarray            # float32 (N,)
+    azimuth_rad: np.ndarray        # float32 (N,)
+    world_vr_mps: np.ndarray       # float32 (N,)
+    excess_snr_db: np.ndarray      # float32 (N,)
+    z_trust_weight: np.ndarray     # float32 (N,)
+    motion_class: np.ndarray       # uint8 (N,)
+    multipath_flag: np.ndarray     # uint8 (N,)
+    assigned_track_id: np.ndarray  # int32 (N,) -1 if unassigned, 1..9999 dynamic, 10001+ static
+    clutter_hint: np.ndarray       # uint8 (N,)
+
+
+@dataclass(frozen=True)
+class TrackOutput:
+    """Unified Dynamic (IDs 1..9999) and Static (IDs 10001+) tracked object output."""
+
+    tid: int
+    x: float
+    y: float
+    vx: float
+    vy: float
+    ax: float
+    ay: float
+    major_size: float
+    minor_size: float
+    orientation_deg: float
+    state: int              # 1=TENTATIVE, 3=CONFIRMED, 4=COASTED
+    is_stationary: bool
+    existence_prob: float   # [0..1]
+    confidence_pct: int     # [0..100]
+    num_points: int
+    excess_snr_mean: float
+    class_hint: str         # "VEHICLE" | "VRU" | "STATIC_OBSTACLE" | "UNKNOWN"
+    age_frames: int
+    hits: int
+    misses: int
+    point_indices: Tuple[int, ...] = ()
+
+    @property
+    def is_confirmed_or_coasted(self) -> bool:
+        return self.state in (TRACK_STATE_CONFIRMED, TRACK_STATE_COASTED)
+
+
+@dataclass
+class OccupancyGridSnapshot:
+    """Compact 2D static occupancy grid snapshot (120 cols x 160 rows @ 0.5 m)."""
+
+    x_min_m: float
+    y_min_m: float
+    cell_size_m: float
+    nx: int
+    ny: int
+    occ_prob: np.ndarray         # float32 (ny, nx) in [0..1]
+    cell_class: np.ndarray       # uint8 (ny, nx): CLUTTER_* codes
+    left_guardrail_x: float      # NaN if not detected
+    right_guardrail_x: float     # NaN if not detected
+
+
+@dataclass
+class PerceptionFrameResult:
+    """Complete immutable per-frame output of RadarPerceptionEngine."""
+
+    frame_number: int
+    mono_ns: int
+    ego_state: EgoState
+    point_annotations: PointAnnotations
+    tracks: List[TrackOutput] = field(default_factory=list)
+    occupancy_grid: OccupancyGridSnapshot | None = None
+    proc_time_ms: float = 0.0
+
+    @property
+    def confirmed_tracks(self) -> List[TrackOutput]:
+        return [t for t in self.tracks if t.is_confirmed_or_coasted]

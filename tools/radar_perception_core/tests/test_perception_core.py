@@ -1,0 +1,601 @@
+"""
+Unit & synthetic physics scenario test suite for tools/radar_perception_core (Plan #132, Phase 2).
+
+Covers:
+  1. Profile Excess SNR flatness (-3.1 dB/dec) & Z-trust decay.
+  2. Tiered Ego-Motion (CAN, IMU+RANSAC, Pure Radar) & Grade-Safe ZUPT standstill lock.
+  3. Non-destructive Geometric Multipath Tagger (preserves equal-strength cars in same 2m Y-row,
+     flags -14 dB sidelobe, 2R/2vr double-bounce, and mirror-wall ghosts).
+  4. Static Occupancy Grid: zero-drift standstill parked car, moving ego-warp tracking,
+     overhead gantry suppression (<12m Z), foliage suppression, and cross-cell VRU promotion.
+  5. GTRACK Dynamic Tracker: 1-point far-field retention (4 pts -> 1 pt for 15 frames with 0 drops!),
+     no merge on two closely passing cars, and standstill +-1-bin jitter rejection via displacement guard.
+  6. End-to-end RadarPerceptionEngine contract & per-point ownership consistency.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import sys
+import unittest
+
+import numpy as np
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from tools.radar_perception_core import (
+    CLUTTER_FOLIAGE,
+    CLUTTER_OBJECT,
+    CLUTTER_OVERHEAD_SIGN,
+    MOTION_DYNAMIC,
+    MOTION_STATIC,
+    MULTIPATH_DOUBLE_BOUNCE,
+    MULTIPATH_MIRROR_WALL,
+    MULTIPATH_NONE,
+    MULTIPATH_SIDELOBE,
+    EgoHint,
+    RadarPerceptionEngine,
+    RadarSensorProfile,
+)
+from tools.radar_perception_core.ego_motion import EgoMotionEstimator
+from tools.radar_perception_core.physics_preprocessor import PointPhysicsPreprocessor
+
+
+class TestRadarPerceptionCore(unittest.TestCase):
+    def setUp(self) -> None:
+        self.profile = RadarSensorProfile()
+
+    def test_profile_excess_snr_flatness_and_z_trust(self) -> None:
+        # Target obeying empirical -3.1 dB/dec boresight slope should yield ~0 dB excess SNR at 10m and 60m
+        r = np.array([10.0, 60.0])
+        az = np.array([0.0, 0.0])
+        snr = self.profile.cfar_snr_ref_db + self.profile.cfar_snr_slope_db_per_dec * np.log10(r / 10.0)
+        ex = self.profile.compute_excess_snr_db(snr, r, az)
+        self.assertAlmostEqual(float(ex[0]), 0.0, places=3)
+        self.assertAlmostEqual(float(ex[1]), 0.0, places=3)
+
+        # Z-trust weight strong at 5m, zero beyond 20m
+        zw = self.profile.compute_z_trust_weight(np.array([5.0, 30.0]))
+        self.assertGreater(float(zw[0]), 0.75)
+        self.assertEqual(float(zw[1]), 0.0)
+
+    def test_ego_motion_ransac_and_zupt_lock(self) -> None:
+        ego_est = EgoMotionEstimator(self.profile)
+        rng = np.random.default_rng(132)
+        # Moving at 12.0 m/s forward, NO CAN input -> pure radar RANSAC should lock within 0.25 m/s
+        az = rng.uniform(-0.85, 0.85, size=50)
+        rr = rng.uniform(5.0, 50.0, size=50)
+        xr = rr * np.sin(az)
+        yr = rr * np.cos(az)
+        vr = -12.0 * np.cos(az) + rng.normal(0.0, 0.12, size=50)
+        for _ in range(8):
+            st = ego_est.update(xr, yr, vr, dt_s=0.05, ego_hint=None)
+        self.assertFalse(st.is_standstill)
+        self.assertEqual(st.source_tier, "pure_radar")
+        self.assertAlmostEqual(st.vy_fwd_mps, 12.0, delta=0.30)
+
+        # Stop for 4 frames with CAN speed = 0 -> ZUPT locks with strictly zero deltas
+        vr_stop = rng.normal(0.0, 0.12, size=50)
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+        for _ in range(4):
+            st = ego_est.update(xr, yr, vr_stop, dt_s=0.05, ego_hint=hint_stop)
+        self.assertTrue(st.is_standstill)
+        self.assertEqual(st.source_tier, "zupt_locked")
+        self.assertEqual(st.delta_y_m, 0.0)
+        self.assertEqual(st.delta_yaw_rad, 0.0)
+
+    def test_geometric_multipath_preserves_equal_cars_and_tags_ghosts(self) -> None:
+        prep = PointPhysicsPreprocessor(self.profile)
+        ego_est = EgoMotionEstimator(self.profile)
+        hint = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+        for _ in range(3):
+            ego = ego_est.update(np.zeros(6), np.full(6, 15.0), np.zeros(6), 0.05, hint)
+
+        # Points:
+        # 0: Real Car A at (-2.0, 20.0), vr=-4.0, snr=28 dB
+        # 1: Real Car B at (+2.5, 20.1), vr=-4.1, snr=26 dB (same 2m Y-row, equal strength -> MUST NOT BE FLAGGED!)
+        # 2: Sidelobe ghost of Car A at (+8.0, 18.5) -> same range ~20.1m, same vr=-4.0, snr=14 dB (dSNR=14 dB -> SIDELOBE!)
+        # 3: Double-bounce ghost of Car A at (-4.0, 40.0), vr=-8.0, snr=16 dB (-> DOUBLE_BOUNCE!)
+        # 4: Mirror-wall ghost outside right wall (wall_x=+4.0 -> mirror of Car B at x=5.5, y=20.1, vr=-4.1, snr=18 dB)
+        xr = np.array([-2.0, 2.5, 8.0, -4.0, 5.5], dtype=np.float32)
+        yr = np.array([20.0, 20.1, 18.5, 40.0, 20.1], dtype=np.float32)
+        zr = np.zeros(5, dtype=np.float32)
+        vr = np.array([-4.0, -4.1, -4.0, -8.0, -4.1], dtype=np.float32)
+        snr = np.array([28.0, 26.0, 14.0, 16.0, 18.0], dtype=np.float32)
+
+        ann = prep.process(xr, yr, zr, vr, snr, ego, left_guardrail_x=float("nan"), right_guardrail_x=4.0)
+        self.assertEqual(int(ann.multipath_flag[0]), MULTIPATH_NONE)
+        self.assertEqual(int(ann.multipath_flag[1]), MULTIPATH_NONE)
+        self.assertEqual(int(ann.multipath_flag[2]), MULTIPATH_SIDELOBE)
+        self.assertEqual(int(ann.multipath_flag[3]), MULTIPATH_DOUBLE_BOUNCE)
+        self.assertEqual(int(ann.multipath_flag[4]), MULTIPATH_MIRROR_WALL)
+
+    def test_static_grid_standstill_overhead_foliage_and_promotion(self) -> None:
+        engine = RadarPerceptionEngine(self.profile)
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+
+        # Simulate 25 standstill frames containing:
+        # - Parked Car at (x=0.0, y=18.0, z=0.4, snr=26 dB, 3 points) -> MUST become stable static object!
+        # - Overhead Sign at (x=0.0, y=9.0, z=3.4, snr=25 dB, 2 points) -> MUST be suppressed as OVERHEAD_SIGN!
+        # - Windy Foliage at (x=-6.0, y=12.0, z=0.5, low oscillating SNR 13..19 dB, micro-Doppler +-0.35 m/s) -> FOLIAGE!
+        last_res = None
+        for k in range(25):
+            snr_leaf = 14.0 if (k % 2 == 0) else 20.5  # high variance around low excess SNR
+            dop_leaf = 0.35 if (k % 2 == 0) else -0.35
+            xr = np.array([-0.2, 0.0, 0.2, -0.1, 0.1, -6.0], dtype=np.float32)
+            yr = np.array([18.0, 18.1, 18.0, 9.0, 9.0, 12.0], dtype=np.float32)
+            # Raw TI DSP Z is inverted (-sin(el)); z_sign = -1.0 converts -4.3 -> +4.3m Z-up gantry
+            zr = np.array([-0.4, -0.3, -0.5, -4.3, -4.1, -0.5], dtype=np.float32)
+            vr = np.array([0.0, 0.15, -0.15, 0.0, 0.0, dop_leaf], dtype=np.float32)
+            snr = np.array([26.0, 27.0, 25.5, 25.0, 24.5, snr_leaf], dtype=np.float32)
+            last_res = engine.process_frame(xr, yr, zr, vr, snr, dt_s=0.05, ego_hint=hint_stop, frame_number=k)
+
+        assert last_res is not None
+        self.assertTrue(last_res.ego_state.is_standstill)
+        stat_tracks = [t for t in last_res.confirmed_tracks if t.is_stationary]
+        # Parked car at (0, 18) MUST be detected and confirmed; overhead sign (0, 9) MUST NOT!
+        car_hits = [t for t in stat_tracks if math.hypot(t.x - 0.0, t.y - 18.0) < 1.2]
+        sign_hits = [t for t in stat_tracks if math.hypot(t.x - 0.0, t.y - 9.0) < 1.5]
+        foliage_hits = [t for t in stat_tracks if math.hypot(t.x + 6.0, t.y - 12.0) < 1.5]
+        self.assertEqual(len(car_hits), 1)
+        self.assertEqual(len(sign_hits), 0)
+        self.assertEqual(len(foliage_hits), 0)
+        # Verify point annotations tagged overhead sign & foliage cleanly
+        self.assertEqual(int(last_res.point_annotations.clutter_hint[3]), CLUTTER_OVERHEAD_SIGN)
+        self.assertEqual(int(last_res.point_annotations.clutter_hint[5]), CLUTTER_FOLIAGE)
+        self.assertEqual(int(last_res.point_annotations.assigned_track_id[1]), car_hits[0].tid)
+
+    def test_gtrack_one_point_retention_and_jitter_rejection(self) -> None:
+        engine = RadarPerceptionEngine(self.profile)
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+
+        # Scenario:
+        # 1) Approaching car starts at (x=1.0, y=55.0) moving at vy=-8.0 m/s:
+        #    - Frames 0..7: 3 points (initiates & confirms!)
+        #    - Frames 8..22: drops to ONLY 1 POINT! Must retain exact same Track ID with 0 drops!
+        # 2) Stationary jittering reflection at (x=-4.0, y=15.0) with bogus +0.9 m/s Doppler
+        #    that NEVER changes position -> Displacement Guard MUST block it from confirming!
+        confirmed_tid = None
+        for k in range(23):
+            y_car = 55.0 - 8.0 * (k * 0.05)
+            if k < 8:
+                cx = [0.8, 1.0, 1.2]
+                cy = [y_car, y_car + 0.3, y_car - 0.2]
+                cz = [-4.0, 5.0, -3.0]  # Huge Z noise that would shatter onboard 3D DBSCAN!
+                cv = [-8.0, -8.1, -7.9]
+                cs = [21.0, 22.0, 20.5]
+            else:
+                # Drops to 1 single point!
+                cx, cy, cz, cv, cs = [1.0], [y_car], [6.5], [-8.0], [19.5]
+
+            # Add stationary jitter ghost with fake Doppler = +0.9 m/s but zero spatial movement
+            cx.append(-4.0)
+            cy.append(15.0)
+            cz.append(0.2)
+            cv.append(0.9)
+            cs.append(18.0)
+
+            res = engine.process_frame(
+                np.array(cx, dtype=np.float32),
+                np.array(cy, dtype=np.float32),
+                np.array(cz, dtype=np.float32),
+                np.array(cv, dtype=np.float32),
+                np.array(cs, dtype=np.float32),
+                dt_s=0.05,
+                ego_hint=hint_stop,
+                frame_number=k,
+            )
+
+            dyn_conf = [t for t in res.confirmed_tracks if not t.is_stationary]
+            if k == 7:
+                car_t = [t for t in dyn_conf if t.y > 40.0]
+                self.assertEqual(len(car_t), 1, "Car must confirm despite +-5m Z noise")
+                confirmed_tid = car_t[0].tid
+            elif k >= 8:
+                car_t = [t for t in dyn_conf if t.tid == confirmed_tid]
+                self.assertEqual(len(car_t), 1, f"Lost 1-point track at frame {k}!")
+                # Verify fake jitter point NEVER confirmed as a dynamic track
+                ghost_t = [t for t in dyn_conf if math.hypot(t.x + 4.0, t.y - 15.0) < 2.0]
+                self.assertEqual(len(ghost_t), 0, f"Jitter ghost falsely confirmed at frame {k}!")
+
+    def test_bpm_doppler_aliased_wall_rejected(self) -> None:
+        """
+        Regression test for TI MRR120 BPM +-15.18 m/s Doppler disambiguation wrap on stationary
+        roadside walls (observed at 37.5% of standstill points in session_20261124_120846).
+        A stationary wall with fake vr = +15.18 m/s does NOT physically translate in space and
+        MUST be rejected by the strict Displacement Consistency Guard + Static Grid Prior.
+        """
+        engine = RadarPerceptionEngine(self.profile)
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+        for k in range(18):
+            # 3-point stationary wall cluster at (-4.5, 16.0) alternating 0 m/s and +15.18 m/s BPM wrap
+            vr_wall = 15.18 if (k >= 5) else 0.0
+            res = engine.process_frame(
+                np.array([-4.6, -4.5, -4.4], dtype=np.float32),
+                np.array([15.9, 16.0, 16.1], dtype=np.float32),
+                np.array([0.4, 0.5, 0.3], dtype=np.float32),
+                np.array([vr_wall, vr_wall - 0.1, vr_wall + 0.1], dtype=np.float32),
+                np.array([25.0, 26.0, 24.5], dtype=np.float32),
+                dt_s=0.05,
+                ego_hint=hint_stop,
+                frame_number=k,
+            )
+            dyn_conf = [t for t in res.confirmed_tracks if not t.is_stationary]
+            self.assertEqual(len(dyn_conf), 0, f"BPM-aliased wall falsely confirmed as dynamic at frame {k}!")
+
+    def test_stuck_can_yaw_watchdog_falls_back_to_phone_gyro(self) -> None:
+        """
+        Regression test for silent stuck CAN IMU (can_imu_stuck=False yet can_yaw=0.000 during turns,
+        observed in session_20261209_172815). Watchdog must switch to CW+ negated Phone gyro.
+        """
+        engine = RadarPerceptionEngine(self.profile)
+        last_ego = None
+        for k in range(15):
+            hint = EgoHint(
+                can_valid=True,
+                can_speed_mps=6.0,
+                can_yaw_rate_radps=0.0,       # Silently stuck at zero!
+                can_imu_stuck=False,          # Firmware did not raise stuck flag
+                phone_yaw_rate_radps=0.40,    # Turning RIGHT (CW+ -> CCW -0.40 rad/s)
+                phone_gyro_norm_radps=0.40,
+            )
+            res = engine.process_frame(
+                np.array([0.0, 5.0, -5.0, 2.0], dtype=np.float32),
+                np.array([20.0, 25.0, 25.0, 30.0], dtype=np.float32),
+                np.zeros(4, dtype=np.float32),
+                np.array([-6.0, -5.8, -5.8, -5.9], dtype=np.float32),
+                np.array([22.0, 22.0, 22.0, 22.0], dtype=np.float32),
+                dt_s=0.05,
+                ego_hint=hint,
+                frame_number=k,
+            )
+            last_ego = res.ego_state
+        assert last_ego is not None
+        # Should have switched to phone gyro with negated CW+ -> CCW- sign (~ -0.40 rad/s)
+        self.assertLess(last_ego.yaw_rate_radps, -0.30, f"Expected phone gyro fallback ~-0.40, got {last_ego.yaw_rate_radps}")
+
+    def test_moving_ego_no_double_subtraction_and_bpm_wall_blocked(self) -> None:
+        """
+        Regression test for the Foxglove V-shaped ghost bug:
+          1) Ego drives forward at vy_ego = +8.0 m/s.
+          2) Real lead car at (x=0.0, y=22.0) travels at vy_world = +12.0 m/s (vr = +4.0 m/s):
+             Must confirm cleanly with NO double-ego-subtraction drift (tracks true y = 22 + 4*t).
+          3) Stationary roadside wall at (x=-5.5, y_world=35.0) emits a BPM-aliased Doppler
+             (vr = -8.0*cos(az) - 15.18 = -23.0 m/s, world_vr = -15.18 m/s) while physically
+             only moving at -8.0 m/s relative to ego (zero world displacement):
+             MUST NOT confirm as a dynamic track flying toward the radar origin!
+          4) Vehicle's own 0.60 m bumper self-reflection (vr=0.0 -> world_vr=+8.0 m/s) MUST be ignored!
+        """
+        engine = RadarPerceptionEngine(self.profile)
+        hint_move = EgoHint(can_valid=True, can_speed_mps=8.0, can_yaw_rate_radps=0.0)
+        for k in range(22):
+            t_s = k * 0.05
+            y_lead = 22.0 + 4.0 * t_s  # +4 m/s relative -> +12 m/s world
+            y_wall = 35.0 - 8.0 * t_s  # stationary in world -> -8 m/s relative
+            az_wall = math.atan2(-5.5, y_wall)
+            vr_wall_bpm = -8.0 * math.cos(az_wall) - 15.18  # -15.18 m/s BPM wrap!
+
+            xs = np.array([0.05, -0.2, 0.0, 0.2, -5.6, -5.5, -5.4], dtype=np.float32)
+            ys = np.array([0.60, y_lead, y_lead + 0.3, y_lead - 0.2, y_wall, y_wall + 0.3, y_wall - 0.3], dtype=np.float32)
+            zs = np.array([0.0, 0.5, 0.6, 0.4, 0.8, 0.9, 0.7], dtype=np.float32)
+            vrs = np.array([0.0, 4.0, 4.1, 3.9, vr_wall_bpm, vr_wall_bpm, vr_wall_bpm], dtype=np.float32)
+            snrs = np.array([42.0, 23.0, 24.0, 22.5, 17.5, 18.0, 17.0], dtype=np.float32)
+
+            res = engine.process_frame(xs, ys, zs, vrs, snrs, dt_s=0.05, ego_hint=hint_move, frame_number=k)
+            dyn_conf = [t for t in res.confirmed_tracks if not t.is_stationary]
+
+            # Bumper at 0.60 m must NEVER spawn a dynamic track
+            bumper_trks = [t for t in dyn_conf if t.y < 3.0]
+            self.assertEqual(len(bumper_trks), 0, f"Bumper ghost track confirmed at frame {k}!")
+
+            # BPM-aliased left wall must NEVER confirm as a dynamic track!
+            wall_trks = [t for t in dyn_conf if t.x < -2.5]
+            self.assertEqual(len(wall_trks), 0, f"BPM-aliased stationary wall falsely confirmed at frame {k}: {wall_trks}")
+
+            if k >= 10:
+                lead_trks = [t for t in dyn_conf if abs(t.x) < 2.0 and abs(t.y - y_lead) < 2.0]
+                self.assertEqual(len(lead_trks), 1, f"Lead car lost or drifted (double ego sub?) at frame {k}!")
+                # Verify lead car relative vy is accurate (~+4.0 m/s, NOT -4.0 m/s!)
+                self.assertAlmostEqual(lead_trks[0].vy, 4.0, delta=1.5)
+
+    def test_bpm_tx2_grating_lobe_v_line_ghost_rejected(self) -> None:
+        """
+        Regression test for TI AWR1843 3-TX BPM TX2 phase-inversion grating-lobe ghosts:
+        Points marching along a fixed V-angle (-17 deg) toward origin with w_vr ~ -15.6 m/s
+        and z ~ -15..-20 m (|elev| ~ 35 deg underground) MUST be tagged MULTIPATH_BPM_GHOST
+        at Stage 1 and NEVER spawn a dynamic track, while a real oncoming car at the same
+        speed (w_vr = -15.5 m/s, z = -1.0 m, |elev| ~ 2 deg) MUST confirm cleanly!
+        """
+        from tools.radar_perception_core.data_models import MULTIPATH_BPM_GHOST
+
+        engine = RadarPerceptionEngine(self.profile)
+        hint_move = EgoHint(can_valid=True, can_speed_mps=7.0, can_yaw_rate_radps=0.0)
+        for k in range(18):
+            t_s = k * 0.05
+            # Ghost marching down -17 deg V-line toward origin with z = -16 m underground!
+            r_g = 30.0 - 15.0 * t_s
+            xg = -r_g * math.sin(math.radians(17.5))
+            yg = r_g * math.cos(math.radians(17.5))
+            zg = -r_g * math.tan(math.radians(35.0))
+            vr_g = -7.0 * math.cos(math.radians(17.5)) - 15.6
+
+            # Real oncoming car at x=+3.0, closing at -22 m/s (world vy = -15.0 m/s), normal z = -0.8 m
+            yc = 45.0 - 22.0 * t_s
+            xs = np.array([xg, xg - 0.2, 2.8, 3.0, 3.2], dtype=np.float32)
+            ys = np.array([yg, yg + 0.3, yc, yc + 0.3, yc - 0.2], dtype=np.float32)
+            zs = np.array([zg, zg - 0.5, -0.8, -0.6, -1.0], dtype=np.float32)
+            vrs = np.array([vr_g, vr_g, -22.0, -21.8, -22.2], dtype=np.float32)
+            snrs = np.array([18.0, 17.5, 22.0, 23.0, 21.5], dtype=np.float32)
+
+            res = engine.process_frame(xs, ys, zs, vrs, snrs, dt_s=0.05, ego_hint=hint_move, frame_number=k)
+            self.assertEqual(int(res.point_annotations.multipath_flag[0]), MULTIPATH_BPM_GHOST)
+            self.assertEqual(int(res.point_annotations.multipath_flag[1]), MULTIPATH_BPM_GHOST)
+            self.assertEqual(int(res.point_annotations.multipath_flag[2]), 0)
+
+            dyn_conf = [t for t in res.confirmed_tracks if not t.is_stationary]
+            v_ghosts = [t for t in dyn_conf if t.x < -1.0]
+            self.assertEqual(len(v_ghosts), 0, f"BPM V-line ghost confirmed at frame {k}!")
+            if k >= 8:
+                real_cars = [t for t in dyn_conf if t.x > 1.0]
+                self.assertEqual(len(real_cars), 1, f"Real oncoming car at same speed was dropped at frame {k}!")
+
+    def test_wheel_speed_reverse_polarity_and_stuck_can_speed_watchdog(self) -> None:
+        """
+        Regression test for direct VCU wheel speed (unsigned + in forward & reverse) + stuck CAN speed watchdog:
+          1) Vehicle reverses at -3.5 m/s with unsigned wheel_speed_mps = +3.5 m/s and lagged can_speed = 0.0:
+             EgoMotionEstimator must resolve negative polarity via Radar RANSAC (~ -3.5 m/s).
+          2) Vehicle accelerates to +9.0 m/s while external CAN speed stays frozen at +2.0 m/s for >10 frames:
+             Watchdog must trip and switch ego vy seamlessly to Radar RANSAC (~ +9.0 m/s).
+        """
+        ego_est = EgoMotionEstimator(self.profile)
+        rng = np.random.default_rng(2026)
+        az = rng.uniform(-0.75, 0.75, size=32)
+        rr = rng.uniform(5.0, 45.0, size=32)
+        xr = (rr * np.sin(az)).astype(np.float32)
+        yr = (rr * np.cos(az)).astype(np.float32)
+
+        # 1) Reverse test: true ego vy = -3.5 m/s -> static points approach at vr = +3.5 * cos(az)
+        vr_rev = (3.5 * np.cos(az)).astype(np.float32)
+        hint_rev = EgoHint(can_valid=True, can_speed_mps=0.0, wheel_speed_mps=3.5, can_yaw_rate_radps=0.0)
+        st = None
+        for _ in range(6):
+            st = ego_est.update(xr, yr, vr_rev, dt_s=0.05, ego_hint=hint_rev)
+        assert st is not None
+        self.assertLess(st.vy_fwd_mps, -2.8, f"Expected reverse polarity (~ -3.5 m/s), got {st.vy_fwd_mps}")
+
+        # 2) Frozen CAN speed watchdog test: CAN frozen at 2.0 m/s, actual vehicle moves at +9.0 m/s
+        ego_est.reset()
+        vr_fwd9 = (-9.0 * np.cos(az)).astype(np.float32)
+        hint_stuck = EgoHint(can_valid=True, can_speed_mps=2.0, can_yaw_rate_radps=0.0)
+        for _ in range(18):
+            st = ego_est.update(xr, yr, vr_fwd9, dt_s=0.05, ego_hint=hint_stuck)
+        assert st is not None
+        self.assertGreater(st.vy_fwd_mps, 8.2, f"Stuck CAN speed watchdog failed to fall back to RANSAC: {st.vy_fwd_mps}")
+
+    def test_cluster_level_static_veto_and_parallel_wall_bounce_rejected(self) -> None:
+        """
+        Regression test for narrow-alley parked car Doppler FFT leakage & parallel-wall vr ~ 0 bounce:
+          1) Bright 30 dB parked car at (-2.4, 16.8) returns strong 0 m/s points plus -1.4 m/s FFT leakage tails:
+             Cluster-Level Static Veto MUST demote those tails so NO dynamic track spawns on the parked car,
+             and the car stays tracked as a stationary StaticObstacle!
+          2) Parallel-wall vr ~ 0 double-bounce at (-3.2, 5.2) embedded inside static alley wall while driving at 5.5 m/s:
+             MUST be tagged MULTIPATH_PARALLEL_WALL_BOUNCE and NEVER spawn a pacing dynamic track!
+          3) Slow pedestrian walking ahead at (+2.5, 22.0) with +1.4 m/s world speed in open space:
+             MUST pass cleanly and confirm as a Dynamic track!
+        """
+        from tools.radar_perception_core.data_models import MULTIPATH_PARALLEL_WALL_BOUNCE
+
+        engine = RadarPerceptionEngine(self.profile)
+        hint_move = EgoHint(can_valid=True, wheel_speed_mps=5.5, can_speed_mps=5.5, can_yaw_rate_radps=0.0)
+
+        rng = np.random.default_rng(77)
+        for k in range(20):
+            t_s = k * 0.05
+            y_car = 26.0 - 5.5 * t_s
+            y_ped = 22.0 + (1.4 - 5.5) * t_s  # walking +1.4 m/s forward in world
+            if y_car < 4.0:
+                break
+
+            # Parked car at x=-2.4 with static peak (vr=-5.5, 30 dB) + FFT leakage (vr=-6.9, 21 dB)
+            px = [-2.4, -2.5, -2.3, -2.4, -2.45]
+            py = [y_car, y_car + 0.2, y_car - 0.2, y_car + 0.1, y_car + 0.3]
+            pz = [-0.5, -0.4, -0.6, -0.5, -0.5]
+            az_c = [math.atan2(xi, yi) for xi, yi in zip(px, py)]
+            pvr = [-5.5 * math.cos(a) for a in az_c[:3]] + [-5.5 * math.cos(a) - 1.35 for a in az_c[3:]]
+            psnr = [30.0, 28.0, 27.5, 21.0, 19.5]
+
+            # Static left alley wall along x=-3.2 from y=3..12m + parallel-wall bounce (vr=0 at (-3.2, 5.2))
+            for wy in (3.5, 5.0, 6.5, 9.0):
+                px.append(-3.2)
+                py.append(wy)
+                pz.append(0.3)
+                pvr.append(-5.5 * math.cos(math.atan2(-3.2, wy)))
+                psnr.append(22.0)
+            bounce_idx = len(px)
+            px.append(-3.2)
+            py.append(5.2)
+            pz.append(0.2)
+            pvr.append(0.0)  # constant path-length wall <-> vehicle bounce!
+            psnr.append(25.0)
+
+            # Open-road walking pedestrian (+1.4 m/s) at (+2.5, y_ped)
+            px.extend([2.4, 2.6])
+            py.extend([y_ped, y_ped + 0.2])
+            pz.extend([0.2, 0.3])
+            az_p = math.atan2(2.5, y_ped)
+            vr_p = (1.4 - 5.5) * math.cos(az_p)
+            pvr.extend([vr_p, vr_p - 0.1])
+            psnr.extend([21.0, 20.5])
+
+            res = engine.process_frame(
+                np.array(px, dtype=np.float32),
+                np.array(py, dtype=np.float32),
+                np.array(pz, dtype=np.float32),
+                np.array(pvr, dtype=np.float32),
+                np.array(psnr, dtype=np.float32),
+                dt_s=0.05,
+                ego_hint=hint_move,
+                frame_number=k,
+            )
+            self.assertEqual(int(res.point_annotations.multipath_flag[bounce_idx]), MULTIPATH_PARALLEL_WALL_BOUNCE)
+            dyn_conf = [t for t in res.confirmed_tracks if not t.is_stationary]
+            # Parked car & left alley bounce (x < 0) must NEVER confirm as Dynamic!
+            false_dyn = [t for t in dyn_conf if t.x < 0.0]
+            self.assertEqual(len(false_dyn), 0, f"Parked car or wall bounce confirmed Dynamic at frame {k}: {false_dyn}")
+            if k >= 10:
+                ped_dyn = [t for t in dyn_conf if t.x > 0.5]
+                self.assertEqual(len(ped_dyn), 1, f"Real walking pedestrian dropped at frame {k}!")
+
+    def test_dsp_z_sign_inversion_overhead_vs_ground_vehicle(self) -> None:
+        """
+        Fix 4 regression: dss_data_path.c outputs -sin(el) inverted Z, so overhead gantries
+        appear at zr = -3.4 m raw and ground vehicles at zr = -0.8 m. With z_sign=-1.0,
+        overhead gantry (+3.4m Z-up) MUST be suppressed as OVERHEAD_SIGN while ground car stays tracked.
+        """
+        engine = RadarPerceptionEngine(self.profile)
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+        last_res = None
+        for k in range(18):
+            xr = np.array([0.0, 0.1, -0.1, -0.1, 0.1], dtype=np.float32)
+            yr = np.array([12.0, 12.2, 12.1, 20.0, 20.2], dtype=np.float32)
+            # Raw TI DSP: gantry at -4.2m (-> +4.2m Z-up), ground SUV at -0.8m (-> +0.8m Z-up)
+            zr = np.array([-4.2, -4.1, -4.3, -0.8, -0.7], dtype=np.float32)
+            vr = np.zeros(5, dtype=np.float32)
+            snr = np.array([28.0, 27.5, 28.5, 29.0, 28.0], dtype=np.float32)
+            last_res = engine.process_frame(xr, yr, zr, vr, snr, dt_s=0.05, ego_hint=hint_stop, frame_number=k)
+
+        assert last_res is not None
+        self.assertEqual(int(last_res.point_annotations.clutter_hint[0]), CLUTTER_OVERHEAD_SIGN)
+        stat_conf = [t for t in last_res.confirmed_tracks if t.is_stationary]
+        self.assertEqual(len([t for t in stat_conf if abs(t.y - 12.0) < 2.0]), 0)
+        self.assertEqual(len([t for t in stat_conf if abs(t.y - 20.0) < 2.0]), 1)
+
+    def test_angle_fft_sidelobe_floating_wall_rejected(self) -> None:
+        """
+        Fix 1 regression (D4348 / D5072): unwindowed azimuth FFT locks on a -13dB sidelobe at +-32 deg
+        while inheriting vr = -5.2 m/s from a 63..70 deg stationary wall. Measured sensor dR/dt (-1.0 m/s)
+        disagrees physically with vr (-5.2 m/s) -> MUST be killed as an angle-FFT sidelobe ghost!
+        """
+        engine = RadarPerceptionEngine(self.profile)
+        hint_move = EgoHint(can_valid=True, wheel_speed_mps=11.0, can_speed_mps=11.0, can_yaw_rate_radps=0.0)
+        for k in range(18):
+            t_s = k * 0.05
+            # Ghost floats at az=+33 deg with slow range change dR/dt=-1.0 m/s despite vr=-5.2 m/s
+            r_g = 17.0 - 1.0 * t_s
+            th_g = math.radians(33.0)
+            xg = r_g * math.sin(th_g)
+            yg = r_g * math.cos(th_g)
+            # Real lead vehicle ahead at x=0, closing cleanly with dR/dt == vr = -2.0 m/s
+            yl = 32.0 - 2.0 * t_s
+            xs = np.array([xg, xg + 0.1, -0.1, 0.1], dtype=np.float32)
+            ys = np.array([yg, yg + 0.1, yl, yl + 0.2], dtype=np.float32)
+            zs = np.array([-0.5, -0.6, -0.8, -0.9], dtype=np.float32)
+            vrs = np.array([-5.2, -5.25, -2.0, -2.0], dtype=np.float32)
+            snrs = np.array([20.0, 19.5, 26.0, 25.5], dtype=np.float32)
+
+            res = engine.process_frame(xs, ys, zs, vrs, snrs, dt_s=0.05, ego_hint=hint_move, frame_number=k)
+            dyn_conf = [t for t in res.confirmed_tracks if not t.is_stationary]
+            side_ghosts = [t for t in dyn_conf if t.x > 5.0]
+            self.assertEqual(len(side_ghosts), 0, f"Floating angle-FFT sidelobe confirmed at frame {k}: {side_ghosts}")
+            if k >= 10:
+                lead = [t for t in dyn_conf if abs(t.x) < 2.0]
+                self.assertEqual(len(lead), 1, f"Real lead car affected at frame {k}!")
+
+    def test_blind_coasting_and_lateral_cutin_spike_suppressed(self) -> None:
+        """
+        Fix 2 regression (D883 / D1094 / D4112): a noisy point at edge + sudden lateral outlier
+        followed by dropouts must NOT spike vx_w or emit blind crossing coast tracks into ego lane.
+        """
+        engine = RadarPerceptionEngine(self.profile)
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+        for k in range(18):
+            if k < 5:
+                xs = np.array([-3.5, -3.4], dtype=np.float32)
+                ys = np.array([10.0 - 2.5 * (k * 0.05), 10.2 - 2.5 * (k * 0.05)], dtype=np.float32)
+                zs = np.array([-0.5, -0.5], dtype=np.float32)
+                vrs = np.array([-2.5, -2.5], dtype=np.float32)
+                snrs = np.array([24.0, 23.0], dtype=np.float32)
+            elif k == 5:
+                # Single sideways outlier jump (+1.5 m toward lane)
+                xs = np.array([-2.0], dtype=np.float32)
+                ys = np.array([9.2], dtype=np.float32)
+                zs = np.array([-0.5], dtype=np.float32)
+                vrs = np.array([-2.5], dtype=np.float32)
+                snrs = np.array([21.0], dtype=np.float32)
+            else:
+                # Total dropout (misses = 1..12): blind coasting MUST NOT cross into |x| < 1.5
+                xs = np.array([], dtype=np.float32)
+                ys = np.array([], dtype=np.float32)
+                zs = np.array([], dtype=np.float32)
+                vrs = np.array([], dtype=np.float32)
+                snrs = np.array([], dtype=np.float32)
+
+            res = engine.process_frame(xs, ys, zs, vrs, snrs, dt_s=0.05, ego_hint=hint_stop, frame_number=k)
+            dyn_now = [t for t in res.confirmed_tracks if not t.is_stationary]
+            for t in dyn_now:
+                self.assertGreater(abs(t.x), 1.8, f"Outlier caused false lane cut-in at frame {k}: {t}")
+            if k >= 10:  # Past 3-frame blind coast emission cap -> zero blind crossing tracks emitted!
+                self.assertEqual(len(dyn_now), 0, f"Blind coast track still emitted at miss frame {k}: {dyn_now}")
+
+    def test_bright_metallic_light_pole_recovered_at_high_ego_speed(self) -> None:
+        """
+        Fix 3 regression (Onboard ID 7082): stationary 30 dB light pole next to median curb
+        at 11.4 m/s ego speed with +-0.45 m/s quantized Doppler jitter must NOT be masked as
+        CLUTTER_FOLIAGE or swallowed into CLUTTER_GUARDRAIL; it MUST track as a Static Obstacle.
+        """
+        from tools.radar_perception_core.data_models import CLUTTER_OBJECT
+
+        engine = RadarPerceptionEngine(self.profile)
+        hint_fast = EgoHint(can_valid=True, wheel_speed_mps=11.4, can_speed_mps=11.4, can_yaw_rate_radps=0.0)
+        last_res = None
+        for k in range(18):
+            t_s = k * 0.05
+            y_pole = 28.0 - 11.4 * t_s
+            px: list[float] = []
+            py: list[float] = []
+            pz: list[float] = []
+            pvr: list[float] = []
+            psnr: list[float] = []
+
+            # Median guardrail strip at x = -2.2 from y = 4..18 m (weak concrete SNR ~ 17 dB)
+            for wy in (4.0, 6.5, 9.0, 11.5, 14.0, 17.5):
+                px.append(-2.2)
+                py.append(wy)
+                pz.append(-0.4)
+                pvr.append(-11.4 * math.cos(math.atan2(-2.2, wy)))
+                psnr.append(17.0)
+
+            # Sharp metallic light pole at (-2.0, y_pole) with high SNR (~30 dB) + quantized Doppler ripple +-0.45 m/s
+            dop_q = 0.45 if (k % 2 == 0) else -0.45
+            az_pole = math.atan2(-2.0, y_pole)
+            pole_idx = len(px)
+            px.extend([-2.0, -2.05])
+            py.extend([y_pole, y_pole + 0.1])
+            pz.extend([-1.0, -1.2])
+            pvr.extend([-11.4 * math.cos(az_pole) + dop_q, -11.4 * math.cos(az_pole) - 0.5 * dop_q])
+            psnr.extend([30.5, 29.0])
+
+            last_res = engine.process_frame(
+                np.array(px, dtype=np.float32),
+                np.array(py, dtype=np.float32),
+                np.array(pz, dtype=np.float32),
+                np.array(pvr, dtype=np.float32),
+                np.array(psnr, dtype=np.float32),
+                dt_s=0.05,
+                ego_hint=hint_fast,
+                frame_number=k,
+            )
+
+        assert last_res is not None
+        y_pole_end = 28.0 - 11.4 * (17 * 0.05)
+        stat_conf = [t for t in last_res.confirmed_tracks if t.is_stationary]
+        pole_tracks = [t for t in stat_conf if abs(t.x + 2.0) < 1.2 and abs(t.y - y_pole_end) < 1.5]
+        self.assertGreaterEqual(len(pole_tracks), 1, f"Bright metallic light pole failed to track! stat={stat_conf}")
+        self.assertEqual(int(last_res.point_annotations.clutter_hint[pole_idx]), CLUTTER_OBJECT)
+
+
+if __name__ == "__main__":
+    unittest.main()

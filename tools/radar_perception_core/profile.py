@@ -1,0 +1,193 @@
+"""
+Sensor calibration profile loader and O(1) physics evaluators for AWR1843BOOST (Plan #132).
+
+Grounded in Phase 1 empirical characterization (501,583 real frames) + live DSP firmware
+verification (`D:\\GITLAB\\Radar_MRR_3TX_BPM_HWA`, `mss_main.c:1468` Range-CFAR SNR,
+`mrr_config_chirp_design_MRR120.h` dR=0.68m, dv=0.47m/s, minSNR=14dB).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+# Default empirical LUT from Phase 1 Day-0 sweep (501,583 real AWR1843 frames)
+DEFAULT_AZ_GRID_DEG = [float(-60 + 5 * i) for i in range(25)]
+DEFAULT_GAIN_LUT_DB = [
+    -3.369, -8.393, -8.816, -7.765, -6.679, -6.936, -7.744, -7.599,
+    -5.919, -3.984, -0.970,  0.000,  0.000, -1.240,  0.000, -0.510,
+    -1.606, -3.293, -5.628, -6.001, -6.602, -7.339, -7.988, -8.253, -4.115,
+]
+
+
+@dataclass
+class RadarSensorProfile:
+    """Version-locked AWR1843BOOST physics parameters loaded from radar_sensor_profile.json."""
+
+    # Firmware binding
+    dss_version: str = "1.0.0"
+    mss_version: str = "1.0.0"
+    tracking_version: str = "1.0.0"
+
+    # Polar noise model (Phase 1 empirical + DSP chirp physics)
+    sigma_r_m: float = 0.22               # Range measurement std (m; chirp bin 0.68 m / sqrt(12) ~ 0.20 m)
+    sigma_theta_deg_boresight: float = 1.15  # Azimuth std at boresight (deg)
+    sigma_vr_mps_floor: float = 0.345     # Doppler std floor (m/s; chirp bin 0.47 m/s)
+    static_doppler_floor_mps: float = 0.62   # Standstill static Doppler ceiling (absorbs +-1 FFT bin)
+    moving_world_vr_static_gate_mps: float = 0.80  # Moving static-vs-dynamic residual base gate
+
+    # Z-axis trust model (Phase 1: sigma_z(R) = 0.38 + 0.115*R -> unreliable beyond ~12 m)
+    sigma_z0_m: float = 0.38
+    sigma_z_per_meter_range: float = 0.115
+    z_reliable_max_range_m: float = 12.0
+    # After z_sign = -1.0 flip, real road vehicles have P50=+1.5m and P85=+3.1m due to DSP Z scatter;
+    # real overhead highway gantries/bridges sit at >= 3.85 m above the bumper mount.
+    overhead_z_min_m: float = 3.85
+    ground_z_max_m: float = 2.05
+
+    # Empirical Range-CFAR SNR & Two-Way Azimuth Gain LUT
+    cfar_snr_ref_db: float = 21.8         # Median boresight SNR at R=10 m (dB)
+    cfar_snr_slope_db_per_dec: float = -3.1  # Empirical boresight SNR decay per decade of range
+    azimuth_grid_deg: List[float] = field(default_factory=lambda: list(DEFAULT_AZ_GRID_DEG))
+    two_way_gain_lut_db: List[float] = field(default_factory=lambda: list(DEFAULT_GAIN_LUT_DB))
+    foliage_excess_snr_max_db: float = -2.5
+    foliage_snr_var_min_db2: float = 7.0
+    foliage_micro_doppler_min_mps: float = 0.25
+
+    # Multipath geometric gates
+    sidelobe_dr_m: float = 0.80
+    sidelobe_dvr_mps: float = 0.40
+    sidelobe_min_daz_deg: float = 8.0
+    sidelobe_min_dsnr_db: float = 10.5
+    double_bounce_dr_m: float = 1.50
+    double_bounce_dvr_mps: float = 0.65
+    double_bounce_max_daz_deg: float = 6.0
+    double_bounce_min_dsnr_db: float = 5.0
+    wake_behind_min_m: float = 1.0
+    wake_behind_max_m: float = 6.5
+    wake_max_daz_deg: float = 3.5
+    wake_min_dsnr_db: float = 8.0
+
+    # Radar mount lever arm relative to vehicle rear-axle / rotation center
+    mount_x_right_m: float = 0.0
+    mount_y_fwd_m: float = 1.5
+    # Calibrated Phone IMU gyro sign relative to vehicle yaw (+CCW left).
+    # Verified empirically on 74 real turning frames: both CAN yaw and Phone yaw are CW+,
+    # so -1.0 converts CW+ sensor yaw into right-handed Radar ISO CCW+ yaw.
+    phone_yaw_sign: float = -1.0
+    # TI MRR120 unambiguous Doppler folding velocity (32 bins * 0.4744 m/s = 15.18 m/s)
+    bpm_unambiguous_vel_mps: float = 15.18
+    # TI MRR_3TX_BPM_HWA dss_data_path.c (MmwDemo_XYestimation): elevation dot product
+    # TX2 * conj(overlap_az) outputs inverted -sin(el) -> real ground targets appear at negative Z.
+    # -1.0 flips raw DSP Z into canonical upward-positive Z-up (+m above radar mount).
+    z_sign: float = -1.0
+
+    @classmethod
+    def from_json(cls, path: str) -> "RadarSensorProfile":
+        with open(path, "r", encoding="utf-8") as f:
+            d: Dict[str, Any] = json.load(f)
+
+        fw = d.get("firmware_binding", {})
+        pn = d.get("polar_noise_model", {})
+        zt = d.get("z_trust_model", {})
+        ar = d.get("antenna_rcs_model", {})
+        mp = d.get("multipath_gates", {})
+
+        # Floor range sigma at ~0.20 m (chirp resolution / sqrt(12)) for healthy Kalman NIS
+        emp_r = float(pn.get("sigma_r_m", 0.22))
+        sigma_r = max(0.20, emp_r)
+        emp_az = float(pn.get("sigma_theta_deg_boresight", 1.15))
+        sigma_az = max(0.90, emp_az)
+        emp_vr = float(pn.get("sigma_vr_mps_floor", 0.345))
+        sigma_vr = max(0.25, emp_vr)
+
+        # Clean LUT clamp <= 0.0 dB so off-boresight never boosts gain above boresight
+        raw_lut = ar.get("two_way_gain_lut_db", DEFAULT_GAIN_LUT_DB)
+        clean_lut = [min(0.0, float(v)) for v in raw_lut]
+
+        return cls(
+            dss_version=str(fw.get("dss_version", "1.0.0")),
+            mss_version=str(fw.get("mss_version", "1.0.0")),
+            tracking_version=str(fw.get("tracking_version", "1.0.0")),
+            sigma_r_m=sigma_r,
+            sigma_theta_deg_boresight=sigma_az,
+            sigma_vr_mps_floor=sigma_vr,
+            static_doppler_floor_mps=float(np.clip(pn.get("static_doppler_99p5_mps", 0.62), 0.45, 0.72)),
+            moving_world_vr_static_gate_mps=float(np.clip(pn.get("moving_world_vr_static_gate_mps", 0.80), 0.55, 1.05)),
+            sigma_z0_m=float(zt.get("sigma_z0_m", 0.38)),
+            sigma_z_per_meter_range=float(zt.get("sigma_z_per_meter_range", 0.115)),
+            z_reliable_max_range_m=float(np.clip(zt.get("reliable_max_range_m", 12.0), 10.0, 20.0)),
+            # Phase-1 JSON profiles had overhead_z_min_m=2.4 from before z_sign=-1.0 was applied;
+            # enforce >= 3.85 m so real +1.5..+3.1m Z-up vehicles are never culled as overhead signs.
+            overhead_z_min_m=max(3.85, float(zt.get("overhead_z_min_m", 3.85))),
+            ground_z_max_m=float(zt.get("ground_z_max_m", 2.05)),
+            cfar_snr_slope_db_per_dec=float(ar.get("empirical_snr_vs_log10r_slope_db_per_dec", -3.1)),
+            azimuth_grid_deg=[float(a) for a in ar.get("azimuth_grid_deg", DEFAULT_AZ_GRID_DEG)],
+            two_way_gain_lut_db=clean_lut,
+            sidelobe_dr_m=float(mp.get("sidelobe_dr_m", 0.80)),
+            sidelobe_dvr_mps=float(mp.get("sidelobe_dvr_mps", 0.40)),
+            sidelobe_min_daz_deg=float(mp.get("sidelobe_min_daz_deg", 8.0)),
+            sidelobe_min_dsnr_db=float(mp.get("sidelobe_min_dsnr_db", 10.5)),
+            double_bounce_dr_m=float(mp.get("double_bounce_dr_m", 1.50)),
+            double_bounce_dvr_mps=float(mp.get("double_bounce_dvr_mps", 0.65)),
+            double_bounce_max_daz_deg=float(mp.get("double_bounce_max_daz_deg", 6.0)),
+            wake_behind_min_m=float(mp.get("wake_behind_min_m", 1.0)),
+            wake_behind_max_m=float(mp.get("wake_behind_max_m", 6.5)),
+            wake_max_daz_deg=float(mp.get("wake_max_daz_deg", 3.5)),
+            wake_min_dsnr_db=float(mp.get("wake_min_dsnr_db", 8.0)),
+        )
+
+    @classmethod
+    def load_default(cls) -> "RadarSensorProfile":
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        cand = os.path.join(repo_root, "reports", "phase1_day0_baseline", "radar_sensor_profile.json")
+        if os.path.isfile(cand):
+            return cls.from_json(cand)
+        return cls()
+
+    def lookup_two_way_gain_db(self, azimuth_deg: np.ndarray) -> np.ndarray:
+        """Linearly interpolates empirical two-way azimuth gain roll-off (<= 0 dB)."""
+        az = np.asarray(azimuth_deg, dtype=np.float64)
+        return np.interp(az, self.azimuth_grid_deg, self.two_way_gain_lut_db)
+
+    def compute_excess_snr_db(
+        self,
+        snr_db: np.ndarray,
+        range_m: np.ndarray,
+        azimuth_deg: np.ndarray,
+    ) -> np.ndarray:
+        """
+        Computes empirical range-CFAR and azimuth-gain compensated Excess SNR (dB).
+        Flat across 5..80 m because TI AWR1843 peakVal is Range-CFAR SNR (-3.1 dB/dec).
+        """
+        r_safe = np.maximum(np.asarray(range_m, dtype=np.float64), 1.0)
+        gain_db = self.lookup_two_way_gain_db(azimuth_deg)
+        expected_bg = self.cfar_snr_ref_db + self.cfar_snr_slope_db_per_dec * np.log10(r_safe / 10.0) + gain_db
+        return np.asarray(snr_db, dtype=np.float64) - expected_bg
+
+    def compute_z_trust_weight(self, range_m: np.ndarray) -> np.ndarray:
+        """Inverse-variance Gaussian decay weight for AWR1843 Z elevation (0 beyond ~15 m)."""
+        r = np.asarray(range_m, dtype=np.float64)
+        rmax = max(self.z_reliable_max_range_m, 5.0)
+        w = np.exp(-((r / rmax) ** 2))
+        return np.where(r <= rmax * 1.4, w, 0.0)
+
+    def polar_measurement_variances(
+        self,
+        range_m: float,
+        azimuth_rad: float,
+        excess_snr_db: float,
+    ) -> Tuple[float, float, float]:
+        """Returns empirical polar measurement noise variances (var_r, var_theta_rad2, var_vr)."""
+        cos_th = max(abs(math.cos(azimuth_rad)), 0.35)
+        snr_scale = 1.0 if excess_snr_db >= -2.0 else min(2.5, 1.0 + 0.15 * (-2.0 - excess_snr_db))
+        var_r = (self.sigma_r_m ** 2) * snr_scale
+        sig_th_rad = math.radians(self.sigma_theta_deg_boresight) / (cos_th * cos_th)
+        var_th = (sig_th_rad ** 2) * snr_scale
+        var_vr = (self.sigma_vr_mps_floor ** 2) * snr_scale
+        return var_r, var_th, var_vr
