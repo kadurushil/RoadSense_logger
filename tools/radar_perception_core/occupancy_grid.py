@@ -300,7 +300,7 @@ class StaticOccupancyGrid:
         self.cell_class[foliage_mask] = CLUTTER_FOLIAGE
         self.cell_class[obstacle_cand_mask] = CLUTTER_OBJECT
 
-        # 4B. Plan #132B: Structural Scene Analysis (Curved Walls, Building Corners & Dynamic Road Corridor)
+        # 4B. Plan #132B/C: Structural Scene Analysis (Curved Walls, Building Corners & Dynamic Road Corridor)
         obstacle_cand_mask, road_corridor, left_walls, right_walls = self.structure_analyzer.analyze(
             obstacle_cand_mask=obstacle_cand_mask,
             log_odds=self.log_odds,
@@ -308,6 +308,7 @@ class StaticOccupancyGrid:
             snr_mean=self.snr_mean,
             cell_class=self.cell_class,
             ego=ego,
+            snr_var=self.snr_var,
         )
 
         # 5. Fast Gap-Bridging CCL over remaining obstacle candidate cells

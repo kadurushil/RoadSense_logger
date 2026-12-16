@@ -794,6 +794,55 @@ class TestRadarPerceptionCore(unittest.TestCase):
                 sids_seen.append(walls[0].sid)
         self.assertTrue(len(sids_seen) >= 5 and len(set(sids_seen)) == 1, f"Wall ID flickered: {sids_seen}")
 
+    def test_parked_car_bright_corner_not_mislabeled_as_pole_exempt(self) -> None:
+        """
+        Plan #132C regression: an ordinary parked car on the road with a bright +9 dB specular
+        corner and attached lower-SNR body MUST stay ROAD_OBJECT / HARD_GUARD and NEVER
+        emit false POLE_EXEMPT labels.
+        """
+        engine = RadarPerceptionEngine(self.profile)
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+        last_res = None
+        for k in range(15):
+            # Parked car at x=+1.8..+3.2, y=12..15.5m with bright 32 dB rear corner + 23 dB body
+            px = np.array([1.8, 1.9, 2.4, 3.0, 2.5, 3.1], dtype=np.float32)
+            py = np.array([12.0, 12.6, 13.4, 14.0, 14.8, 15.4], dtype=np.float32)
+            pz = np.full(6, -0.8, dtype=np.float32)
+            vr = np.zeros(6, dtype=np.float32)
+            snr = np.array([32.0, 23.0, 23.5, 22.5, 24.0, 22.0], dtype=np.float32)
+            last_res = engine.process_frame(px, py, pz, vr, snr, dt_s=0.05, ego_hint=hint_stop, frame_number=k)
+
+        assert last_res is not None
+        assert last_res.road_corridor is not None
+        poles = [d for d in last_res.road_corridor.detected_structures if d.label == "POLE_EXEMPT"]
+        self.assertEqual(len(poles), 0, f"Parked car falsely tagged POLE_EXEMPT: {poles}")
+        stat_conf = [t for t in last_res.confirmed_tracks if t.is_stationary]
+        self.assertGreaterEqual(len(stat_conf), 1)
+
+    def test_bright_stone_wall_not_fragmented_into_pole_exempt(self) -> None:
+        """
+        Plan #132C regression: a uniformly bright concrete/metallic wall (+8 dB everywhere)
+        lacks local contrast above neighboring wall cells and MUST remain ONE unified WALL
+        rather than sparking POLE_EXEMPT pillars along its length.
+        """
+        engine = RadarPerceptionEngine(self.profile)
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+        last_res = None
+        for k in range(15):
+            wy = np.linspace(6.0, 20.0, 15).astype(np.float32)
+            wx = np.full(15, 3.6, dtype=np.float32)
+            wz = np.full(15, -0.8, dtype=np.float32)
+            wvr = np.zeros(15, dtype=np.float32)
+            wsnr = np.full(15, 30.0, dtype=np.float32)  # uniformly high SNR across whole wall
+            last_res = engine.process_frame(wx, wy, wz, wvr, wsnr, dt_s=0.05, ego_hint=hint_stop, frame_number=k)
+
+        assert last_res is not None
+        assert last_res.road_corridor is not None
+        poles = [d for d in last_res.road_corridor.detected_structures if d.label == "POLE_EXEMPT"]
+        walls = [d for d in last_res.road_corridor.detected_structures if d.label == "WALL"]
+        self.assertEqual(len(poles), 0, f"Uniformly bright wall fragmented into POLE_EXEMPT: {poles}")
+        self.assertEqual(len(walls), 1, f"Expected 1 unified WALL, got: {walls}")
+
 
 if __name__ == "__main__":
     unittest.main()

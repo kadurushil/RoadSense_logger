@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
 
@@ -102,6 +102,7 @@ class SceneStructureAnalyzer:
         snr_mean: np.ndarray,
         cell_class: np.ndarray,
         ego: EgoState,
+        snr_var: Optional[np.ndarray] = None,
     ) -> Tuple[np.ndarray, RoadCorridorState, List[float], List[float]]:
         """
         Classifies architectural structures (walls, guardrails, buildings/corners) out of
@@ -230,16 +231,56 @@ class SceneStructureAnalyzer:
                                 if abs(x_m - xc_y) > self.HARD_INNER_GATE_M:
                                     wall_mask[iy_h, c_ix] = True
 
-        # Step 2C: Enforce strict single-owner mutual exclusion across all 4 masks
-        bright_raw = obstacle_cand_mask & (~bldg_mask) & (snr_mean >= 5.5) & (log_odds >= 5.0)
-        if np.any(bright_raw):
-            b_cnt = bright_raw.astype(np.int32).copy()
+        # Step 2C: Strict Deterministic POLE_EXEMPT Rescue & Single-Owner Mutual Exclusion
+        # Only rescue genuinely compact, steady, high-contrast metallic peaks *inside* wall_mask
+        # (e.g. light pole ID 7082 next to a median curb)—never relabel standalone road vehicles!
+        base_pole_cand = (
+            wall_mask
+            & (~bldg_mask)
+            & (snr_mean >= 6.8)
+            & (log_odds >= 5.2)
+        )
+        if snr_var is not None:
+            base_pole_cand = base_pole_cand & (snr_var < 45.0)
+
+        if np.any(base_pole_cand):
+            # 1) Compactness in BOTH Y (+-1.5m) and X (+-1.0m): rejects extended bumpers & walls
+            y_cnt = base_pole_cand.astype(np.int32).copy()
             for shift in (1, 2, 3):
-                b_cnt[shift:, :] += bright_raw[:-shift, :]
-                b_cnt[:-shift, :] += bright_raw[shift:, :]
-            bright_pole_exempt = bright_raw & (b_cnt <= 2)
+                y_cnt[shift:, :] += base_pole_cand[:-shift, :]
+                y_cnt[:-shift, :] += base_pole_cand[shift:, :]
+            x_cnt = base_pole_cand.astype(np.int32).copy()
+            for shift in (1, 2):
+                x_cnt[:, shift:] += base_pole_cand[:, :-shift]
+                x_cnt[:, :-shift] += base_pole_cand[:, shift:]
+            compact_pole = base_pole_cand & (y_cnt <= 2) & (x_cnt <= 2)
+
+            # 2) Attached wide body veto: if obstacle_cand_mask spans >=2 cols across >=3 rows
+            # adjacent to this cell outside the pole peak, it's a parked car corner, not a pole.
+            non_wall_cand = obstacle_cand_mask & (~wall_mask) & (~bldg_mask)
+            bright_pole_exempt = np.zeros_like(base_pole_cand)
+            if np.any(compact_pole):
+                for p_iy, p_ix in np.argwhere(compact_pole).tolist():
+                    y0_w = max(0, p_iy - 5)
+                    y1_w = min(self.NY, p_iy + 6)
+                    x0_w = max(0, p_ix - 1)
+                    x1_w = min(self.NX, p_ix + 2)
+                    # Check attached non-wall road body in +-1.5 m neighborhood
+                    y0_b = max(0, p_iy - 3)
+                    y1_b = min(self.NY, p_iy + 4)
+                    if int(np.sum(non_wall_cand[y0_b:y1_b, x0_w:x1_w])) >= 3:
+                        continue
+                    # Local wall contrast: peak excess SNR must exceed neighbor non-pole wall cells by >= 3.0 dB.
+                    # If no dimmer wall cells exist nearby, this is just a uniformly bright wall endpoint, not a pole!
+                    nbr_wall = wall_mask[y0_w:y1_w, x0_w:x1_w] & (~base_pole_cand[y0_w:y1_w, x0_w:x1_w])
+                    if not np.any(nbr_wall):
+                        continue
+                    nbr_snr = float(np.mean(snr_mean[y0_w:y1_w, x0_w:x1_w][nbr_wall]))
+                    if float(snr_mean[p_iy, p_ix]) - nbr_snr < 4.0:
+                        continue
+                    bright_pole_exempt[p_iy, p_ix] = True
         else:
-            bright_pole_exempt = bright_raw
+            bright_pole_exempt = base_pole_cand
 
         wall_mask = wall_mask & (~bldg_mask) & (~bright_pole_exempt)
         road_obj_mask = obstacle_cand_mask & (~bldg_mask) & (~wall_mask) & (~bright_pole_exempt)
