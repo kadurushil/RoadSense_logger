@@ -76,6 +76,21 @@ android {
         buildConfigField("String", "GIT_COMMIT_MESSAGE", "\"$gitCommitMessage\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+        externalNativeBuild {
+            cmake {
+                cppFlags += listOf("-std=c++17", "-O3", "-fno-fast-math")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/radar_perception_core/CMakeLists.txt")
+        }
     }
 
     buildTypes {

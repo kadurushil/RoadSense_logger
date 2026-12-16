@@ -92,6 +92,9 @@ import com.bajajauto.roadsense.fusion.model.CalibrationParameters
 import com.bajajauto.roadsense.fusion.model.FusedSceneSnapshot
 import com.bajajauto.roadsense.fusion.model.FusionDisplayMode
 import com.bajajauto.roadsense.fusion.storage.CalibrationStorageManager
+import com.bajajauto.roadsense.perception.CustomPerceptionSnapshot
+import com.bajajauto.roadsense.perception.RadarPerceptionWorker
+import com.bajajauto.roadsense.perception.TrackerSourceMode
 import androidx.compose.runtime.Immutable
 
 @Immutable
@@ -329,6 +332,18 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
     // Phase 3: Zero-GC 20 Hz Radar–Camera Sensor Fusion Engine
     private val radarVisionFusionEngine = RadarVisionFusionEngine()
+    private val customPerceptionWorker = RadarPerceptionWorker(application)
+    val latestCustomPerception: StateFlow<CustomPerceptionSnapshot?> = customPerceptionWorker.latestSnapshot
+    val isCustomTrackerNativeAvailable: Boolean
+        get() = customPerceptionWorker.isAvailable
+
+    fun addCustomPerceptionListener(listener: (CustomPerceptionSnapshot?) -> Unit) {
+        customPerceptionWorker.addSnapshotListener(listener)
+    }
+
+    fun removeCustomPerceptionListener(listener: (CustomPerceptionSnapshot?) -> Unit) {
+        customPerceptionWorker.removeSnapshotListener(listener)
+    }
     private val fusionLock = Any()
     private val _latestFusedScene = MutableStateFlow<FusedSceneSnapshot?>(null)
     val latestFusedScene: StateFlow<FusedSceneSnapshot?> = _latestFusedScene.asStateFlow()
@@ -1435,6 +1450,37 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                         latestTlvVersion = decoded.tlvVersion
                         chartFrameChannel.trySend(decoded)
                         displayPacer.enqueueFrame(decoded)
+
+                        // Plan #134: Dispatch to isolated C++17 Custom Perception Worker ONLY when enabled
+                        // (Zero CPU cost when ONBOARD; raw UART / radar_frames.bin remain 100% untouched).
+                        val trkMode = DebugToggles.bevTrackerSourceMode
+                        val wantDogma = DebugToggles.bevShowDogmaGrid
+                        if (trkMode.needsCustomEngine || wantDogma) {
+                            val imuSt = imuManager.telemetryState.value
+                            val degToRad = (Math.PI / 180.0).toFloat()
+                            val phoneYawRadps = if (imuSt.isMonitoring && imuSt.gyroRates.size >= 3) {
+                                imuSt.gyroRates[2] * degToRad
+                            } else {
+                                Float.NaN
+                            }
+                            val phoneGyroNorm = if (imuSt.isMonitoring && imuSt.gyroRates.size >= 3) {
+                                val gx = imuSt.gyroRates[0] * degToRad
+                                val gy = imuSt.gyroRates[1] * degToRad
+                                val gz = imuSt.gyroRates[2] * degToRad
+                                kotlin.math.sqrt(gx * gx + gy * gy + gz * gz)
+                            } else {
+                                Float.NaN
+                            }
+                            val gnssFix = gnssLocationManager.latestFix.value
+                            val gnssSpd = if (gnssFix != null && gnssFix.accuracyMeters in 0.1f..50f) gnssFix.speedMps else Float.NaN
+                            customPerceptionWorker.submitFrame(
+                                frame = decoded,
+                                phoneYawRadps = phoneYawRadps,
+                                phoneGyroNormRadps = phoneGyroNorm,
+                                gnssSpeedMps = gnssSpd,
+                                wantDogmaCells = wantDogma
+                            )
+                        }
                     }
                 } catch (_: InterruptedException) {
                     break
@@ -1746,6 +1792,21 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     fun setBevConfirmedTracksOnly(enabled: Boolean) {
         appPreferences.bevConfirmedTracksOnly = enabled
         DebugToggles.setBevConfirmedTracksOnly(enabled)
+    }
+
+    fun cycleBevTrackerSourceMode() {
+        val next = DebugToggles.bevTrackerSourceMode.next()
+        DebugToggles.setBevTrackerSourceMode(next)
+        if (!next.needsCustomEngine && !DebugToggles.bevShowDogmaGrid) {
+            customPerceptionWorker.requestReset()
+        }
+    }
+
+    fun setBevShowDogmaGrid(enabled: Boolean) {
+        DebugToggles.setBevShowDogmaGrid(enabled)
+        if (!enabled && !DebugToggles.bevTrackerSourceMode.needsCustomEngine) {
+            customPerceptionWorker.requestReset()
+        }
     }
 
     fun setFusionDisplayMode(mode: FusionDisplayMode) {
@@ -2802,6 +2863,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         RecordingForegroundService.onEmergencyFlushRequested = null
         RecordingForegroundService.stop(getApplication())
         displayPacer.release()
+        customPerceptionWorker.close()
         imuSessionRecorder.stopRecording()
         imuManager.setBevArAttitudeTracking(false)
         imuManager.release()

@@ -6,6 +6,8 @@ import com.bajajauto.roadsense.fusion.model.FusedSceneSnapshot
 import com.bajajauto.roadsense.fusion.model.FusionDisplayMode
 import com.bajajauto.roadsense.logging.AppLogger
 import com.bajajauto.roadsense.models.RadarFrame
+import com.bajajauto.roadsense.perception.CustomPerceptionSnapshot
+import com.bajajauto.roadsense.perception.TrackerSourceMode
 import com.bajajauto.roadsense.vision.tracking.VisionTrackedObject
 import java.nio.FloatBuffer
 import java.util.Arrays
@@ -39,6 +41,8 @@ data class BevRenderConfig(
     val flipZ: Boolean = false,
     val trackOrientationMode: BevTrackOrientationMode = BevTrackOrientationMode.VELOCITY,
     val confirmedTracksOnly: Boolean = false,
+    val trackerSourceMode: TrackerSourceMode = TrackerSourceMode.ONBOARD,
+    val showDogmaGrid: Boolean = false,
     val fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.FUSED_DIAGNOSTIC,
     val enableTimingLog: Boolean = false,
     val enablePerfWindowLog: Boolean = false
@@ -69,6 +73,7 @@ class RadarGlBevRenderer(
     private val latestFrameRef = AtomicReference<RadarFrame?>(null)
     private val latestVisionTracksRef = AtomicReference<List<VisionTrackedObject>>(emptyList())
     private val latestFusedSceneRef = AtomicReference<FusedSceneSnapshot?>(null)
+    private val latestCustomPerceptionRef = AtomicReference<CustomPerceptionSnapshot?>(null)
     private val configRef = AtomicReference(BevRenderConfig())
 
     private val packer = BevGlVertexPacker()
@@ -156,6 +161,10 @@ class RadarGlBevRenderer(
 
     fun updateFusedScene(snapshot: FusedSceneSnapshot?) {
         latestFusedSceneRef.set(snapshot)
+    }
+
+    fun updateCustomPerception(snapshot: CustomPerceptionSnapshot?) {
+        latestCustomPerceptionRef.set(snapshot)
     }
 
     fun updateConfig(config: BevRenderConfig) {
@@ -389,7 +398,10 @@ class RadarGlBevRenderer(
             visionTracks = latestVisionTracksRef.get(),
             confirmedTracksOnly = cfg.confirmedTracksOnly,
             fusedScene = latestFusedSceneRef.get(),
-            fusionDisplayMode = cfg.fusionDisplayMode
+            fusionDisplayMode = cfg.fusionDisplayMode,
+            trackerSourceMode = cfg.trackerSourceMode,
+            showDogmaGrid = cfg.showDogmaGrid,
+            customPerception = latestCustomPerceptionRef.get()
         )
 
         if (packer.solidVertexCount > 0) {
@@ -546,7 +558,10 @@ class RadarGlBevRenderer(
             trackOrientationMode = cfg.trackOrientationMode,
             confirmedTracksOnly = cfg.confirmedTracksOnly,
             fusedScene = latestFusedSceneRef.get(),
-            fusionDisplayMode = cfg.fusionDisplayMode
+            fusionDisplayMode = cfg.fusionDisplayMode,
+            trackerSourceMode = cfg.trackerSourceMode,
+            showDogmaGrid = cfg.showDogmaGrid,
+            customPerception = latestCustomPerceptionRef.get()
         )
 
         if (packer.grid3dVertexCount > 0) {

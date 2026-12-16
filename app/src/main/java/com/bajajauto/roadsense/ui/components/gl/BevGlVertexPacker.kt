@@ -5,6 +5,8 @@ import com.bajajauto.roadsense.fusion.model.FusedSceneSnapshot
 import com.bajajauto.roadsense.fusion.model.FusionDisplayMode
 import com.bajajauto.roadsense.fusion.model.FusionTrackStatus
 import com.bajajauto.roadsense.models.RadarFrame
+import com.bajajauto.roadsense.perception.CustomPerceptionSnapshot
+import com.bajajauto.roadsense.perception.TrackerSourceMode
 import com.bajajauto.roadsense.vision.tracking.VisionTrackStatus
 import com.bajajauto.roadsense.vision.tracking.VisionTrackedObject
 import java.nio.ByteBuffer
@@ -326,7 +328,10 @@ class BevGlVertexPacker(
         visionTracks: List<VisionTrackedObject> = emptyList(),
         confirmedTracksOnly: Boolean = false,
         fusedScene: FusedSceneSnapshot? = null,
-        fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.RAW_RADAR
+        fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.RAW_RADAR,
+        trackerSourceMode: TrackerSourceMode = TrackerSourceMode.ONBOARD,
+        showDogmaGrid: Boolean = false,
+        customPerception: CustomPerceptionSnapshot? = null
     ) {
         resetCounts()
         val effectiveDecayFrames = decayFrameCount.coerceIn(1, MAX_TRAIL_FRAMES)
@@ -443,7 +448,7 @@ class BevGlVertexPacker(
         }
 
         // 5. Tracked Targets (TLV Type 3) + ADAS FCW/ACC highlighting (TLV Type 6)
-        if (showTracks && frame != null) {
+        if (showTracks && frame != null && trackerSourceMode != TrackerSourceMode.CUSTOM) {
             val packedMatch = BevTrackAssociator.matchPacked(frame, confirmedTracksOnly)
             val matchedFcwIndex = BevTrackAssociator.unpackFcwIndex(packedMatch)
             val matchedAccIndex = BevTrackAssociator.unpackAccIndex(packedMatch)
@@ -584,6 +589,13 @@ class BevGlVertexPacker(
 
         packVisionTracks2D(visionTracks, originX, originY, scale, metrics.widthPx, fusedScene, isFusionLinked)
 
+        if (showDogmaGrid && customPerception != null) {
+            packCustomDogma2D(customPerception, originX, originY, scale, w, maxRangeMeters)
+        }
+        if (showTracks && trackerSourceMode.needsCustomEngine && customPerception != null) {
+            packCustomTracks2D(customPerception, originX, originY, scale, w, atlas, confirmedTracksOnly)
+        }
+
         finalizeCountsAndCommit()
     }
 
@@ -622,7 +634,10 @@ class BevGlVertexPacker(
         trackOrientationMode: BevTrackOrientationMode = BevTrackOrientationMode.VELOCITY,
         confirmedTracksOnly: Boolean = false,
         fusedScene: FusedSceneSnapshot? = null,
-        fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.RAW_RADAR
+        fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.RAW_RADAR,
+        trackerSourceMode: TrackerSourceMode = TrackerSourceMode.ONBOARD,
+        showDogmaGrid: Boolean = false,
+        customPerception: CustomPerceptionSnapshot? = null
     ) {
         resetCounts()
         val effectiveDecayFrames = decayFrameCount.coerceIn(1, MAX_TRAIL_FRAMES)
@@ -693,6 +708,11 @@ class BevGlVertexPacker(
             packRoadLanes3D(frame, maxRangeMeters)
         }
 
+        // 2c. Optional DOGMa Occupancy Grid + Smooth Average-Width Road Corridor (z = 0.02m)
+        if (showDogmaGrid && customPerception != null) {
+            packCustomDogma3D(customPerception, maxRangeMeters)
+        }
+
         // 3. 3D Clusters (TLV 2) as translucent green ground hexagons at z = 0.08 m
         if (showClusters && frame != null) {
             val clusters = frame.clusters
@@ -749,7 +769,7 @@ class BevGlVertexPacker(
         }
 
         // 5. 3D Tracked Targets (TLV 3) + ADAS FCW/ACC 3D Bounding Boxes & Billboard Labels
-        if (showTracks && frame != null) {
+        if (showTracks && frame != null && trackerSourceMode != TrackerSourceMode.CUSTOM) {
             val packedMatch = BevTrackAssociator.matchPacked(frame, confirmedTracksOnly)
             val matchedFcwIndex = BevTrackAssociator.unpackFcwIndex(packedMatch)
             val matchedAccIndex = BevTrackAssociator.unpackAccIndex(packedMatch)
@@ -902,6 +922,18 @@ class BevGlVertexPacker(
         }
 
         packVisionTracks3D(visionTracks, visionRelCamSin, visionRelCamCos, fusedScene, isFusionLinked)
+
+        if (showTracks && trackerSourceMode.needsCustomEngine && customPerception != null) {
+            packCustomTracks3D(
+                snap = customPerception,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                maxRangeMeters = maxRangeMeters,
+                mvp3d16 = mvp3d16,
+                atlas = atlas,
+                confirmedTracksOnly = confirmedTracksOnly
+            )
+        }
 
         finalizeCountsAndCommit()
     }
@@ -1146,6 +1178,221 @@ class BevGlVertexPacker(
         val rightX = diag.roadBoundaryRightX
         if (rightX.isFinite() && rightX in 0.2f..30.0f) {
             pushLine3D(rightX, 0.5f, 0.05f, rightX, laneEndM, 0.05f, 0.463f, 1.0f, 0.012f, 0.85f)
+        }
+    }
+
+    private fun packCustomDogma2D(
+        snap: CustomPerceptionSnapshot,
+        originX: Float,
+        originY: Float,
+        scale: Float,
+        canvasWidth: Float,
+        maxRangeMeters: Float
+    ) {
+        // 1) Smooth average-width drivable road corridor ribbon
+        val corr = snap.corridorFlat
+        if (corr.size >= 180) {
+            val maxBin = minOf(59, maxRangeMeters.toInt())
+            for (b in 1 until maxBin) {
+                val y0 = (b + 1).toFloat()
+                val y1 = (b + 2).toFloat()
+                val xl0 = corr[60 + b]
+                val xl1 = corr[60 + b + 1]
+                val xr0 = corr[120 + b]
+                val xr1 = corr[120 + b + 1]
+                if (!xl0.isFinite() || !xl1.isFinite() || !xr0.isFinite() || !xr1.isFinite()) continue
+                val sxL0 = originX + xl0 * scale; val sy0 = originY - y0 * scale
+                val sxR0 = originX + xr0 * scale
+                val sxL1 = originX + xl1 * scale; val sy1 = originY - y1 * scale
+                val sxR1 = originX + xr1 * scale
+                pushTriangle2D(sxL0, sy0, sxR0, sy0, sxR1, sy1, 0.58f, 0.22f, 0.85f, 0.14f)
+                pushTriangle2D(sxL0, sy0, sxR1, sy1, sxL1, sy1, 0.58f, 0.22f, 0.85f, 0.14f)
+                pushLine3D(sxL0, sy0, 0f, sxL1, sy1, 0f, 0.72f, 0.42f, 0.98f, 0.55f)
+                pushLine3D(sxR0, sy0, 0f, sxR1, sy1, 0f, 0.72f, 0.42f, 0.98f, 0.55f)
+            }
+        }
+
+        // 2) Occupied DOGMa cells (0.5m x 0.5m) colored by semantic cell_class
+        val cells = snap.occupiedCellsFlat
+        val nCells = snap.occupiedCellCount
+        val halfCellPx = maxOf(1.5f, 0.25f * scale)
+        for (i in 0 until nCells) {
+            val off = i * 4
+            val cxM = cells[off]
+            val cyM = cells[off + 1]
+            if (cyM > maxRangeMeters) continue
+            val sx = originX + cxM * scale
+            val sy = originY - cyM * scale
+            if (sy !in 0f..originY || sx !in 0f..canvasWidth) continue
+            val cls = cells[off + 2].toInt()
+            val prob = cells[off + 3].coerceIn(0.55f, 1.0f)
+            val a = 0.22f + 0.45f * ((prob - 0.55f) / 0.45f)
+            val r: Float; val g: Float; val b: Float
+            when (cls) {
+                3 -> { r = 0.96f; g = 0.26f; b = 0.36f }  // WALL / GUARDRAIL (crimson)
+                6 -> { r = 0.67f; g = 0.28f; b = 0.96f }  // BUILDING (violet)
+                1 -> { r = 0.22f; g = 0.78f; b = 0.36f }  // FOLIAGE (green)
+                2 -> { r = 0.25f; g = 0.68f; b = 0.98f }  // OVERHEAD (sky blue)
+                else -> { r = 1.0f; g = 0.68f; b = 0.16f } // STATIC OBJECT (amber)
+            }
+            val x0 = sx - halfCellPx; val x1 = sx + halfCellPx
+            val y0 = sy - halfCellPx; val y1 = sy + halfCellPx
+            pushTriangle2D(x0, y0, x1, y0, x1, y1, r, g, b, a)
+            pushTriangle2D(x0, y0, x1, y1, x0, y1, r, g, b, a)
+        }
+    }
+
+    private fun packCustomDogma3D(
+        snap: CustomPerceptionSnapshot,
+        maxRangeMeters: Float
+    ) {
+        val corr = snap.corridorFlat
+        if (corr.size >= 180) {
+            val maxBin = minOf(59, maxRangeMeters.toInt())
+            val zRib = 0.018f
+            for (b in 1 until maxBin) {
+                val y0 = (b + 1).toFloat()
+                val y1 = (b + 2).toFloat()
+                val xl0 = corr[60 + b]
+                val xl1 = corr[60 + b + 1]
+                val xr0 = corr[120 + b]
+                val xr1 = corr[120 + b + 1]
+                if (!xl0.isFinite() || !xl1.isFinite() || !xr0.isFinite() || !xr1.isFinite()) continue
+                pushTriangle3D(xl0, y0, zRib, xr0, y0, zRib, xr1, y1, zRib, 0.58f, 0.22f, 0.85f, 0.18f)
+                pushTriangle3D(xl0, y0, zRib, xr1, y1, zRib, xl1, y1, zRib, 0.58f, 0.22f, 0.85f, 0.18f)
+                pushLine3D(xl0, y0, 0.03f, xl1, y1, 0.03f, 0.72f, 0.42f, 0.98f, 0.62f)
+                pushLine3D(xr0, y0, 0.03f, xr1, y1, 0.03f, 0.72f, 0.42f, 0.98f, 0.62f)
+            }
+        }
+
+        val cells = snap.occupiedCellsFlat
+        val nCells = snap.occupiedCellCount
+        val zCell = 0.028f
+        for (i in 0 until nCells) {
+            val off = i * 4
+            val cxM = cells[off]
+            val cyM = cells[off + 1]
+            if (cyM > maxRangeMeters) continue
+            val cls = cells[off + 2].toInt()
+            val prob = cells[off + 3].coerceIn(0.55f, 1.0f)
+            val a = 0.28f + 0.50f * ((prob - 0.55f) / 0.45f)
+            val r: Float; val g: Float; val b: Float
+            when (cls) {
+                3 -> { r = 0.96f; g = 0.26f; b = 0.36f }
+                6 -> { r = 0.67f; g = 0.28f; b = 0.96f }
+                1 -> { r = 0.22f; g = 0.78f; b = 0.36f }
+                2 -> { r = 0.25f; g = 0.68f; b = 0.98f }
+                else -> { r = 1.0f; g = 0.68f; b = 0.16f }
+            }
+            pushFilledFootprint3D(cxM, cyM, zCell, 0.24f, 0.24f, 0f, r, g, b, a)
+        }
+    }
+
+    private fun packCustomTracks2D(
+        snap: CustomPerceptionSnapshot,
+        originX: Float,
+        originY: Float,
+        scale: Float,
+        canvasWidth: Float,
+        atlas: BevGlyphAtlasMetrics,
+        confirmedTracksOnly: Boolean
+    ) {
+        val tracks = snap.tracks
+        for (i in tracks.indices) {
+            val t = tracks[i]
+            if (confirmedTracksOnly && !t.isConfirmedOrCoasted) continue
+            val tx = originX + t.x * scale
+            val ty = originY - t.y * scale
+            if (ty !in 0f..originY || tx !in 0f..canvasWidth) continue
+
+            val halfW = maxOf(6f, (t.minorSize * 0.5f) * scale)
+            val halfL = maxOf(7f, (t.majorSize * 0.5f) * scale)
+            val r: Float; val g: Float; val b: Float
+            if (t.isStationary) {
+                r = 1.0f; g = 0.70f; b = 0.0f
+            } else {
+                r = 0.0f; g = 0.90f; b = 1.0f
+            }
+            val a = if (t.isConfirmedOrCoasted) 0.95f else 0.45f
+            val xL = tx - halfW; val xR = tx + halfW
+            val yT = ty - halfL; val yB = ty + halfL
+            pushThickSegment2D(xL, yT, xR, yT, 1.3f, r, g, b, a)
+            pushThickSegment2D(xR, yT, xR, yB, 1.3f, r, g, b, a)
+            pushThickSegment2D(xR, yB, xL, yB, 1.3f, r, g, b, a)
+            pushThickSegment2D(xL, yB, xL, yT, 1.3f, r, g, b, a)
+
+            if (!t.isStationary) {
+                val vxPx = t.vx * scale * 0.5f
+                val vyPx = -t.vy * scale * 0.5f
+                if (hypot(vxPx, vyPx) > 4f) {
+                    pushLine3D(tx, ty, 0f, tx + vxPx, ty + vyPx, 0f, r, g, b, a)
+                }
+            }
+
+            labelSb.setLength(0)
+            labelSb.append(if (t.isStationary) 'S' else 'D').append(t.tid)
+            pushCenteredText(
+                text = labelSb,
+                centerX = tx,
+                baselineY = yT - 5f,
+                textSizePx = 22f,
+                atlas = atlas,
+                r = r, g = g, b = b, a = a
+            )
+        }
+    }
+
+    private fun packCustomTracks3D(
+        snap: CustomPerceptionSnapshot,
+        widthPx: Float,
+        heightPx: Float,
+        maxRangeMeters: Float,
+        mvp3d16: FloatArray,
+        atlas: BevGlyphAtlasMetrics,
+        confirmedTracksOnly: Boolean
+    ) {
+        val tracks = snap.tracks
+        for (i in tracks.indices) {
+            val t = tracks[i]
+            if (confirmedTracksOnly && !t.isConfirmedOrCoasted) continue
+            if (t.y < 0.5f || t.y > maxRangeMeters * 1.25f) continue
+
+            val halfW = (t.minorSize * 0.5f).coerceIn(0.4f, 3.0f)
+            val halfL = (t.majorSize * 0.5f).coerceIn(0.45f, 7.0f)
+            val boxH = if (t.isStationary) 1.35f else 1.65f
+            val yawRad = (-t.orientationDeg * (Math.PI / 180.0)).toFloat()
+            val r: Float; val g: Float; val b: Float
+            if (t.isStationary) {
+                r = 1.0f; g = 0.70f; b = 0.0f
+            } else {
+                r = 0.0f; g = 0.90f; b = 1.0f
+            }
+            val a = if (t.isConfirmedOrCoasted) 0.95f else 0.45f
+
+            pushFilledFootprint3D(t.x, t.y, 0.05f, halfW, halfL, yawRad, r, g, b, a * 0.28f)
+            pushWireBox3D(t.x, t.y, halfW, halfL, boxH, yawRad, r, g, b, a)
+
+            if (!t.isStationary) {
+                val vxM = t.vx * 0.6f
+                val vyM = t.vy * 0.6f
+                val vLen = hypot(vxM, vyM)
+                if (vLen > 0.4f) {
+                    pushLine3D(t.x, t.y, 0.40f, t.x + vxM, t.y + vyM, 0.40f, r, g, b, a)
+                }
+            }
+
+            if (BevCameraController.projectWorldToScreen(t.x, t.y, boxH + 0.45f, mvp3d16, widthPx, heightPx, projXY)) {
+                labelSb.setLength(0)
+                labelSb.append(if (t.isStationary) 'S' else 'D').append(t.tid)
+                pushCenteredText(
+                    text = labelSb,
+                    centerX = projXY[0],
+                    baselineY = projXY[1],
+                    textSizePx = 22f,
+                    atlas = atlas,
+                    r = r, g = g, b = b, a = a
+                )
+            }
         }
     }
 

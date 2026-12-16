@@ -778,6 +778,29 @@ fun RadarBevPlot(
                         isLandscape = isLandscape,
                         onClick = { viewModel.setBevConfirmedTracksOnly(!debugState.bevConfirmedTracksOnly) }
                     )
+                    if (useGlBackend) {
+                        val customSnap by viewModel.latestCustomPerception.collectAsState()
+                        val mode = debugState.bevTrackerSourceMode
+                        val msTag = if (mode.needsCustomEngine && customSnap != null) {
+                            " ${"%.1f".format(customSnap!!.procTimeUs / 1000f)}ms"
+                        } else {
+                            ""
+                        }
+                        BevPanelActionChip(
+                            label = "Src:${mode.shortLabel}$msTag",
+                            active = mode.needsCustomEngine,
+                            accentColor = Color(0xFF00E5FF),
+                            isLandscape = isLandscape,
+                            onClick = { viewModel.cycleBevTrackerSourceMode() }
+                        )
+                        BevPanelActionChip(
+                            label = if (debugState.bevShowDogmaGrid) "DOGMa ON" else "DOGMa OFF",
+                            active = debugState.bevShowDogmaGrid,
+                            accentColor = Color(0xFFCE93D8),
+                            isLandscape = isLandscape,
+                            onClick = { viewModel.setBevShowDogmaGrid(!debugState.bevShowDogmaGrid) }
+                        )
+                    }
                     BevPanelActionChip(
                         label = "Fus:${debugState.fusionDisplayMode.shortLabel}",
                         active = debugState.fusionDisplayMode.isFusionActive,

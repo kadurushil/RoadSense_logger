@@ -325,6 +325,29 @@ fun FullscreenRadarBevPreview(
                                 selectedFg = Color(0xFFFFD54F),
                                 onClick = { viewModel.setBevConfirmedTracksOnly(!debugState.bevConfirmedTracksOnly) }
                             )
+                            if (debugState.useGlBevRenderer) {
+                                val customSnap by viewModel.latestCustomPerception.collectAsState()
+                                val mode = debugState.bevTrackerSourceMode
+                                val msTag = if (mode.needsCustomEngine && customSnap != null) {
+                                    " ${"%.1f".format(customSnap!!.procTimeUs / 1000f)}ms"
+                                } else {
+                                    ""
+                                }
+                                SbsFloatingChip(
+                                    label = "Src:${mode.shortLabel}$msTag",
+                                    selected = mode.needsCustomEngine,
+                                    selectedBg = Color(0xFF006064).copy(alpha = 0.85f),
+                                    selectedFg = Color(0xFF00E5FF),
+                                    onClick = { viewModel.cycleBevTrackerSourceMode() }
+                                )
+                                SbsFloatingChip(
+                                    label = if (debugState.bevShowDogmaGrid) "DOGMa ON" else "DOGMa OFF",
+                                    selected = debugState.bevShowDogmaGrid,
+                                    selectedBg = Color(0xFF4A148C).copy(alpha = 0.80f),
+                                    selectedFg = Color(0xFFCE93D8),
+                                    onClick = { viewModel.setBevShowDogmaGrid(!debugState.bevShowDogmaGrid) }
+                                )
+                            }
                             SbsFloatingChip(
                                 label = "Fus:${debugState.fusionDisplayMode.shortLabel}",
                                 selected = debugState.fusionDisplayMode.isFusionActive,
