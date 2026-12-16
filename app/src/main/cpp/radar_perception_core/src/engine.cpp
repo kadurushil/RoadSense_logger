@@ -1,0 +1,161 @@
+#include "engine.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+
+namespace rpc {
+
+RadarPerceptionEngine::RadarPerceptionEngine(const RpcProfile* profile)
+    : profile_(profile),
+      ego_estimator_(profile_),
+      preprocessor_(profile_),
+      occupancy_grid_(profile_),
+      dynamic_tracker_(profile_) {}
+
+void RadarPerceptionEngine::reset() {
+    ego_estimator_.reset();
+    occupancy_grid_.reset();
+    dynamic_tracker_.reset();
+}
+
+int32_t RadarPerceptionEngine::process_frame(
+    int32_t num_points,
+    const float* xr,
+    const float* yr,
+    const float* zr,
+    const float* vr,
+    const float* snr_db,
+    float dt_s,
+    const RpcEgoHint* ego_hint,
+    RpcFrameOutput* out
+) {
+    if (out == nullptr) return -1;
+    if (num_points < 0) return -2;
+    if (num_points > 0 && (xr == nullptr || yr == nullptr || zr == nullptr || vr == nullptr || snr_db == nullptr)) {
+        return -3;
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const int32_t n = std::min<int32_t>(num_points, RPC_MAX_POINTS);
+
+    // Stage 0: Tiered Ego-Motion & ZUPT Lock
+    const RpcEgoState ego = ego_estimator_.update(n, xr, yr, vr, dt_s, ego_hint);
+
+    // Normalize TI DSP elevation sign (dss_data_path.c outputs -sin(el))
+    const float z_sign = profile_.raw().z_sign;
+    for (int32_t i = 0; i < n; ++i) {
+        zr_up_[i] = zr[i] * z_sign;
+    }
+
+    // Stage 1: Physics Preprocessor & Non-Destructive Geometric Multipath Tagger
+    const uint8_t* static_prior = occupancy_grid_.get_mature_static_mask();
+    const uint8_t* zone_prior = occupancy_grid_.get_warped_zone_grid(ego);
+    preprocessor_.process(
+        n, xr, yr, zr_up_, vr, snr_db, ego,
+        occupancy_grid_.left_guardrail_x(),
+        occupancy_grid_.right_guardrail_x(),
+        static_prior, zone_prior,
+        annotations_
+    );
+
+    // Stage 2A & 2A-2: 2D Static Occupancy Grid + Structural Road Corridor
+    int32_t n_static = 0;
+    int32_t n_promotions = 0;
+    const bool want_snap = (out->build_grid_snapshot != 0);
+    occupancy_grid_.update(
+        n, xr, yr, zr_up_, annotations_, ego, dt_s,
+        corridor_, static_tracks_, n_static,
+        promotions_, n_promotions,
+        want_snap, out->out_occ_prob, out->out_cell_class
+    );
+
+    // Stage 2B: GTRACK Point-to-Track Allocation + 2-Model IMM-EKF + Polar DBSCAN
+    int32_t n_dynamic = 0;
+    dynamic_tracker_.update(
+        n, xr, yr, vr, snr_db, annotations_, ego, dt_s,
+        promotions_, n_promotions, &corridor_,
+        dynamic_tracks_, n_dynamic
+    );
+
+    // Cross-path mutual exclusion: suppress stale static S* tracks directly under mature moving D* tracks
+    int32_t mature_dyn_idx[RPC_MAX_DYNAMIC_TRACKS];
+    int32_t n_mature_dyn = 0;
+    for (int32_t i = 0; i < n_dynamic; ++i) {
+        const RpcTrackOutput& d = dynamic_tracks_[i];
+        if (d.state == RPC_TRACK_STATE_CONFIRMED && d.hits >= 5) {
+            const double wspd = std::hypot(
+                static_cast<double>(d.vx) + static_cast<double>(ego.vx_right_mps),
+                static_cast<double>(d.vy) + static_cast<double>(ego.vy_fwd_mps)
+            );
+            if (wspd >= 2.0) {
+                mature_dyn_idx[n_mature_dyn++] = i;
+            }
+        }
+    }
+
+    // Populate caller output buffers
+    out->ego_state = ego;
+    out->left_guardrail_x = occupancy_grid_.left_guardrail_x();
+    out->right_guardrail_x = occupancy_grid_.right_guardrail_x();
+
+    if (n > 0) {
+        const size_t fbytes = static_cast<size_t>(n) * sizeof(float);
+        const size_t bbytes = static_cast<size_t>(n) * sizeof(uint8_t);
+        const size_t ibytes = static_cast<size_t>(n) * sizeof(int32_t);
+        if (out->out_range_m) std::memcpy(out->out_range_m, annotations_.range_m, fbytes);
+        if (out->out_azimuth_rad) std::memcpy(out->out_azimuth_rad, annotations_.azimuth_rad, fbytes);
+        if (out->out_world_vr_mps) std::memcpy(out->out_world_vr_mps, annotations_.world_vr_mps, fbytes);
+        if (out->out_excess_snr_db) std::memcpy(out->out_excess_snr_db, annotations_.excess_snr_db, fbytes);
+        if (out->out_z_trust_weight) std::memcpy(out->out_z_trust_weight, annotations_.z_trust_weight, fbytes);
+        if (out->out_motion_class) std::memcpy(out->out_motion_class, annotations_.motion_class, bbytes);
+        if (out->out_multipath_flag) std::memcpy(out->out_multipath_flag, annotations_.multipath_flag, bbytes);
+        if (out->out_assigned_track_id) std::memcpy(out->out_assigned_track_id, annotations_.assigned_track_id, ibytes);
+        if (out->out_clutter_hint) std::memcpy(out->out_clutter_hint, annotations_.clutter_hint, bbytes);
+        if (out->out_scene_zone) std::memcpy(out->out_scene_zone, annotations_.scene_zone, bbytes);
+    }
+
+    int32_t out_t = 0;
+    const int32_t cap_t = (out->out_tracks != nullptr) ? out->tracks_capacity : 0;
+    for (int32_t i = 0; i < n_dynamic && out_t < cap_t; ++i) {
+        out->out_tracks[out_t++] = dynamic_tracks_[i];
+    }
+    for (int32_t i = 0; i < n_static && out_t < cap_t; ++i) {
+        const RpcTrackOutput& st = static_tracks_[i];
+        bool suppressed = false;
+        for (int32_t m = 0; m < n_mature_dyn; ++m) {
+            const RpcTrackOutput& d = dynamic_tracks_[mature_dyn_idx[m]];
+            if (std::hypot(static_cast<double>(st.x - d.x), static_cast<double>(st.y - d.y)) < 1.5) {
+                suppressed = true;
+                break;
+            }
+        }
+        if (!suppressed) {
+            out->out_tracks[out_t++] = st;
+        }
+    }
+    out->num_tracks = out_t;
+
+    const int32_t n_struct_copy = (out->out_structures != nullptr)
+                                      ? std::min(corridor_.num_structures, out->structures_capacity)
+                                      : 0;
+    if (n_struct_copy > 0) {
+        std::memcpy(out->out_structures, corridor_.structures, static_cast<size_t>(n_struct_copy) * sizeof(RpcSceneStructure));
+    }
+    out->num_structures = n_struct_copy;
+
+    if (out->out_y_bins_m) std::memcpy(out->out_y_bins_m, corridor_.y_bins_m, RPC_N_Y_BINS * sizeof(float));
+    if (out->out_x_center_m) std::memcpy(out->out_x_center_m, corridor_.x_center_m, RPC_N_Y_BINS * sizeof(float));
+    if (out->out_x_left_wall_m) std::memcpy(out->out_x_left_wall_m, corridor_.x_left_wall_m, RPC_N_Y_BINS * sizeof(float));
+    if (out->out_x_right_wall_m) std::memcpy(out->out_x_right_wall_m, corridor_.x_right_wall_m, RPC_N_Y_BINS * sizeof(float));
+    if (out->out_left_solid_mask) std::memcpy(out->out_left_solid_mask, corridor_.left_solid_mask, RPC_N_Y_BINS);
+    if (out->out_right_solid_mask) std::memcpy(out->out_right_solid_mask, corridor_.right_solid_mask, RPC_N_Y_BINS);
+    if (out->out_zone_grid) std::memcpy(out->out_zone_grid, corridor_.zone_grid, RPC_GRID_CELLS);
+
+    const auto t1 = std::chrono::steady_clock::now();
+    out->proc_time_ms = std::chrono::duration<float, std::milli>(t1 - t0).count();
+    return 0;
+}
+
+}  // namespace rpc

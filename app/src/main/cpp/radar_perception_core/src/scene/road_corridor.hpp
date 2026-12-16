@@ -1,0 +1,73 @@
+#pragma once
+
+#include "rpc_types.h"
+#include "connected_components.hpp"
+#include "structure_classifier.hpp"
+
+#include <cstdint>
+
+namespace rpc {
+
+/** Internal zero-allocation output container for Stage 2A-2 Road Corridor & Scene Prior. */
+struct RoadCorridorBuf {
+    float y_bins_m[RPC_N_Y_BINS];
+    float x_center_m[RPC_N_Y_BINS];
+    float x_left_wall_m[RPC_N_Y_BINS];
+    float x_right_wall_m[RPC_N_Y_BINS];
+    uint8_t left_solid_mask[RPC_N_Y_BINS];
+    uint8_t right_solid_mask[RPC_N_Y_BINS];
+    uint8_t zone_grid[RPC_GRID_CELLS];
+    RpcSceneStructure structures[RPC_MAX_STRUCTURES];
+    int32_t num_structures = 0;
+};
+
+/**
+ * Stage 2A-2b: Dynamic Road Corridor Ray-Cast, 2D Zone Grid & 50ms Warped Prior.
+ * 1:1 mirror of tools/radar_perception_core/road_corridor.py.
+ */
+class SceneStructureAnalyzer {
+public:
+    static constexpr double kHardInnerGateM = StructureClassifier::kHardInnerGateM;
+
+    SceneStructureAnalyzer() { reset(); }
+
+    void reset();
+
+    /** Returns pointer to previous frame's zone_grid warped into current sensor frame. */
+    const uint8_t* get_warped_zone_grid(const RpcEgoState& ego);
+
+    /**
+     * Classifies structures out of `obstacle_cand_mask` (mutates mask in-place to remove walls/buildings),
+     * updates `cell_class`, fills `corridor`, and outputs scalar left/right wall summaries.
+     */
+    void analyze(
+        uint8_t* obstacle_cand_mask,
+        const float* log_odds,
+        const float* hits,
+        const float* snr_mean,
+        const float* snr_var,
+        uint8_t* cell_class,
+        const RpcEgoState& ego,
+        CclWorkspace& ccl_ws,
+        RoadCorridorBuf& corridor,
+        double* out_left_walls,
+        int32_t& out_num_left_walls,
+        double* out_right_walls,
+        int32_t& out_num_right_walls
+    );
+
+private:
+    StructureClassifier classifier_;
+    double kappa_ema_ = 0.0;
+    float x_left_smooth_[RPC_N_Y_BINS];
+    float x_right_smooth_[RPC_N_Y_BINS];
+    int32_t left_miss_cnt_[RPC_N_Y_BINS];
+    int32_t right_miss_cnt_[RPC_N_Y_BINS];
+
+    uint8_t last_zone_grid_[RPC_GRID_CELLS];
+    uint8_t warped_zone_grid_[RPC_GRID_CELLS];
+    uint8_t wall_mask_[RPC_GRID_CELLS];
+    uint8_t bldg_mask_[RPC_GRID_CELLS];
+};
+
+}  // namespace rpc

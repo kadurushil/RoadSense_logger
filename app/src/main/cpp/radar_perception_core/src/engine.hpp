@@ -1,0 +1,53 @@
+#pragma once
+
+#include "rpc_types.h"
+#include "ego/ego_motion.hpp"
+#include "grid/occupancy_grid.hpp"
+#include "physics/physics_preprocessor.hpp"
+#include "profile/sensor_profile.hpp"
+#include "scene/road_corridor.hpp"
+#include "tracking/gtrack_manager.hpp"
+
+namespace rpc {
+
+/**
+ * Top-level Standalone Dual-Path Radar Perception Engine (Plan #134).
+ *
+ * Orchestrates Stages 0 -> 1 -> 2A -> 2A-2 -> 2B -> Mutual Exclusion with
+ * zero per-frame heap allocations (~1.35 MB fixed workspace per instance).
+ */
+class RadarPerceptionEngine {
+public:
+    explicit RadarPerceptionEngine(const RpcProfile* profile = nullptr);
+
+    void reset();
+
+    int32_t process_frame(
+        int32_t num_points,
+        const float* xr,
+        const float* yr,
+        const float* zr,
+        const float* vr,
+        const float* snr_db,
+        float dt_s,
+        const RpcEgoHint* ego_hint,
+        RpcFrameOutput* out
+    );
+
+private:
+    SensorProfile profile_;
+    EgoMotionEstimator ego_estimator_;
+    PointPhysicsPreprocessor preprocessor_;
+    StaticOccupancyGrid occupancy_grid_;
+    GtrackDynamicTracker dynamic_tracker_;
+
+    // Pre-allocated per-frame scratch buffers
+    float zr_up_[RPC_MAX_POINTS];
+    PointAnnotationsBuf annotations_;
+    RoadCorridorBuf corridor_;
+    RpcTrackOutput static_tracks_[RPC_MAX_STATIC_TRACKS];
+    RpcTrackOutput dynamic_tracks_[RPC_MAX_DYNAMIC_TRACKS];
+    StaticPromotion promotions_[RPC_MAX_STATIC_TRACKS];
+};
+
+}  // namespace rpc
