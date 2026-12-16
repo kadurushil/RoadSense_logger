@@ -11,6 +11,7 @@ Public API:
 """
 
 from .engine import RadarPerceptionEngine
+from .native_engine import NativeRadarPerceptionEngine, is_native_available
 from .profile import RadarSensorProfile
 from .data_models import (
     CLUTTER_FOLIAGE,

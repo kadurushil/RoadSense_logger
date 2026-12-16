@@ -13,7 +13,7 @@ Coordinate Frame (Single-Source Radar ISO Convention):
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
 
@@ -179,6 +179,11 @@ class RoadCorridorState:
     zone_grid: np.ndarray             # uint8 (160, 120): ZONE_DRIVABLE_ROAD / BOUNDARY / BEYOND
     structure_polylines: List[Tuple[str, List[Tuple[float, float]]]] = field(default_factory=list)
     detected_structures: List[SceneStructureDetection] = field(default_factory=list)
+    # Smart obstacle-carved & horizon-limited drivable free-space envelope (20 Hz)
+    x_left_free_m: Optional[np.ndarray] = None   # float32 (60,) carved left drivable boundary
+    x_right_free_m: Optional[np.ndarray] = None  # float32 (60,) carved right drivable boundary
+    drivable_length_m: float = 48.0              # Smoothed unobstructed forward distance (m)
+    blocked_by: str = "OPEN"                     # "OPEN" | "DYNAMIC" | "STATIC" | "WALL" | "SQUEEZE"
 
 
 @dataclass

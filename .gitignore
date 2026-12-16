@@ -40,3 +40,5 @@ tools/.sync_state.json.tmp
 keystore.properties
 *.mcap
 *.npz
+tools/radar_perception_core/bin/
+tools/radar_perception_core/build_native/

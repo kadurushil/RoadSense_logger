@@ -1,8 +1,8 @@
 {
   "session_id": "session_20261209_172815",
   "frames_replayed": 28176,
-  "custom_latency_p50_ms": 8.148,
-  "custom_latency_p95_ms": 18.603,
+  "custom_latency_p50_ms": 8.857,
+  "custom_latency_p95_ms": 15.289,
   "onboard_tlv3": {
     "standstill_frames": 2919,
     "standstill_mean_tracks": 0.911,

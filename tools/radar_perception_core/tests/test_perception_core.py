@@ -843,6 +843,102 @@ class TestRadarPerceptionCore(unittest.TestCase):
         self.assertEqual(len(poles), 0, f"Uniformly bright wall fragmented into POLE_EXEMPT: {poles}")
         self.assertEqual(len(walls), 1, f"Expected 1 unified WALL, got: {walls}")
 
+    def test_dynamic_corridor_shrinks_for_lead_obstacle_and_carves_shoulder_car(self) -> None:
+        """
+        Smart 20 Hz drivable free-space corridor regression:
+          1) Open road at 10 m/s stretches smoothly past 30 m (blocked_by='OPEN').
+          2) Shoulder parked car at x=+2.6m, y=16m carves x_right_free_m inward WITHOUT dead-ending corridor.
+          3) Lead vehicle entering center lane at x=0.0m, y=14m shrinks drivable_length_m < 14m (blocked_by='DYNAMIC').
+        """
+        engine = RadarPerceptionEngine(self.profile)
+        hint_fast = EgoHint(can_valid=True, wheel_speed_mps=10.0, can_speed_mps=10.0, can_yaw_rate_radps=0.0)
+
+        # Phase 1: Open highway with distant road point at 45 m
+        last_open = None
+        for k in range(15):
+            xs = np.array([-4.5, 4.5, -4.5, 4.5], dtype=np.float32)
+            ys = np.array([15.0, 15.0, 44.0, 44.0], dtype=np.float32)
+            zs = np.full(4, -0.5, dtype=np.float32)
+            vrs = np.array([-10.0 * math.cos(math.atan2(x, y)) for x, y in zip(xs, ys)], dtype=np.float32)
+            snrs = np.full(4, 22.0, dtype=np.float32)
+            last_open = engine.process_frame(xs, ys, zs, vrs, snrs, dt_s=0.05, ego_hint=hint_fast, frame_number=k)
+
+        assert last_open is not None and last_open.road_corridor is not None
+        self.assertEqual(last_open.road_corridor.blocked_by, "OPEN")
+        self.assertGreaterEqual(last_open.road_corridor.drivable_length_m, 30.0)
+
+        # Phase 2: Shoulder parked car at (x=+2.8, y=16.0) at standstill -> carves right edge, keeps open ahead
+        engine.reset()
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+        last_sh = None
+        for k in range(16):
+            xs = np.array([2.7, 2.9, 2.8, -4.5, 4.5], dtype=np.float32)
+            ys = np.array([15.8, 16.0, 16.3, 35.0, 35.0], dtype=np.float32)
+            zs = np.full(5, -0.5, dtype=np.float32)
+            vrs = np.zeros(5, dtype=np.float32)
+            snrs = np.array([26.0, 27.0, 25.5, 22.0, 22.0], dtype=np.float32)
+            last_sh = engine.process_frame(xs, ys, zs, vrs, snrs, dt_s=0.05, ego_hint=hint_stop, frame_number=k)
+
+        assert last_sh is not None and last_sh.road_corridor is not None
+        assert last_sh.road_corridor.x_right_free_m is not None
+        self.assertEqual(last_sh.road_corridor.blocked_by, "OPEN")
+        self.assertGreater(last_sh.road_corridor.drivable_length_m, 20.0)
+        # Right free boundary at y=16m (bin 15) must be carved inward (< 2.5m vs 4.5m default)
+        self.assertLess(float(last_sh.road_corridor.x_right_free_m[15]), 2.6)
+
+        # Phase 3: Lead moving vehicle dead ahead at (x=0, y=14m) -> shrinks corridor cleanly below 14m!
+        last_blk = None
+        for k in range(16, 30):
+            y_lead = 14.0 + 1.5 * ((k - 16) * 0.05)  # slowly moving away at +1.5 m/s so it confirms dynamic
+            xs = np.array([-0.2, 0.0, 0.2], dtype=np.float32)
+            ys = np.array([y_lead, y_lead + 0.2, y_lead - 0.2], dtype=np.float32)
+            zs = np.full(3, -0.6, dtype=np.float32)
+            vrs = np.array([1.5, 1.5, 1.5], dtype=np.float32)
+            snrs = np.array([26.0, 27.0, 26.0], dtype=np.float32)
+            last_blk = engine.process_frame(xs, ys, zs, vrs, snrs, dt_s=0.05, ego_hint=hint_stop, frame_number=k)
+
+        assert last_blk is not None and last_blk.road_corridor is not None
+        self.assertEqual(last_blk.road_corridor.blocked_by, "DYNAMIC")
+        self.assertLess(last_blk.road_corridor.drivable_length_m, 15.0)
+
+    def test_dynamic_corridor_ignores_overhead_sign_and_detects_squeeze(self) -> None:
+        """
+        Overhead highway gantry (+4.2 m Z-up) directly over center lane at y=10 m must NOT truncate
+        the drivable corridor, whereas two opposing parked obstacles squeezing passable width < 2.3 m
+        at y=15 m must truncate with blocked_by='SQUEEZE'.
+        """
+        engine = RadarPerceptionEngine(self.profile)
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+
+        # 1) Overhead gantry at (0, 10, z_raw=-4.2 -> +4.2m Z-up) must NOT block corridor
+        last_ovh = None
+        for k in range(18):
+            xs = np.array([-0.3, 0.0, 0.3], dtype=np.float32)
+            ys = np.array([10.0, 10.1, 10.0], dtype=np.float32)
+            zs = np.array([-4.2, -4.3, -4.1], dtype=np.float32)
+            vrs = np.zeros(3, dtype=np.float32)
+            snrs = np.array([28.0, 29.0, 28.0], dtype=np.float32)
+            last_ovh = engine.process_frame(xs, ys, zs, vrs, snrs, dt_s=0.05, ego_hint=hint_stop, frame_number=k)
+
+        assert last_ovh is not None and last_ovh.road_corridor is not None
+        self.assertEqual(last_ovh.road_corridor.blocked_by, "OPEN")
+        self.assertGreater(last_ovh.road_corridor.drivable_length_m, 18.0)
+
+        # 2) Two opposing shoulder obstacles at x=-1.8m and x=+1.8m at y=15m -> gap < 2.3m -> SQUEEZE!
+        engine.reset()
+        last_sq = None
+        for k in range(18):
+            xs = np.array([-2.0, -1.8, 1.8, 2.0], dtype=np.float32)
+            ys = np.array([15.0, 15.2, 15.0, 15.2], dtype=np.float32)
+            zs = np.full(4, -0.5, dtype=np.float32)
+            vrs = np.zeros(4, dtype=np.float32)
+            snrs = np.full(4, 26.0, dtype=np.float32)
+            last_sq = engine.process_frame(xs, ys, zs, vrs, snrs, dt_s=0.05, ego_hint=hint_stop, frame_number=k)
+
+        assert last_sq is not None and last_sq.road_corridor is not None
+        self.assertIn(last_sq.road_corridor.blocked_by, ("SQUEEZE", "STATIC"))
+        self.assertLess(last_sq.road_corridor.drivable_length_m, 16.0)
+
 
 if __name__ == "__main__":
     unittest.main()

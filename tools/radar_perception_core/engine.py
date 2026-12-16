@@ -130,6 +130,20 @@ class RadarPerceptionEngine:
             ]
 
         all_tracks = dynamic_tracks + static_tracks
+
+        # Stage 2C: Refine 20 Hz Drivable Free-Space Corridor Length & Shoulder Carving
+        if road_corridor is not None:
+            self.occupancy_grid.structure_analyzer.compute_drivable_freespace(
+                corridor=road_corridor,
+                tracks=all_tracks,
+                log_odds=self.occupancy_grid.log_odds,
+                hits=self.occupancy_grid.hits,
+                cell_class=self.occupancy_grid.cell_class,
+                xr=xr,
+                yr=yr,
+                ego=ego,
+            )
+
         proc_ms = (time.perf_counter() - t0) * 1000.0
 
         return PerceptionFrameResult(

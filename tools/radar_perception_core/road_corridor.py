@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -33,6 +33,7 @@ from .data_models import (
     EgoState,
     RoadCorridorState,
     SceneStructureDetection,
+    TrackOutput,
     ZONE_BEYOND_STRUCTURE,
     ZONE_DRIVABLE_ROAD,
     ZONE_ROAD_BOUNDARY,
@@ -63,6 +64,8 @@ class SceneStructureAnalyzer:
         self._prev_structs: List[Tuple[str, str, float, float]] = []  # (sid, label, cx_m, cy_m)
         self._next_wall_id: int = 1
         self._next_bldg_id: int = 1
+        # Smoothed dynamic drivable free-space length (asymmetric EMA: fast shrink, smooth expand)
+        self._drivable_len_smooth: float = 30.0
 
     def reset(self) -> None:
         self._kappa_ema = 0.0
@@ -74,6 +77,7 @@ class SceneStructureAnalyzer:
         self._prev_structs.clear()
         self._next_wall_id = 1
         self._next_bldg_id = 1
+        self._drivable_len_smooth = 30.0
 
     def get_warped_zone_grid(self, ego: EgoState) -> np.ndarray:
         """Returns the previous frame's zone_grid warped into the current sensor frame (50ms prior)."""
@@ -559,3 +563,181 @@ class SceneStructureAnalyzer:
             detected_structures=detected_structures,
         )
         return cleaned_obs_mask, corridor, left_walls, right_walls
+
+    def compute_drivable_freespace(
+        self,
+        corridor: RoadCorridorState,
+        tracks: Sequence[TrackOutput],
+        log_odds: np.ndarray,
+        hits: np.ndarray,
+        cell_class: np.ndarray,
+        xr: np.ndarray,
+        yr: np.ndarray,
+        ego: EgoState,
+    ) -> None:
+        """
+        Refines `corridor` in-place with an obstacle-carved & horizon-limited drivable free-space envelope:
+          1. Starts from smooth wall-bounded curved boundaries `x_left_free_m`, `x_right_free_m`.
+          2. Shoulder vehicles/static obstacles carve inward cleanly around their lateral edge (preserving
+             passable lanes); pinch-points narrower than `MIN_PASSABLE_WIDTH_M` (2.3 m) truncate ahead.
+          3. In-path dynamic/static tracks or solid frontal walls/dead-ends truncate `drivable_length_m`
+             right at their near bumper/face (`blocked_by` = DYNAMIC / STATIC / WALL / SQUEEZE).
+          4. On open roads, adapts lookahead smoothly to radar visibility & ego speed (`[18..55 m]`),
+             with asymmetric temporal EMA (fast shrink 0.65 on obstacles, smooth expand 0.18 when clear).
+        """
+        n_b = len(corridor.y_bins_m)
+        if n_b == 0:
+            return
+
+        ego_half_w = 1.05       # Ego vehicle half-width + side mirror buffer (2.1 m tube)
+        min_pass_w = 2.30       # Minimum gap width required to squeeze past shoulder obstacles
+        max_horizon_m = 55.0
+
+        # 1. Smooth baseline wall-bounded corridor edges relative to curved centerline x_c(y)
+        left_offs = [
+            float(corridor.x_left_wall_m[b_i] - corridor.x_center_m[b_i])
+            for b_i in range(1, min(48, n_b))
+            if math.isfinite(float(corridor.x_left_wall_m[b_i]))
+        ]
+        right_offs = [
+            float(corridor.x_right_wall_m[b_i] - corridor.x_center_m[b_i])
+            for b_i in range(1, min(48, n_b))
+            if math.isfinite(float(corridor.x_right_wall_m[b_i]))
+        ]
+        default_l_off = float(np.clip(np.mean(left_offs), -9.5, -2.1)) if len(left_offs) >= 2 else -4.5
+        default_r_off = float(np.clip(np.mean(right_offs), 2.1, 9.5)) if len(right_offs) >= 2 else 4.5
+
+        xl_raw = np.empty(n_b, dtype=np.float64)
+        xr_raw = np.empty(n_b, dtype=np.float64)
+        for b_i in range(n_b):
+            xc = float(corridor.x_center_m[b_i])
+            xl_w = float(corridor.x_left_wall_m[b_i])
+            xr_w = float(corridor.x_right_wall_m[b_i])
+            xl_raw[b_i] = float(np.clip(xl_w, xc - 9.5, xc - 1.35)) if math.isfinite(xl_w) else (xc + default_l_off)
+            xr_raw[b_i] = float(np.clip(xr_w, xc + 1.35, xc + 9.5)) if math.isfinite(xr_w) else (xc + default_r_off)
+
+        # Gentle 5-tap longitudinal smooth on baseline wall edges
+        xl_free = np.empty(n_b, dtype=np.float64)
+        xr_free = np.empty(n_b, dtype=np.float64)
+        for b_i in range(n_b):
+            i0 = max(0, b_i - 2)
+            i1 = min(n_b, b_i + 3)
+            xl_free[b_i] = float(np.mean(xl_raw[i0:i1]))
+            xr_free[b_i] = float(np.mean(xr_raw[i0:i1]))
+
+        # 2. Sensor perception visibility horizon on open road (adapts to speed & real radar reach)
+        ego_spd = math.hypot(ego.vx_right_mps, ego.vy_fwd_mps)
+        speed_horizon = float(np.clip(22.0 + 2.6 * ego_spd, 22.0, max_horizon_m))
+        vis_reach = 22.0
+        if yr.size > 0:
+            in_fwd = (yr >= 2.0) & (yr <= max_horizon_m) & (np.abs(xr) <= 12.0)
+            if np.any(in_fwd):
+                vis_reach = max(vis_reach, float(np.percentile(yr[in_fwd], 92)) + 4.0)
+        for b_i in range(n_b - 1, 1, -1):
+            if math.isfinite(float(corridor.x_left_wall_m[b_i])) or math.isfinite(float(corridor.x_right_wall_m[b_i])):
+                vis_reach = max(vis_reach, float(corridor.y_bins_m[b_i]) + 3.0)
+                break
+        open_horizon_m = float(np.clip(min(max(speed_horizon, vis_reach), max_horizon_m), 18.0, max_horizon_m))
+
+        y_stop = open_horizon_m
+        blocked_by = "OPEN"
+
+        # 3. Direct Occupancy-Grid Frontal Blocker Scan (catches T-junction walls, gates, dead-ends!)
+        # Excludes CLUTTER_OVERHEAD_SIGN & CLUTTER_FOLIAGE so bridges/trees never truncate the road.
+        solid_occ = (
+            (log_odds >= 2.6)
+            & (hits >= 2.5)
+            & ((cell_class == CLUTTER_OBJECT) | (cell_class == CLUTTER_GUARDRAIL) | (cell_class == CLUTTER_BUILDING))
+        )
+        for b_i in range(1, min(n_b, int(math.ceil(y_stop)))):
+            y_m = float(corridor.y_bins_m[b_i])
+            if y_m >= y_stop:
+                break
+            xc = float(corridor.x_center_m[b_i])
+            iy0 = max(0, int((y_m - 0.5 - self.Y_MIN) / self.CELL_SIZE))
+            iy1 = min(self.NY, iy0 + 2)
+            ix0 = max(0, int(math.floor((xc - ego_half_w - self.X_MIN) / self.CELL_SIZE)))
+            ix1 = min(self.NX, int(math.ceil((xc + ego_half_w - self.X_MIN) / self.CELL_SIZE)))
+            if iy0 < iy1 and ix0 < ix1:
+                patch = solid_occ[iy0:iy1, ix0:ix1]
+                if int(np.sum(patch)) >= 2:
+                    y_cand = max(2.0, y_m - 1.0)
+                    if y_cand < y_stop:
+                        y_stop = y_cand
+                        cls_patch = cell_class[iy0:iy1, ix0:ix1][patch]
+                        is_struct = bool(np.any((cls_patch == CLUTTER_GUARDRAIL) | (cls_patch == CLUTTER_BUILDING)))
+                        blocked_by = "WALL" if is_struct else "STATIC"
+                    break
+
+        # 4. Confirmed Dynamic & Static Track Path Truncation + Lateral Shoulder Carving
+        for t in tracks:
+            if not t.is_confirmed_or_coasted:
+                continue
+            if t.y < 1.5 or t.y > max_horizon_m:
+                continue
+            # Project track oriented footprint onto longitudinal (Y) and lateral (X) extents
+            hdg = math.radians(t.orientation_deg)
+            ch = abs(math.cos(hdg))
+            sh = abs(math.sin(hdg))
+            half_len_y = 0.5 * (t.major_size * ch + t.minor_size * sh)
+            half_wid_x = 0.5 * (t.major_size * sh + t.minor_size * ch)
+
+            y_near = max(2.0, t.y - half_len_y - 0.7)
+            y_far = min(float(n_b), t.y + half_len_y + 0.5)
+            obs_x_l = t.x - half_wid_x - 0.35
+            obs_x_r = t.x + half_wid_x + 0.35
+
+            b_ref = int(np.clip(round(t.y) - 1, 0, n_b - 1))
+            xc_t = float(corridor.x_center_m[b_ref])
+
+            # Does the obstacle overlap the ego driving tube [xc - ego_half_w, xc + ego_half_w]?
+            in_ego_tube = (obs_x_l <= xc_t + ego_half_w) and (obs_x_r >= xc_t - ego_half_w)
+            if in_ego_tube:
+                if y_near < y_stop:
+                    y_stop = y_near
+                    blocked_by = "DYNAMIC" if not t.is_stationary else "STATIC"
+            else:
+                # Shoulder / adjacent-lane obstacle: smoothly carve that side of the corridor!
+                b0 = max(0, int(math.floor(y_near - 2.0)) - 1)
+                b1 = min(n_b, int(math.ceil(y_far + 1.5)))
+                for b_i in range(b0, b1):
+                    yb = float(corridor.y_bins_m[b_i])
+                    # Smooth 2 m ramp-in / 1.5 m ramp-out taper
+                    if yb < y_near:
+                        w_tap = max(0.0, 1.0 - (y_near - yb) / 2.0)
+                    elif yb > y_far:
+                        w_tap = max(0.0, 1.0 - (yb - y_far) / 1.5)
+                    else:
+                        w_tap = 1.0
+                    if w_tap <= 0.0:
+                        continue
+                    if obs_x_r < xc_t:
+                        # Left-side obstacle pulls left corridor edge rightward
+                        target_l = max(xl_free[b_i], obs_x_r)
+                        xl_free[b_i] = xl_free[b_i] + w_tap * (target_l - xl_free[b_i])
+                    elif obs_x_l > xc_t:
+                        # Right-side obstacle pulls right corridor edge leftward
+                        target_r = min(xr_free[b_i], obs_x_l)
+                        xr_free[b_i] = xr_free[b_i] + w_tap * (target_r - xr_free[b_i])
+
+        # 5. Pinch-Point / Squeeze Check (two shoulder obstacles narrowing passable gap < 2.3 m)
+        for b_i in range(1, min(n_b, int(math.ceil(y_stop)))):
+            y_m = float(corridor.y_bins_m[b_i])
+            if y_m >= y_stop:
+                break
+            if (xr_free[b_i] - xl_free[b_i]) < min_pass_w:
+                y_cand = max(2.0, y_m - 0.8)
+                if y_cand < y_stop:
+                    y_stop = y_cand
+                    blocked_by = "SQUEEZE"
+                break
+
+        # 6. Asymmetric Temporal Smoothing (fast shrink on obstacles, smooth expand when path opens)
+        target_len = float(np.clip(y_stop, 2.0, max_horizon_m))
+        alpha_len = 0.65 if target_len < self._drivable_len_smooth else 0.18
+        self._drivable_len_smooth = alpha_len * target_len + (1.0 - alpha_len) * self._drivable_len_smooth
+
+        corridor.x_left_free_m = xl_free.astype(np.float32)
+        corridor.x_right_free_m = xr_free.astype(np.float32)
+        corridor.drivable_length_m = float(self._drivable_len_smooth)
+        corridor.blocked_by = blocked_by

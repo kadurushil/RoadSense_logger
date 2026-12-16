@@ -56,6 +56,7 @@ if REPO_ROOT not in sys.path:
 from tools.radar_characterization.projection import compute_reliable_camera_fov_mask
 from tools.radar_characterization.session_reader import AlignedSession, load_raw_session
 from tools.radar_perception_core.engine import RadarPerceptionEngine
+from tools.radar_perception_core.native_engine import NativeRadarPerceptionEngine, is_native_available
 from tools.radar_perception_core.profile import RadarSensorProfile
 from tools.radar_perception_core.data_models import EgoHint, PerceptionFrameResult, TrackOutput
 
@@ -302,9 +303,17 @@ def replay_session(
     profile: RadarSensorProfile,
     keep_grid_stride: int = 0,
     wheel_speeds_mps: Optional[Sequence[float]] = None,
+    backend: str = "auto",
 ) -> Tuple[List[PerceptionFrameResult], Dict[str, Any]]:
-    """Replays an AlignedSession through RadarPerceptionEngine and scores against Onboard TLV 3."""
-    engine = RadarPerceptionEngine(profile)
+    """Replays an AlignedSession through RadarPerceptionEngine (C++17 native or Python) and scores against Onboard TLV 3."""
+    use_native = (backend == "native") or (backend == "auto" and is_native_available())
+    if use_native:
+        engine = NativeRadarPerceptionEngine(profile)
+        backend_label = "C++17 native (radar_perception.dll)"
+    else:
+        engine = RadarPerceptionEngine(profile)
+        backend_label = "Python reference"
+    print(f"[+] Perception backend: {backend_label}")
     results: List[PerceptionFrameResult] = []
 
     custom_tracks_eval: List[List[Tuple[int, float, float, bool]]] = []
@@ -367,8 +376,11 @@ def replay_session(
             mono_ns=rf.mono_ns,
             build_grid_snapshot=need_grid,
         )
-        if not need_grid:
+        if keep_grid_stride <= 0:
             res.road_corridor = None
+        elif res.road_corridor is not None:
+            # Release 19.2 KB zone_grid per frame after engine step; retain 20 Hz corridor & structure vectors
+            res.road_corridor.zone_grid = np.empty((0, 0), dtype=np.uint8)
         results.append(res)
         latencies_ms.append(res.proc_time_ms)
         ss_flags.append(res.ego_state.is_standstill)
@@ -552,11 +564,12 @@ def _build_point_ownership_pc(rf_pts: np.ndarray, res: PerceptionFrameResult, ut
 
 def _build_road_corridor_scene_update(res: PerceptionFrameResult, utc_ns: int):
     """
-    Builds foxglove.SceneUpdate on /radar/road_corridor (Plan #132B):
-      - Translucent green drivable-road ribbon (TriangleListPrimitive) smoothed longitudinally
-        across y_bins so sparse roadside trees/posts never notch jagged steps into the ribbon.
-      - Thin clean left/right corridor boundary rails tracing the smoothed envelope.
-      (Jagged per-cluster wall/building polylines removed; PCA shapes live cleanly on /radar/sceneanalyzer.)
+    Builds 20 Hz foxglove.SceneUpdate on /radar/road_corridor:
+      - Smooth curved drivable free-space ribbon dynamically truncated at `rc.drivable_length_m`
+        (exact fractional interpolation at the front tip -> zero 2m stepping) and laterally carved
+        around shoulder obstacles (`rc.x_left_free_m`, `rc.x_right_free_m`).
+      - Dynamic safety color tint (emerald open -> amber caution -> orange-red tight blockage) +
+        front stop-bar and tip readout (`FREE XX.Xm [OPEN|DYN|STATIC|WALL|SQUEEZE]`).
     """
     from foxglove_schemas_protobuf.LinePrimitive_pb2 import LinePrimitive
     from foxglove_schemas_protobuf.SceneUpdate_pb2 import SceneUpdate
@@ -570,48 +583,73 @@ def _build_road_corridor_scene_update(res: PerceptionFrameResult, utc_ns: int):
     ent.timestamp.seconds = sec
     ent.timestamp.nanos = nano
     ent.lifetime.seconds = 0
-    ent.lifetime.nanos = 350_000_000
+    ent.lifetime.nanos = 150_000_000
 
     rc = res.road_corridor
-    if rc is None:
+    if rc is None or len(rc.y_bins_m) < 3:
         return su
 
-    n_b = min(48, len(rc.y_bins_m))
-    # Compute average left/right road offsets relative to the curved ego centerline
-    # across all valid wall/barrier hits -> smooth constant-width road corridor (zero jagged edges!)
-    left_offs = [
-        float(rc.x_left_wall_m[b_i] - rc.x_center_m[b_i])
-        for b_i in range(1, n_b)
-        if math.isfinite(float(rc.x_left_wall_m[b_i]))
-    ]
-    right_offs = [
-        float(rc.x_right_wall_m[b_i] - rc.x_center_m[b_i])
-        for b_i in range(1, n_b)
-        if math.isfinite(float(rc.x_right_wall_m[b_i]))
-    ]
-    avg_left_off = float(np.clip(np.mean(left_offs), -10.0, -2.0)) if len(left_offs) >= 2 else -4.5
-    avg_right_off = float(np.clip(np.mean(right_offs), 2.0, 10.0)) if len(right_offs) >= 2 else 4.5
+    n_b = len(rc.y_bins_m)
+    y_bins = rc.y_bins_m.astype(np.float64)
+    if rc.x_left_free_m is not None and rc.x_right_free_m is not None:
+        xl_arr = rc.x_left_free_m.astype(np.float64)
+        xr_arr = rc.x_right_free_m.astype(np.float64)
+    else:
+        left_offs = [
+            float(rc.x_left_wall_m[b_i] - rc.x_center_m[b_i])
+            for b_i in range(1, min(48, n_b))
+            if math.isfinite(float(rc.x_left_wall_m[b_i]))
+        ]
+        right_offs = [
+            float(rc.x_right_wall_m[b_i] - rc.x_center_m[b_i])
+            for b_i in range(1, min(48, n_b))
+            if math.isfinite(float(rc.x_right_wall_m[b_i]))
+        ]
+        avg_l = float(np.clip(np.mean(left_offs), -9.5, -2.1)) if len(left_offs) >= 2 else -4.5
+        avg_r = float(np.clip(np.mean(right_offs), 2.1, 9.5)) if len(right_offs) >= 2 else 4.5
+        xl_arr = rc.x_center_m.astype(np.float64) + avg_l
+        xr_arr = rc.x_center_m.astype(np.float64) + avg_r
 
-    xl_med = np.empty(n_b, dtype=np.float64)
-    xr_med = np.empty(n_b, dtype=np.float64)
-    for b_i in range(n_b):
-        xc = float(rc.x_center_m[b_i])
-        xl_med[b_i] = xc + avg_left_off
-        xr_med[b_i] = xc + avg_right_off
+    max_y = float(np.clip(rc.drivable_length_m, 2.5, float(y_bins[-1])))
+    # Build smooth longitudinal sample stations from y=2.0 m up to exact `max_y`
+    y_samples: List[float] = [2.0]
+    y_cur = 3.5
+    while y_cur < max_y - 0.25:
+        y_samples.append(y_cur)
+        y_cur += 1.5
+    y_samples.append(max_y)
 
-    # 1. Translucent green drivable-road ribbon (every 2 m from y=2..50 m)
+    xl_s = np.interp(y_samples, y_bins, xl_arr)
+    xr_s = np.interp(y_samples, y_bins, xr_arr)
+    xc_s = np.interp(y_samples, y_bins, rc.x_center_m.astype(np.float64))
+
+    # Dynamic color coding based on available drivable distance and blocker type
+    is_blocked = rc.blocked_by != "OPEN"
+    if (not is_blocked) or max_y >= 22.0:
+        rib_rgba = (0.10, 0.85, 0.35, 0.18)
+        rail_rgba = (0.20, 0.92, 0.45, 0.58)
+        bar_rgba = (0.25, 0.95, 0.50, 0.70)
+    elif max_y >= 10.0:
+        rib_rgba = (0.76, 0.80, 0.12, 0.20)
+        rail_rgba = (0.95, 0.80, 0.15, 0.65)
+        bar_rgba = (1.00, 0.75, 0.10, 0.88)
+    else:
+        rib_rgba = (0.95, 0.42, 0.10, 0.24)
+        rail_rgba = (1.00, 0.45, 0.12, 0.75)
+        bar_rgba = (1.00, 0.24, 0.12, 0.95)
+
+    # 1. Translucent carved drivable-road ribbon (TriangleListPrimitive)
     tri = ent.triangles.add()
     tri.pose.orientation.w = 1.0
-    tri.color.r, tri.color.g, tri.color.b, tri.color.a = 0.10, 0.85, 0.35, 0.16
+    tri.color.r, tri.color.g, tri.color.b, tri.color.a = rib_rgba
 
     left_rail_pts: List[Tuple[float, float]] = []
     right_rail_pts: List[Tuple[float, float]] = []
-    for b_i in range(1, min(48, n_b - 2), 2):
-        y0 = float(rc.y_bins_m[b_i])
-        y1 = float(rc.y_bins_m[b_i + 2])
-        xl0, xr0 = float(xl_med[b_i]), float(xr_med[b_i])
-        xl1, xr1 = float(xl_med[b_i + 2]), float(xr_med[b_i + 2])
-        if not left_rail_pts:
+    for k in range(len(y_samples) - 1):
+        y0, y1 = float(y_samples[k]), float(y_samples[k + 1])
+        xl0, xr0 = float(xl_s[k]), float(xr_s[k])
+        xl1, xr1 = float(xl_s[k + 1]), float(xr_s[k + 1])
+        if k == 0:
             left_rail_pts.append((y0, -xl0))
             right_rail_pts.append((y0, -xr0))
         left_rail_pts.append((y1, -xl1))
@@ -625,18 +663,40 @@ def _build_road_corridor_scene_update(res: PerceptionFrameResult, utc_ns: int):
             pt = tri.points.add()
             pt.x, pt.y, pt.z = px, py, pz
 
-    # 2. Clean subtle emerald corridor edge rails hugging the smoothed green ribbon
+    # 2. Smooth side corridor boundary rails
     for rail in (left_rail_pts, right_rail_pts):
         if len(rail) >= 2:
             ln = ent.lines.add()
             ln.type = LinePrimitive.Type.LINE_STRIP
             ln.pose.orientation.w = 1.0
-            ln.thickness = 0.15
+            ln.thickness = 0.14
             ln.scale_invariant = False
-            ln.color.r, ln.color.g, ln.color.b, ln.color.a = 0.20, 0.92, 0.45, 0.55
+            ln.color.r, ln.color.g, ln.color.b, ln.color.a = rail_rgba
             for rx_flu, ry_flu in rail:
                 pt = ln.points.add()
                 pt.x, pt.y, pt.z = rx_flu, ry_flu, -0.25
+
+    # 3. Front free-space horizon / stop-bar across tip of drivable corridor
+    tip_bar = ent.lines.add()
+    tip_bar.type = LinePrimitive.Type.LINE_STRIP
+    tip_bar.pose.orientation.w = 1.0
+    tip_bar.thickness = 0.24 if is_blocked else 0.14
+    tip_bar.scale_invariant = False
+    tip_bar.color.r, tip_bar.color.g, tip_bar.color.b, tip_bar.color.a = bar_rgba
+    for ry_flu in (float(-xl_s[-1]), float(-xr_s[-1])):
+        pt = tip_bar.points.add()
+        pt.x, pt.y, pt.z = max_y, ry_flu, -0.22
+
+    # 4. Compact tip HUD label showing live drivable free distance & cause
+    txt = ent.texts.add()
+    txt.pose.position.x = max_y
+    txt.pose.position.y = float(-xc_s[-1])
+    txt.pose.position.z = 0.35
+    txt.billboard = True
+    txt.font_size = 0.50
+    txt.scale_invariant = False
+    txt.text = f"FREE {max_y:.1f}m [{rc.blocked_by}]"
+    txt.color.r, txt.color.g, txt.color.b, txt.color.a = 1.0, 1.0, 1.0, 0.92
 
     return su
 
@@ -662,7 +722,7 @@ def _build_sceneanalyzer_scene_update(res: PerceptionFrameResult, utc_ns: int):
     ent.timestamp.seconds = sec
     ent.timestamp.nanos = nano
     ent.lifetime.seconds = 0
-    ent.lifetime.nanos = 350_000_000
+    ent.lifetime.nanos = 150_000_000
 
     rc = res.road_corridor
     if rc is None or not rc.detected_structures:
@@ -828,6 +888,19 @@ def export_overlay_mcap(
                 data=_build_point_ownership_pc(rf_pts, res, t_ns, z_sign=z_sign).SerializeToString(),
                 publish_time=t_ns,
             )
+            if res.road_corridor is not None:
+                writer.add_message(
+                    ch_corridor,
+                    log_time=t_ns,
+                    data=_build_road_corridor_scene_update(res, t_ns).SerializeToString(),
+                    publish_time=t_ns,
+                )
+                writer.add_message(
+                    ch_scene,
+                    log_time=t_ns,
+                    data=_build_sceneanalyzer_scene_update(res, t_ns).SerializeToString(),
+                    publish_time=t_ns,
+                )
             if res.occupancy_grid is not None and (grid_stride_frames <= 1 or idx % grid_stride_frames == 0):
                 writer.add_message(
                     ch_grid,
@@ -835,19 +908,6 @@ def export_overlay_mcap(
                     data=_build_occupancy_grid_msg(res, t_ns).SerializeToString(),
                     publish_time=t_ns,
                 )
-                if res.road_corridor is not None:
-                    writer.add_message(
-                        ch_corridor,
-                        log_time=t_ns,
-                        data=_build_road_corridor_scene_update(res, t_ns).SerializeToString(),
-                        publish_time=t_ns,
-                    )
-                    writer.add_message(
-                        ch_scene,
-                        log_time=t_ns,
-                        data=_build_sceneanalyzer_scene_update(res, t_ns).SerializeToString(),
-                        publish_time=t_ns,
-                    )
         writer.finish()
     return out_mcap_path
 
@@ -967,6 +1027,19 @@ def export_dual_tracker_mcap(
                         data=_build_point_ownership_pc(rf_pts, res, t_ns, z_sign=z_sign).SerializeToString(),
                         publish_time=t_ns,
                     )
+                    if res.road_corridor is not None:
+                        writer.add_message(
+                            ch_corridor,
+                            log_time=t_ns,
+                            data=_build_road_corridor_scene_update(res, t_ns).SerializeToString(),
+                            publish_time=t_ns,
+                        )
+                        writer.add_message(
+                            ch_scene,
+                            log_time=t_ns,
+                            data=_build_sceneanalyzer_scene_update(res, t_ns).SerializeToString(),
+                            publish_time=t_ns,
+                        )
                     if res.occupancy_grid is not None and (grid_stride_frames <= 1 or idx % grid_stride_frames == 0):
                         writer.add_message(
                             ch_grid,
@@ -974,19 +1047,6 @@ def export_dual_tracker_mcap(
                             data=_build_occupancy_grid_msg(res, t_ns).SerializeToString(),
                             publish_time=t_ns,
                         )
-                        if res.road_corridor is not None:
-                            writer.add_message(
-                                ch_corridor,
-                                log_time=t_ns,
-                                data=_build_road_corridor_scene_update(res, t_ns).SerializeToString(),
-                                publish_time=t_ns,
-                            )
-                            writer.add_message(
-                                ch_scene,
-                                log_time=t_ns,
-                                data=_build_sceneanalyzer_scene_update(res, t_ns).SerializeToString(),
-                                publish_time=t_ns,
-                            )
                 writer.finish()
                 t_app = time.perf_counter() - t_app0
             print(f"    [MCAP Fast-Passthrough] raw_copy={t_cp:.2f}s | append_custom={t_app:.2f}s ({n_align:,} radar frames)")
@@ -1043,6 +1103,19 @@ def export_dual_tracker_mcap(
                 data=_build_point_ownership_pc(rf_pts, res, t_ns, z_sign=z_sign).SerializeToString(),
                 publish_time=t_ns,
             )
+            if res.road_corridor is not None:
+                writer.add_message(
+                    ch_corridor,
+                    log_time=t_ns,
+                    data=_build_road_corridor_scene_update(res, t_ns).SerializeToString(),
+                    publish_time=t_ns,
+                )
+                writer.add_message(
+                    ch_scene,
+                    log_time=t_ns,
+                    data=_build_sceneanalyzer_scene_update(res, t_ns).SerializeToString(),
+                    publish_time=t_ns,
+                )
             if res.occupancy_grid is not None and (grid_stride_frames <= 1 or idx % grid_stride_frames == 0):
                 writer.add_message(
                     ch_grid,
@@ -1050,19 +1123,6 @@ def export_dual_tracker_mcap(
                     data=_build_occupancy_grid_msg(res, t_ns).SerializeToString(),
                     publish_time=t_ns,
                 )
-                if res.road_corridor is not None:
-                    writer.add_message(
-                        ch_corridor,
-                        log_time=t_ns,
-                        data=_build_road_corridor_scene_update(res, t_ns).SerializeToString(),
-                        publish_time=t_ns,
-                    )
-                    writer.add_message(
-                        ch_scene,
-                        log_time=t_ns,
-                        data=_build_sceneanalyzer_scene_update(res, t_ns).SerializeToString(),
-                        publish_time=t_ns,
-                    )
 
         inj_i = 0
         for _, ch, msg in reader.iter_messages():
@@ -1107,6 +1167,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--out-json", type=str, default=None, help="Output benchmark scorecard JSON path")
     parser.add_argument("--max-frames", type=int, default=None, help="Optional frame cap")
     parser.add_argument("--grid-stride", type=int, default=2, help="Emit occupancy grid every K frames into MCAP")
+    parser.add_argument(
+        "--backend",
+        type=str,
+        default="auto",
+        choices=["auto", "native", "python"],
+        help="Perception backend: 'auto' (C++17 DLL if built, else Python), 'native', or 'python'",
+    )
     args = parser.parse_args(argv)
 
     t0 = time.time()
@@ -1136,6 +1203,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         profile,
         keep_grid_stride=keep_stride,
         wheel_speeds_mps=wheel_speeds,
+        backend=args.backend,
     )
     t_rep = time.perf_counter() - t_rep0
 
