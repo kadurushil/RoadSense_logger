@@ -576,28 +576,28 @@ def _build_road_corridor_scene_update(res: PerceptionFrameResult, utc_ns: int):
     if rc is None:
         return su
 
-    n_b = len(rc.y_bins_m)
-    xl_arr = np.empty(n_b, dtype=np.float64)
-    xr_arr = np.empty(n_b, dtype=np.float64)
-    for b_i in range(n_b):
-        xc = float(rc.x_center_m[b_i])
-        xl = float(rc.x_left_wall_m[b_i])
-        xr = float(rc.x_right_wall_m[b_i])
-        if not math.isfinite(xl):
-            xl = xc - 4.5
-        if not math.isfinite(xr):
-            xr = xc + 4.5
-        xl_arr[b_i] = max(xc - 10.0, min(xc - 1.5, xl))
-        xr_arr[b_i] = min(xc + 10.0, max(xc + 1.5, xr))
+    n_b = min(48, len(rc.y_bins_m))
+    # Compute average left/right road offsets relative to the curved ego centerline
+    # across all valid wall/barrier hits -> smooth constant-width road corridor (zero jagged edges!)
+    left_offs = [
+        float(rc.x_left_wall_m[b_i] - rc.x_center_m[b_i])
+        for b_i in range(1, n_b)
+        if math.isfinite(float(rc.x_left_wall_m[b_i]))
+    ]
+    right_offs = [
+        float(rc.x_right_wall_m[b_i] - rc.x_center_m[b_i])
+        for b_i in range(1, n_b)
+        if math.isfinite(float(rc.x_right_wall_m[b_i]))
+    ]
+    avg_left_off = float(np.clip(np.mean(left_offs), -10.0, -2.0)) if len(left_offs) >= 2 else -4.5
+    avg_right_off = float(np.clip(np.mean(right_offs), 2.0, 10.0)) if len(right_offs) >= 2 else 4.5
 
-    # 5-tap median + 3-tap box smoothing across longitudinal depth bins -> eliminates comb/step notches
     xl_med = np.empty(n_b, dtype=np.float64)
     xr_med = np.empty(n_b, dtype=np.float64)
     for b_i in range(n_b):
-        i0 = max(0, b_i - 2)
-        i1 = min(n_b, b_i + 3)
-        xl_med[b_i] = float(np.median(xl_arr[i0:i1]))
-        xr_med[b_i] = float(np.median(xr_arr[i0:i1]))
+        xc = float(rc.x_center_m[b_i])
+        xl_med[b_i] = xc + avg_left_off
+        xr_med[b_i] = xc + avg_right_off
 
     # 1. Translucent green drivable-road ribbon (every 2 m from y=2..50 m)
     tri = ent.triangles.add()
