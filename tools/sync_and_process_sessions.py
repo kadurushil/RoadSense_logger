@@ -1480,7 +1480,7 @@ def stream_write_track_history(
     print(f"    [+] Generated: {track_history_path} ({n_frames:,} frames, {n_tracks:,} unique tracks, {final_size / (1024 * 1024):.1f} MB)")
 
 
-def process_session(session_dir, force=False, export_mcap=False, flip_video=False, hwaccel="auto", can_mode=None, strict_can=False, skip_can=False):
+def process_session(session_dir, force=False, export_mcap=False, flip_video=False, hwaccel="auto", can_mode=None, strict_can=False, skip_can=False, custom_tracker="auto", custom_backend="auto", custom_grid_stride=2):
     """
     Converts raw session logs in `session_dir` into:
     1. track_history.json
@@ -1530,6 +1530,9 @@ def process_session(session_dir, force=False, export_mcap=False, flip_video=Fals
             can_mode=can_mode,
             strict_can=strict_can,
             skip_can=skip_can,
+            custom_tracker=custom_tracker,
+            custom_backend=custom_backend,
+            custom_grid_stride=custom_grid_stride,
             pct_range=(82.0, 100.0),
         )
 
@@ -1903,6 +1906,9 @@ def main():
     parser.add_argument("--can-mode", choices=["all", "whitelist"], default=None, help="CAN MCAP ingest mode override (default from tools/CAN_Processing/can_mcap_config.json)")
     parser.add_argument("--strict-can", action="store_true", help="Abort MCAP export if CAN completeness audit fails")
     parser.add_argument("--skip-can", action="store_true", help="Skip CANedge2 MF4 ingestion")
+    parser.add_argument("--custom-tracker", choices=["auto", "recompute", "live-only", "off"], default="auto", help="Custom C++17 Radar Perception mode during MCAP export (default: auto)")
+    parser.add_argument("--custom-backend", choices=["auto", "native", "python"], default="auto", help="Custom tracker PC backend (default: auto -> C++17 DLL if built)")
+    parser.add_argument("--custom-grid-stride", type=int, default=2, help="Emit /radar/custom_occupancy_grid every N frames (default: 2 = 10 Hz; 0 = tracks only)")
     args = parser.parse_args()
 
     if args.force_all:
@@ -2019,6 +2025,9 @@ def main():
                 can_mode=args.can_mode,
                 strict_can=args.strict_can,
                 skip_can=args.skip_can,
+                custom_tracker=args.custom_tracker,
+                custom_backend=args.custom_backend,
+                custom_grid_stride=args.custom_grid_stride,
             ):
                 success_count += 1
         except Exception as e:

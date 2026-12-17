@@ -556,6 +556,11 @@
     </div>
 
     <div class="header-pills">
+      <div class="pill" id="customCorePill" style="cursor: pointer;" onclick="rebuildCustomNativeCore()"
+        title="Shared C++17 Radar Perception Core (click to rebuild radar_perception.dll)">
+        <span class="pill-dot gray" id="customCoreDot"></span>
+        <span id="customCoreText">C++17 Core...</span>
+      </div>
       <div class="pill" id="visionStatusPill" title="Miniconda cv313 Vision Stack (PyTorch + CUDA)">
         <span class="pill-dot gray" id="visionDot"></span>
         <span id="visionText">Detecting Vision...</span>
@@ -720,6 +725,24 @@
         </div>
 
         <div class="form-group">
+          <label>Custom Radar Tracker (Plan #135)</label>
+          <div style="display: grid; grid-template-columns: 1.5fr 1fr; gap: 6px;">
+            <select id="syncCustomTracker">
+              <option value="auto" selected>Auto (Live Sidecar + Fast C++17 DOGMa)</option>
+              <option value="recompute">PC C++17 Recompute Only</option>
+              <option value="live-only">Live Sidecar Only (No Recompute)</option>
+              <option value="off">Off (Onboard TLV3 Only)</option>
+            </select>
+            <select id="syncCustomGridStride" title="DOGMa Occupancy Grid MCAP cadence">
+              <option value="2" selected>DOGMa 10 Hz (Stride 2)</option>
+              <option value="1">DOGMa 20 Hz (Stride 1)</option>
+              <option value="4">DOGMa 5 Hz (Stride 4)</option>
+              <option value="0">Tracks Only (No Grid)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
           <label>Hardware Acceleration</label>
           <select id="syncHwAccel">
             <option value="auto">Auto (GPU NVENC/NVDEC if available)</option>
@@ -747,9 +770,48 @@
 
         <div class="form-group">
           <label>Target Session Folder</label>
-          <select id="mcapSessionSelect">
+          <select id="mcapSessionSelect" onchange="updateMcapSessionBadge()">
             <option value="">Select a local session...</option>
           </select>
+          <div id="mcapSessionBadge" style="font-size: 11px; color: #94a3b8; margin-top: 4px;">
+            Select a session to check for live on-device custom tracker logs.
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Custom Radar Tracker (Plan #135)</label>
+          <div style="display: grid; grid-template-columns: 1.5fr 1fr; gap: 6px;">
+            <select id="mcapCustomTracker">
+              <option value="auto" selected>Auto (Live Sidecar + Fast C++17 DOGMa)</option>
+              <option value="recompute">PC C++17 Recompute Only</option>
+              <option value="live-only">Live Sidecar Only (No Recompute)</option>
+              <option value="off">Off (Onboard TLV3 Only)</option>
+            </select>
+            <select id="mcapCustomGridStride" title="DOGMa Occupancy Grid MCAP cadence">
+              <option value="2" selected>DOGMa 10 Hz (Stride 2)</option>
+              <option value="1">DOGMa 20 Hz (Stride 1)</option>
+              <option value="4">DOGMa 5 Hz (Stride 4)</option>
+              <option value="0">Tracks Only (No Grid)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Custom Radar Tracker (Plan #135)</label>
+          <div style="display: grid; grid-template-columns: 1.5fr 1fr; gap: 6px;">
+            <select id="syncCustomTracker">
+              <option value="auto" selected>Auto (Live Sidecar + Fast C++17 DOGMa)</option>
+              <option value="recompute">PC C++17 Recompute Only</option>
+              <option value="live-only">Live Sidecar Only (No Recompute)</option>
+              <option value="off">Off (Onboard TLV3 Only)</option>
+            </select>
+            <select id="syncCustomGridStride" title="DOGMa Occupancy Grid MCAP cadence">
+              <option value="2" selected>DOGMa 10 Hz (Stride 2)</option>
+              <option value="1">DOGMa 20 Hz (Stride 1)</option>
+              <option value="4">DOGMa 5 Hz (Stride 4)</option>
+              <option value="0">Tracks Only (No Grid)</option>
+            </select>
+          </div>
         </div>
 
         <div class="form-group">
@@ -779,6 +841,11 @@
 
         <div class="action-row">
           <button class="btn-primary" onclick="runMcapConverter()">▶ Export to MCAP</button>
+          <button class="btn-secondary" style="border-color: rgba(6, 182, 212, 0.5); color: #67e8f9;"
+            onclick="runCustomTrackerBenchmark()"
+            title="Run fast C++17 head-to-head scorecard (Onboard TLV3 vs Custom Dual-Path)">
+            ⚡ Benchmark Onboard vs Custom
+          </button>
         </div>
       </div>
 
@@ -1899,6 +1966,22 @@
         const res = await fetch(`/api/status${qs}`);
         const data = await res.json();
 
+        // Populate Shared C++17 Custom Perception Core Status
+        window._sessionBadges = data.session_badges || {};
+        const coreText = document.getElementById('customCoreText');
+        const coreDot = document.getElementById('customCoreDot');
+        const corePill = document.getElementById('customCorePill');
+        if (data.custom_tracker && data.custom_tracker.native_ready) {
+          coreDot.className = 'pill-dot green';
+          coreText.innerText = `C++17 Core: Ready (v${data.custom_tracker.abi_version})`;
+          corePill.title = `Shared C++17 DLL active: ${data.custom_tracker.dll_path}\nClick to rebuild radar_perception.dll`;
+        } else {
+          coreDot.className = 'pill-dot yellow';
+          coreText.innerText = 'C++17 Core: Python Fallback';
+          corePill.title = 'radar_perception.dll not built yet (click to build now via build_native.py)';
+        }
+        updateMcapSessionBadge();
+
         // Populate Vision Environment
         const visionText = document.getElementById('visionText');
         const visionDot = document.getElementById('visionDot');
@@ -2376,8 +2459,46 @@
       if (optMcap) args.push('--mcap');
       if (optFlip) args.push('--flip-video');
       if (hwAccel) args.push('--hwaccel', hwAccel);
+      const customTrk = document.getElementById('syncCustomTracker')?.value || 'auto';
+      const customStride = document.getElementById('syncCustomGridStride')?.value || '2';
+      args.push('--custom-tracker', customTrk, '--custom-grid-stride', customStride);
 
       executeCommand('tools/sync_and_process_sessions.py', args);
+    }
+
+    function updateMcapSessionBadge() {
+      const sel = document.getElementById('mcapSessionSelect');
+      const badge = document.getElementById('mcapSessionBadge');
+      if (!sel || !badge) return;
+      const sess = sel.value;
+      const info = (window._sessionBadges || {})[sess];
+      if (!sess) {
+        badge.innerHTML = 'Select a session to check for live on-device custom tracker logs.';
+        return;
+      }
+      if (!info) {
+        badge.innerHTML = '📁 Archived / external session — C++17 PC post-process will run inline.';
+        return;
+      }
+      const liveTag = info.has_live_custom
+        ? '<span style="color:#34d399; font-weight:600;">📱 Live Custom Sidecar Found</span> (3-way Onboard + Phone Live + PC DOGMa)'
+        : '<span style="color:#38bdf8;">💻 PC C++17 Auto-Recompute Ready</span> (no phone sidecar)';
+      badge.innerHTML = liveTag;
+    }
+
+    function rebuildCustomNativeCore() {
+      if (!confirm('Rebuild shared C++17 radar_perception.dll via tools/radar_perception_core/build_native.py?')) return;
+      executeCommand('tools/radar_perception_core/build_native.py', []);
+    }
+
+    function runCustomTrackerBenchmark() {
+      const sess = document.getElementById('mcapSessionSelect').value;
+      if (!sess) {
+        alert('Please select a session directory to benchmark.');
+        return;
+      }
+      const args = ['--session', resolveSessionDirArg(sess), '--backend', 'auto'];
+      executeCommand('tools/radar_perception_core/replay_benchmark.py', args);
     }
 
     function runMcapConverter() {
@@ -2389,11 +2510,14 @@
       const optNoVideo = document.getElementById('mcapOptNoVideo').checked;
       const optFlip = document.getElementById('mcapOptFlip').checked;
       const hwAccel = document.getElementById('mcapHwAccel').value;
+      const customTrk = document.getElementById('mcapCustomTracker')?.value || 'auto';
+      const customStride = document.getElementById('mcapCustomGridStride')?.value || '2';
 
       const args = [resolveSessionDirArg(sess)];
       if (optNoVideo) args.push('--no-video');
       if (optFlip) args.push('--flip-video');
       if (hwAccel) args.push('--hwaccel', hwAccel);
+      args.push('--custom-tracker', customTrk, '--custom-grid-stride', customStride);
 
       executeCommand('tools/convert_session_to_mcap.py', args);
     }

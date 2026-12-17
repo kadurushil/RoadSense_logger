@@ -438,6 +438,42 @@ def get_gpu_status():
         return {"available": False, "gpu_name": "", "error": str(e)}
 
 
+def get_custom_tracker_status():
+    """Detects shared C++17 native perception DLL readiness & ABI version (Plan #135)."""
+    try:
+        if REPO_DIR not in sys.path:
+            sys.path.insert(0, REPO_DIR)
+        from tools.radar_perception_core.native_engine import (
+            default_native_lib_path,
+            is_native_available,
+            _load_native_lib,
+        )
+        dll_path = default_native_lib_path()
+        if not is_native_available(dll_path):
+            return {"native_ready": False, "abi_version": 0, "dll_path": str(dll_path)}
+        lib = _load_native_lib(dll_path)
+        abi = int(lib.rpc_api_version())
+        return {"native_ready": True, "abi_version": abi, "dll_path": str(dll_path)}
+    except Exception as e:
+        return {"native_ready": False, "abi_version": 0, "error": str(e)}
+
+
+def get_session_badges():
+    """Returns per-session availability badges (live custom sidecar, MCAP, Vision JSON)."""
+    badges = {}
+    for s in get_local_sessions():
+        sdir = os.path.join(LOGS_DIR, s)
+        sidecar = os.path.join(sdir, "radar", "custom_perception_live.bin")
+        mcap_p = os.path.join(sdir, f"{s}.mcap")
+        vis_json = os.path.join(REPO_DIR, "tools", "vision", "output", "json", f"{s}_vision_tracks.json")
+        badges[s] = {
+            "has_live_custom": os.path.isfile(sidecar) and os.path.getsize(sidecar) >= 16,
+            "has_mcap": os.path.isfile(mcap_p),
+            "has_vision": os.path.isfile(vis_json),
+        }
+    return badges
+
+
 def _is_path_within_roots(target_path, roots):
     norm_target = os.path.normcase(os.path.abspath(target_path))
     for r in roots:
@@ -533,7 +569,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 "adb": get_adb_status(),
                 "gpu": get_gpu_status(),
                 "vision": get_vision_status(),
+                "custom_tracker": get_custom_tracker_status(),
                 "sessions": get_local_sessions(),
+                "session_badges": get_session_badges(),
                 "archive_sessions": archive_res.get("sessions", []),
                 "process": {
                     "running": SUPERVISOR.is_running(),

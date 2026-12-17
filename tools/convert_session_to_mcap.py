@@ -1261,6 +1261,9 @@ def convert_session_to_mcap(
     can_mode=None,
     strict_can=False,
     skip_can=False,
+    custom_tracker="auto",
+    custom_backend="auto",
+    custom_grid_stride=2,
     pct_range=(0.0, 100.0),
 ):
     """
@@ -2233,6 +2236,7 @@ def convert_session_to_mcap(
                     print(f"[-] Vision tracks ingestion error ({e}). Skipping vision topics.")
 
             # 6.6. Ingest CANedge2 MDF4 Telemetry Topics (Modular tools/CAN_Processing/)
+            active_can_bundle = can_bundle
             can_dir = os.path.join(session_dir, "can")
             if has_can_step:
                 try:
@@ -2300,6 +2304,35 @@ def convert_session_to_mcap(
                     if strict_can:
                         raise
                     print(f"    [!] CAN ingestion skipped/warned ({e}).")
+
+            # 6.7 Plan #135: Single-Pass Custom Radar Perception Injection (Live Sidecar + Fast C++17 DOGMa)
+            if custom_tracker != "off" and os.path.isfile(radar_bin):
+                try:
+                    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                    if repo_root not in sys.path:
+                        sys.path.insert(0, repo_root)
+                    from tools.radar_perception_core.mcap_writers import inject_custom_perception_into_mcap
+
+                    def _emit_custom_prog(cur_f, tot_f):
+                        frac = cur_f / max(tot_f, 1)
+                        print(
+                            f"[PROGRESS] {json.dumps({'step': 'custom_tracker', 'desc': f'Custom C++17 Tracker ({cur_f:,}/{tot_f:,})', 'current': cur_f, 'total': tot_f, 'pct': _mcap_pct(0.88 + 0.08 * frac)})}",
+                            flush=True,
+                        )
+
+                    inject_custom_perception_into_mcap(
+                        writer=writer,
+                        session_dir=session_dir,
+                        time_offset_ns=time_offset_ns,
+                        count_msg=count_msg,
+                        mode=custom_tracker,
+                        backend=custom_backend,
+                        grid_stride=custom_grid_stride,
+                        can_bundle=active_can_bundle,
+                        progress_cb=_emit_custom_prog,
+                    )
+                except Exception as e:
+                    print(f"    [!] Custom Radar Perception injection skipped/warned ({e}).")
 
             # 7. Add Native MCAP Attachments
             if os.path.isfile(meta_path):
@@ -2395,6 +2428,24 @@ def main():
     parser.add_argument("--can-mode", choices=["all", "whitelist"], default=None, help="Override CAN message ingest mode (default from config)")
     parser.add_argument("--strict-can", action="store_true", help="Abort conversion if CAN completeness/continuity audit finds gaps")
     parser.add_argument("--skip-can", action="store_true", help="Skip CANedge2 .MF4 ingestion")
+    parser.add_argument(
+        "--custom-tracker",
+        choices=["auto", "recompute", "live-only", "off"],
+        default="auto",
+        help="Custom C++17 Radar Perception mode: auto (live sidecar + fast PC DOGMa), recompute, live-only, or off (default: auto)",
+    )
+    parser.add_argument(
+        "--custom-backend",
+        choices=["auto", "native", "python"],
+        default="auto",
+        help="Backend for PC custom tracker pass (default: auto -> C++17 DLL if built)",
+    )
+    parser.add_argument(
+        "--custom-grid-stride",
+        type=int,
+        default=2,
+        help="Emit /radar/custom_occupancy_grid every N frames (default: 2 = 10 Hz; 0 = tracks only)",
+    )
 
     args = parser.parse_args()
     if not os.path.isdir(args.session_dir):
@@ -2415,7 +2466,10 @@ def main():
         can_config=args.can_config,
         can_mode=args.can_mode,
         strict_can=args.strict_can,
-        skip_can=args.skip_can
+        skip_can=args.skip_can,
+        custom_tracker=args.custom_tracker,
+        custom_backend=args.custom_backend,
+        custom_grid_stride=args.custom_grid_stride,
     )
 
 

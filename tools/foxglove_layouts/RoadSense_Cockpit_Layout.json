@@ -54,6 +54,21 @@
         "/radar/tracks": {
           "visible": true
         },
+        "/radar/custom_tracks": {
+          "visible": true
+        },
+        "/radar/custom_tracks_live": {
+          "visible": false
+        },
+        "/radar/custom_occupancy_grid": {
+          "visible": true
+        },
+        "/radar/road_corridor": {
+          "visible": true
+        },
+        "/radar/sceneanalyzer": {
+          "visible": false
+        },
         "/vision/geo_tracks": {
           "visible": true
         },
