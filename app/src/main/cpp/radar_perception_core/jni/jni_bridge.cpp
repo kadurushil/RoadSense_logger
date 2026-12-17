@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 #define RPC_LOG_TAG "RadarPerceptionJNI"
 #define RPC_LOGI(...) __android_log_print(ANDROID_LOG_INFO, RPC_LOG_TAG, __VA_ARGS__)
@@ -16,8 +17,9 @@
 namespace {
 
 constexpr int32_t kTrackStrideFloats = 14;
+constexpr int32_t kStructStrideFloats = 10;
 constexpr int32_t kCellStrideFloats = 4;   // (x_m, y_m, class_id, occ_prob)
-constexpr int32_t kMetaLen = 10;
+constexpr int32_t kMetaLen = 15;
 
 // Thread-local or engine-associated scratch avoids stack overflow on Android threads (1 MB stack)
 struct JniEngineBox {
@@ -32,6 +34,7 @@ struct JniEngineBox {
     uint8_t right_solid[RPC_N_Y_BINS];
     float occ_prob[RPC_GRID_CELLS];
     uint8_t cell_class[RPC_GRID_CELLS];
+    float drivable_len_smooth = 30.0f;
 };
 
 void unpack_profile_array(const jfloat* arr, jsize len, RpcProfile& prof) {
@@ -131,6 +134,7 @@ Java_com_bajajauto_roadsense_perception_RadarPerceptionNative_nativeReset(
     auto* box = reinterpret_cast<JniEngineBox*>(handle_ptr);
     if (box != nullptr && box->handle != nullptr) {
         rpc_engine_reset(box->handle);
+        box->drivable_len_smooth = 30.0f;
     }
 }
 
@@ -186,6 +190,8 @@ Java_com_bajajauto_roadsense_perception_RadarPerceptionNative_nativeProcessFrame
     jboolean want_dogma_cells,
     jfloatArray out_tracks_flat,
     jint max_tracks,
+    jfloatArray out_structs_flat,
+    jint max_structs,
     jfloatArray out_cells_flat,
     jint max_cells,
     jfloatArray out_corridor_flat,
@@ -265,6 +271,27 @@ Java_com_bajajauto_roadsense_perception_RadarPerceptionNative_nativeProcessFrame
         env->SetFloatArrayRegion(out_tracks_flat, 0, n_tr * kTrackStrideFloats, packed_tr);
     }
 
+    // Pack scene structures (for RCPC v1 live sidecar logging)
+    const int32_t n_st = std::min<int32_t>(out.num_structures, std::max<int32_t>(0, max_structs));
+    if (n_st > 0 && out_structs_flat != nullptr) {
+        float packed_st[RPC_MAX_STRUCTURES * kStructStrideFloats];
+        for (int32_t i = 0; i < n_st; ++i) {
+            const RpcSceneStructure& s = box->structs[i];
+            float* dst = packed_st + i * kStructStrideFloats;
+            dst[0] = static_cast<float>(s.label);
+            dst[1] = static_cast<float>(s.sid_num);
+            dst[2] = s.cx_m;
+            dst[3] = s.cy_m;
+            dst[4] = s.l_maj_m;
+            dst[5] = s.l_min_m;
+            dst[6] = s.angle_rad;
+            dst[7] = s.area_m2;
+            dst[8] = s.eig_ratio;
+            dst[9] = s.min_d_center_m;
+        }
+        env->SetFloatArrayRegion(out_structs_flat, 0, n_st * kStructStrideFloats, packed_st);
+    }
+
     // Pack sparse occupied DOGMa cells (occ_prob >= 0.55) when requested
     int32_t n_cells = 0;
     if (want_dogma_cells == JNI_TRUE && out_cells_flat != nullptr && max_cells > 0) {
@@ -291,7 +318,8 @@ Java_com_bajajauto_roadsense_perception_RadarPerceptionNative_nativeProcessFrame
         }
     }
 
-    // Compute smooth average road-corridor offsets matching Foxglove corridor ribbon ([-10,-2] / [+2,+10])
+    // Compute smooth road-corridor offsets + dynamic forward free-space truncation & shoulder carving
+    // (1:1 mirror of Python road_corridor.py:compute_drivable_freespace)
     double l_sum = 0.0, r_sum = 0.0;
     int l_cnt = 0, r_cnt = 0;
     for (int b = 1; b < 50; ++b) {
@@ -305,15 +333,178 @@ Java_com_bajajauto_roadsense_perception_RadarPerceptionNative_nativeProcessFrame
             ++r_cnt;
         }
     }
-    const float avg_l_off = (l_cnt >= 2) ? std::max(-10.0f, std::min(-2.0f, static_cast<float>(l_sum / l_cnt))) : -4.5f;
-    const float avg_r_off = (r_cnt >= 2) ? std::max(2.0f, std::min(10.0f, static_cast<float>(r_sum / r_cnt))) : 4.5f;
+    const float avg_l_off = (l_cnt >= 2) ? std::max(-10.0f, std::min(-2.2f, static_cast<float>(l_sum / l_cnt))) : -4.5f;
+    const float avg_r_off = (r_cnt >= 2) ? std::max(2.2f, std::min(10.0f, static_cast<float>(r_sum / r_cnt))) : 4.5f;
 
     if (out_corridor_flat != nullptr) {
+        constexpr float kEgoHalfW = 0.85f;
+        constexpr float kMinPassW = 1.70f;
+        constexpr float kMaxHorizonM = 55.0f;
+        const float nan_f = std::numeric_limits<float>::quiet_NaN();
+
+        float xl_free[RPC_N_Y_BINS];
+        float xr_free[RPC_N_Y_BINS];
+        for (int b = 0; b < RPC_N_Y_BINS; ++b) {
+            xl_free[b] = box->x_center[b] + avg_l_off;
+            xr_free[b] = box->x_center[b] + avg_r_off;
+        }
+
+        // 1) Dynamic radar visibility horizon (adapts to ego speed & forward point/wall reach)
+        const float ego_spd = std::hypot(out.ego_state.vx_right_mps, out.ego_state.vy_fwd_mps);
+        const float speed_horizon = std::max(22.0f, std::min(kMaxHorizonM, 22.0f + 2.6f * ego_spd));
+        float vis_reach = 22.0f;
+        float fwd_y[RPC_MAX_POINTS];
+        int32_t n_fwd = 0;
+        for (int32_t i = 0; i < n; ++i) {
+            if (local_y[i] >= 2.0f && local_y[i] <= kMaxHorizonM && std::fabs(local_x[i]) <= 12.0f) {
+                fwd_y[n_fwd++] = local_y[i];
+            }
+        }
+        if (n_fwd > 0) {
+            const int32_t p92_idx = std::min(n_fwd - 1, static_cast<int32_t>(0.92f * static_cast<float>(n_fwd - 1)));
+            std::nth_element(fwd_y, fwd_y + p92_idx, fwd_y + n_fwd);
+            vis_reach = std::max(vis_reach, fwd_y[p92_idx] + 4.0f);
+        }
+        for (int b = RPC_N_Y_BINS - 1; b >= 2; --b) {
+            if (std::isfinite(box->x_left[b]) || std::isfinite(box->x_right[b])) {
+                vis_reach = std::max(vis_reach, static_cast<float>(b + 1) + 3.0f);
+                break;
+            }
+        }
+        float y_stop = std::max(18.0f, std::min(kMaxHorizonM, std::max(speed_horizon, vis_reach)));
+
+        // 2) Narrow-first close side-wall inward carving + frontal blocker scan (ignores overhead & foliage)
+        if (want_dogma_cells == JNI_TRUE) {
+            for (int b = 1; b < RPC_N_Y_BINS; ++b) {
+                const float ym = static_cast<float>(b + 1);
+                if (ym >= y_stop) break;
+                const float xc = box->x_center[b];
+                const int iy0 = std::max(0, static_cast<int>((ym - 0.5f) * 2.0f));
+                const int iy1 = std::min(RPC_GRID_NY, iy0 + 2);
+
+                // 2A) Narrow-first: pull left/right free edge inward down to +-0.85 m for close side walls in [0.85..2.2 m]
+                const int ixl0 = std::max(0, static_cast<int>(std::floor((xc - 2.2f + 30.0f) * 2.0f)));
+                const int ixl1 = std::min(RPC_GRID_NX - 1, static_cast<int>(std::ceil((xc - kEgoHalfW + 30.0f) * 2.0f)));
+                for (int ix = ixl1; ix >= ixl0; --ix) {
+                    bool hit = false;
+                    for (int iy = iy0; iy < iy1; ++iy) {
+                        const int idx = iy * RPC_GRID_NX + ix;
+                        const uint8_t cls = box->cell_class[idx];
+                        if (box->occ_prob[idx] >= 0.90f && (cls == RPC_CLUTTER_GUARDRAIL || cls == RPC_CLUTTER_BUILDING)) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                    if (hit) {
+                        const float x_inner_l = -30.0f + static_cast<float>(ix) * 0.5f + 0.50f;
+                        xl_free[b] = std::max(xl_free[b], std::min(xc - kEgoHalfW, x_inner_l));
+                        break;
+                    }
+                }
+                const int ixr0 = std::max(0, static_cast<int>(std::floor((xc + kEgoHalfW + 30.0f) * 2.0f)));
+                const int ixr1 = std::min(RPC_GRID_NX - 1, static_cast<int>(std::ceil((xc + 2.2f + 30.0f) * 2.0f)));
+                for (int ix = ixr0; ix <= ixr1; ++ix) {
+                    bool hit = false;
+                    for (int iy = iy0; iy < iy1; ++iy) {
+                        const int idx = iy * RPC_GRID_NX + ix;
+                        const uint8_t cls = box->cell_class[idx];
+                        if (box->occ_prob[idx] >= 0.90f && (cls == RPC_CLUTTER_GUARDRAIL || cls == RPC_CLUTTER_BUILDING)) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                    if (hit) {
+                        const float x_inner_r = -30.0f + static_cast<float>(ix) * 0.5f;
+                        xr_free[b] = std::min(xr_free[b], std::max(xc + kEgoHalfW, x_inner_r));
+                        break;
+                    }
+                }
+
+                // 2B) Frontal blocker scan strictly inside the +-0.85 m center-path tube
+                const int ix0 = std::max(0, static_cast<int>(std::floor((xc - kEgoHalfW + 30.0f) * 2.0f)));
+                const int ix1 = std::min(RPC_GRID_NX - 1, static_cast<int>(std::ceil((xc + kEgoHalfW + 30.0f) * 2.0f)));
+                int solid_cnt = 0;
+                bool has_road_obj = false;
+                bool hit_left = false;
+                bool hit_right = false;
+                int cols_hit = 0;
+                for (int ix = ix0; ix <= ix1; ++ix) {
+                    bool col_occ = false;
+                    for (int iy = iy0; iy < iy1; ++iy) {
+                        const int idx = iy * RPC_GRID_NX + ix;
+                        const uint8_t cls = box->cell_class[idx];
+                        if (box->occ_prob[idx] >= 0.90f &&
+                            (cls == RPC_CLUTTER_OBJECT || cls == RPC_CLUTTER_GUARDRAIL || cls == RPC_CLUTTER_BUILDING)) {
+                            ++solid_cnt;
+                            col_occ = true;
+                            if (cls == RPC_CLUTTER_OBJECT) has_road_obj = true;
+                        }
+                    }
+                    if (col_occ) {
+                        ++cols_hit;
+                        const float x_cell = -30.0f + static_cast<float>(ix) * 0.5f + 0.25f;
+                        if (x_cell <= xc + 0.15f) hit_left = true;
+                        if (x_cell >= xc - 0.15f) hit_right = true;
+                    }
+                }
+                const bool crosses_center = (cols_hit >= 3) || (cols_hit >= 2 && hit_left && hit_right);
+                if (solid_cnt >= 2 && (has_road_obj || crosses_center)) {
+                    y_stop = std::min(y_stop, std::max(2.0f, ym - 0.5f));
+                    break;
+                }
+            }
+        }
+
+        // 3) Track obstacle truncation & shoulder carving (confirmed/coasted dynamic & static tracks)
+        for (int32_t i = 0; i < n_tr; ++i) {
+            const RpcTrackOutput& t = box->tracks[i];
+            if (t.state != RPC_TRACK_STATE_CONFIRMED && t.state != RPC_TRACK_STATE_COASTED) continue;
+            if (t.y < 1.2f || t.y > y_stop + 3.0f) continue;
+
+            const float half_l = 0.5f * std::max(t.major_size, 1.0f);
+            const float half_w = 0.5f * std::max(t.minor_size, 0.8f);
+            const float y_near = std::max(1.0f, t.y - half_l);
+            const float y_far = std::min(kMaxHorizonM, t.y + half_l);
+            const int b_near = std::max(0, std::min(RPC_N_Y_BINS - 1, static_cast<int>(std::floor(y_near)) - 1));
+            const float xc = box->x_center[b_near];
+            const float d_lat = t.x - xc;
+
+            if (std::fabs(d_lat) <= (kEgoHalfW + half_w)) {
+                // Directly in ego path -> truncate drivable corridor right at near bumper
+                y_stop = std::min(y_stop, std::max(2.0f, y_near - 0.5f));
+            } else {
+                // Shoulder obstacle -> carve inward cleanly around its inner edge
+                const int b0 = std::max(0, static_cast<int>(std::floor(y_near - 0.5f)) - 1);
+                const int b1 = std::min(RPC_N_Y_BINS - 1, static_cast<int>(std::ceil(y_far + 0.5f)) - 1);
+                for (int b = b0; b <= b1; ++b) {
+                    if (d_lat < 0.0f) {
+                        xl_free[b] = std::max(xl_free[b], t.x + half_w + 0.35f);
+                    } else {
+                        xr_free[b] = std::min(xr_free[b], t.x - half_w - 0.35f);
+                    }
+                    if ((xr_free[b] - xl_free[b]) < kMinPassW) {
+                        y_stop = std::min(y_stop, std::max(2.0f, static_cast<float>(b + 1) - 0.5f));
+                    }
+                }
+            }
+        }
+
+        // 4) Asymmetric temporal EMA (fast shrink 0.65 on obstacles, smooth expand 0.18 when clear)
+        const float alpha_len = (y_stop < box->drivable_len_smooth) ? 0.65f : 0.18f;
+        box->drivable_len_smooth = alpha_len * y_stop + (1.0f - alpha_len) * box->drivable_len_smooth;
+        box->drivable_len_smooth = std::max(2.0f, std::min(kMaxHorizonM, box->drivable_len_smooth));
+
         float corr[RPC_N_Y_BINS * 3];
         for (int b = 0; b < RPC_N_Y_BINS; ++b) {
             corr[b] = box->x_center[b];
-            corr[RPC_N_Y_BINS + b] = box->x_center[b] + avg_l_off;
-            corr[2 * RPC_N_Y_BINS + b] = box->x_center[b] + avg_r_off;
+            const float ym = static_cast<float>(b + 1);
+            if (ym <= box->drivable_len_smooth) {
+                corr[RPC_N_Y_BINS + b] = xl_free[b];
+                corr[2 * RPC_N_Y_BINS + b] = xr_free[b];
+            } else {
+                corr[RPC_N_Y_BINS + b] = nan_f;
+                corr[2 * RPC_N_Y_BINS + b] = nan_f;
+            }
         }
         env->SetFloatArrayRegion(out_corridor_flat, 0, RPC_N_Y_BINS * 3, corr);
     }
@@ -329,7 +520,12 @@ Java_com_bajajauto_roadsense_perception_RadarPerceptionNative_nativeProcessFrame
             static_cast<float>(out.ego_state.is_standstill),
             static_cast<float>(out.ego_state.source_tier),
             avg_l_off,
-            avg_r_off
+            avg_r_off,
+            static_cast<float>(n_st),
+            out.ego_state.delta_x_m,
+            out.ego_state.delta_y_m,
+            out.ego_state.delta_yaw_rad,
+            out.ego_state.ransac_inlier_ratio
         };
         env->SetFloatArrayRegion(out_meta_flat, 0, kMetaLen, meta);
     }

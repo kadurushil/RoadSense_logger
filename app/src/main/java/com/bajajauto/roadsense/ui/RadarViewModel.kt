@@ -35,6 +35,7 @@ import com.bajajauto.roadsense.diagnostics.CrashRecoveryHandler
 import com.bajajauto.roadsense.diagnostics.ThermalMonitor
 import com.bajajauto.roadsense.diagnostics.ThermalSeverity
 import com.bajajauto.roadsense.recording.CameraSessionRecorder
+import com.bajajauto.roadsense.recording.CustomPerceptionSessionRecorder
 import com.bajajauto.roadsense.recording.EventBookmarkToast
 import com.bajajauto.roadsense.recording.EventBookmarkType
 import com.bajajauto.roadsense.recording.GnssSessionRecorder
@@ -333,6 +334,8 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     // Phase 3: Zero-GC 20 Hz Radar–Camera Sensor Fusion Engine
     private val radarVisionFusionEngine = RadarVisionFusionEngine()
     private val customPerceptionWorker = RadarPerceptionWorker(application)
+    private val customPerceptionSessionRecorder = CustomPerceptionSessionRecorder()
+    @Volatile private var customThermalPausedLogged = false
     val latestCustomPerception: StateFlow<CustomPerceptionSnapshot?> = customPerceptionWorker.latestSnapshot
     val isCustomTrackerNativeAvailable: Boolean
         get() = customPerceptionWorker.isAvailable
@@ -885,6 +888,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                 packetAssembler.reset()
                 clockDiscipliner.reset()
                 displayPacer.reset()
+                customPerceptionWorker.requestReset()
             }
             if (activeSession != null) {
                 sessionManager.recordTimelineEvent(
@@ -931,6 +935,11 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         DebugToggles.setHudOverlayMode(appPreferences.hudOverlayMode)
 
         // Register fusion engine ahead of UI renderers so latestFusedScene updates in lockstep with each paced 20 Hz RadarFrame
+        customPerceptionWorker.addSnapshotListener { snap ->
+            if (snap != null) {
+                customPerceptionSessionRecorder.recordSnapshot(snap)
+            }
+        }
         displayPacer.addFrameListener { pacedFrame ->
             updateFusedSceneForFrame(pacedFrame)
         }
@@ -1451,15 +1460,26 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                         chartFrameChannel.trySend(decoded)
                         displayPacer.enqueueFrame(decoded)
 
-                        // Plan #134: Dispatch to isolated C++17 Custom Perception Worker ONLY when enabled
-                        // (Zero CPU cost when ONBOARD; raw UART / radar_frames.bin remain 100% untouched).
+                        // Plan #134/135: Dispatch to isolated C++17 Custom Perception Worker ONLY when enabled
+                        // (Zero CPU cost when ONBOARD; auto-pauses at ThermalSeverity.CRITICAL; raw radar_frames.bin untouched).
                         val trkMode = DebugToggles.bevTrackerSourceMode
                         val wantDogma = DebugToggles.bevShowDogmaGrid
-                        if (trkMode.needsCustomEngine || wantDogma) {
+                        val isThermalCritical = currentThermalSeverity == ThermalSeverity.CRITICAL
+                        if (isThermalCritical && (trkMode.needsCustomEngine || wantDogma)) {
+                            if (!customThermalPausedLogged) {
+                                customThermalPausedLogged = true
+                                com.bajajauto.roadsense.logging.AppLogger.w(
+                                    "RadarPerception",
+                                    "Auto-pausing live C++17 custom tracker due to ThermalSeverity.CRITICAL (radar_frames.bin continues untouched)."
+                                )
+                            }
+                        } else if (trkMode.needsCustomEngine || wantDogma) {
+                            customThermalPausedLogged = false
                             val imuSt = imuManager.telemetryState.value
                             val degToRad = (Math.PI / 180.0).toFloat()
                             val phoneYawRadps = if (imuSt.isMonitoring && imuSt.gyroRates.size >= 3) {
-                                imuSt.gyroRates[2] * degToRad
+                                // Landscape phone mount: vehicle vertical yaw axis aligns with phone +X (gx), matching PC session_reader.py
+                                imuSt.gyroRates[0] * degToRad
                             } else {
                                 Float.NaN
                             }
@@ -2192,6 +2212,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
             canedgeIngestionManager.onSessionStarted(session)
             imuSessionRecorder.startRecording(session)
             imuManager.startSessionRecording(imuSessionRecorder)
+            customPerceptionSessionRecorder.startRecording(session)
         }
         return@synchronized session
     }
@@ -2309,6 +2330,13 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         val imuFrames = imuSessionRecorder.stopRecording()
         val imuDrops = imuSessionRecorder.droppedFramesCount()
         imuManager.stopSessionRecording()
+        val customLiveFrames = customPerceptionSessionRecorder.stopRecording()
+        if (customLiveFrames > 0L) {
+            com.bajajauto.roadsense.logging.AppLogger.i(
+                "RadarViewModel",
+                "Recorded $customLiveFrames live custom perception frames -> ${CustomPerceptionSessionRecorder.RELATIVE_PATH}"
+            )
+        }
         activeSession.totalImuFrames = imuFrames
         activeSession.totalImuDroppedFrames = imuDrops
         activeSession.totalRadarSalvagedFrames = totalRadarSalvagedFrames
@@ -2863,6 +2891,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         RecordingForegroundService.onEmergencyFlushRequested = null
         RecordingForegroundService.stop(getApplication())
         displayPacer.release()
+        customPerceptionSessionRecorder.release()
         customPerceptionWorker.close()
         imuSessionRecorder.stopRecording()
         imuManager.setBevArAttitudeTracking(false)

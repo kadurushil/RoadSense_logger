@@ -17,10 +17,12 @@ class RadarPerceptionNative(profileFloats: FloatArray? = null) : AutoCloseable {
         const val MAX_POINTS = 1024
         const val MAX_TRACKS = 128
         const val TRACK_STRIDE = 14
+        const val MAX_STRUCTURES = 64
+        const val STRUCT_STRIDE = 10
         const val MAX_OCC_CELLS = 2048
         const val CELL_STRIDE = 4
         const val CORRIDOR_FLOATS = 60 * 3
-        const val META_FLOATS = 10
+        const val META_FLOATS = 15
 
         val isNativeAvailable: Boolean = try {
             System.loadLibrary("radar_perception")
@@ -64,6 +66,8 @@ class RadarPerceptionNative(profileFloats: FloatArray? = null) : AutoCloseable {
             wantDogmaCells: Boolean,
             outTracksFlat: FloatArray,
             maxTracks: Int,
+            outStructsFlat: FloatArray,
+            maxStructs: Int,
             outCellsFlat: FloatArray,
             maxCells: Int,
             outCorridorFlat: FloatArray,
@@ -81,6 +85,7 @@ class RadarPerceptionNative(profileFloats: FloatArray? = null) : AutoCloseable {
     private val inSnr = FloatArray(MAX_POINTS)
 
     private val outTracksFlat = FloatArray(MAX_TRACKS * TRACK_STRIDE)
+    private val outStructsFlat = FloatArray(MAX_STRUCTURES * STRUCT_STRIDE)
     private val outCellsFlat = FloatArray(MAX_OCC_CELLS * CELL_STRIDE)
     private val outCorridorFlat = FloatArray(CORRIDOR_FLOATS)
     private val outMetaFlat = FloatArray(META_FLOATS)
@@ -143,6 +148,8 @@ class RadarPerceptionNative(profileFloats: FloatArray? = null) : AutoCloseable {
             wantDogmaCells = wantDogmaCells,
             outTracksFlat = outTracksFlat,
             maxTracks = MAX_TRACKS,
+            outStructsFlat = outStructsFlat,
+            maxStructs = MAX_STRUCTURES,
             outCellsFlat = outCellsFlat,
             maxCells = MAX_OCC_CELLS,
             outCorridorFlat = outCorridorFlat,
@@ -152,12 +159,15 @@ class RadarPerceptionNative(profileFloats: FloatArray? = null) : AutoCloseable {
 
         val numTracks = outMetaFlat[0].roundToInt().coerceIn(0, MAX_TRACKS)
         val numCells = outMetaFlat[1].roundToInt().coerceIn(0, MAX_OCC_CELLS)
+        val numStructs = outMetaFlat[10].roundToInt().coerceIn(0, MAX_STRUCTURES)
 
         val tracks = ArrayList<RadarTrack>(numTracks)
+        val classHints = IntArray(numTracks)
         for (i in 0 until numTracks) {
             val off = i * TRACK_STRIDE
             val major = outTracksFlat[off + 5]
             val minor = outTracksFlat[off + 6]
+            classHints[i] = outTracksFlat[off + 13].roundToInt()
             tracks.add(
                 RadarTrack(
                     tid = outTracksFlat[off + 0].roundToInt(),
@@ -177,6 +187,11 @@ class RadarPerceptionNative(profileFloats: FloatArray? = null) : AutoCloseable {
             )
         }
 
+        val structsCopy = if (numStructs > 0) {
+            outStructsFlat.copyOf(numStructs * STRUCT_STRIDE)
+        } else {
+            FloatArray(0)
+        }
         val cellsCopy = if (wantDogmaCells && numCells > 0) {
             outCellsFlat.copyOf(numCells * CELL_STRIDE)
         } else {
@@ -198,7 +213,14 @@ class RadarPerceptionNative(profileFloats: FloatArray? = null) : AutoCloseable {
             isStandstill = outMetaFlat[6] >= 0.5f,
             sourceTier = outMetaFlat[7].roundToInt(),
             leftWallMeanOffM = outMetaFlat[8],
-            rightWallMeanOffM = outMetaFlat[9]
+            rightWallMeanOffM = outMetaFlat[9],
+            structuresFlat = structsCopy,
+            structureCount = numStructs,
+            deltaXM = outMetaFlat[11],
+            deltaYM = outMetaFlat[12],
+            deltaYawRad = outMetaFlat[13],
+            ransacInlierRatio = outMetaFlat[14],
+            trackClassHints = classHints
         )
     }
 

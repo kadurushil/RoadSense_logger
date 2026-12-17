@@ -26,7 +26,16 @@ data class CustomPerceptionSnapshot(
     val isStandstill: Boolean = false,
     val sourceTier: Int = 2,
     val leftWallMeanOffM: Float = -4.5f,
-    val rightWallMeanOffM: Float = 4.5f
+    val rightWallMeanOffM: Float = 4.5f,
+    /** Packed SceneStructures: 10 floats/struct = (label, sidNum, cx, cy, lMaj, lMin, ang, area, eigRatio, minDCenter). */
+    val structuresFlat: FloatArray = FloatArray(0),
+    val structureCount: Int = 0,
+    val deltaXM: Float = 0f,
+    val deltaYM: Float = 0f,
+    val deltaYawRad: Float = 0f,
+    val ransacInlierRatio: Float = 0f,
+    /** Class hint per track aligned 1:1 with [tracks] (0=UNKNOWN, 1=VEHICLE, 2=VRU, 3=STATIC_OBSTACLE). */
+    val trackClassHints: IntArray = IntArray(0)
 ) {
     val sourceTierLabel: String
         get() = when (sourceTier) {
