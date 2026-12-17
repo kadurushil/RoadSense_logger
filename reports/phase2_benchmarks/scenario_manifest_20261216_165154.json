@@ -1,0 +1,266 @@
+{
+  "session_id": "session_20261216_165154",
+  "session_dir": "logs/session_20261216_165154",
+  "vision_mcap": "tools/vision/output/mcap/session_20261216_165154_with_vision.mcap",
+  "scenarios": [
+    {
+      "window_id": "W2",
+      "name": "Straight Wall (Left) + Dense Foliage (Right) + Front Perpendicular Wall",
+      "category": "STRAIGHT_WALL_AND_FOLIAGE",
+      "start_bookmark": 5,
+      "end_bookmark": 6,
+      "time_range_s": [161.0, 177.4],
+      "radar_frame_range": [3215, 3544],
+      "camera_frame_range": [4805, 5299],
+      "ground_truth_regions": [
+        {
+          "region": "LEFT_WALL",
+          "expected_class": "WALL",
+          "x_range_m": [-8.0, -2.0],
+          "y_range_m": [2.0, 35.0],
+          "watch_ids": ["W919", "W926", "W940"],
+          "notes": "Tall building wall on left; correctly classified as WALL."
+        },
+        {
+          "region": "RIGHT_FOLIAGE",
+          "expected_class": "FOLIAGE_CURB",
+          "x_range_m": [3.5, 8.0],
+          "y_range_m": [2.0, 35.0],
+          "watch_ids": ["S11285"],
+          "notes": "Dense foliage 5-6m on right; currently sparse/patchy in DOGMa and spawns static track S11285. Target: classify as FOLIAGE_CURB and suppress S*."
+        },
+        {
+          "region": "FRONT_PERPENDICULAR_WALL",
+          "expected_class": "HARD_GUARD",
+          "x_range_m": [-5.0, 5.0],
+          "y_range_m": [4.0, 25.0],
+          "radar_subrange": [3450, 3544],
+          "watch_ids": ["S11289"],
+          "notes": "Perpendicular wall directly ahead at end of event; correctly tracked as S11289 and must remain protected."
+        }
+      ]
+    },
+    {
+      "window_id": "W2_CORNER",
+      "name": "Building Corner + Side Alley (around Brake #6)",
+      "category": "BUILDING_CORNER_SIDE_ALLEY",
+      "start_bookmark": 6,
+      "end_bookmark": 6,
+      "time_range_s": [174.0, 184.0],
+      "radar_frame_range": [3480, 3680],
+      "camera_frame_range": [5200, 5500],
+      "ground_truth_regions": [
+        {
+          "region": "LEFT_BUILDING_CORNER",
+          "expected_class": "BUILDING",
+          "x_range_m": [-8.5, -4.0],
+          "y_range_m": [6.0, 22.0],
+          "watch_ids": ["S11405"],
+          "notes": "Building corner / wall edge around Brake #6; shortens from 9.8m wall to 1.0-2.9m oblique (45 deg) corner stub at x=-5.2..-7.0m and spawns S11405. Target: absorb into BUILDING/WALL and suppress S* outside 2.2m Hard Inner Gate while keeping adjacent side alley open."
+        }
+      ]
+    },
+    {
+      "window_id": "W3",
+      "name": "Isolated Light Poles / Roadside Junk + Metal Pipe Along Foliage",
+      "category": "ISOLATED_POLE_AND_SIGN",
+      "start_bookmark": 7,
+      "end_bookmark": 8,
+      "time_range_s": [264.0, 310.6],
+      "radar_frame_range": [5275, 6207],
+      "camera_frame_range": [7899, 9298],
+      "ground_truth_regions": [
+        {
+          "region": "LEFT_METAL_PIPE_WALL",
+          "expected_class": "WALL",
+          "x_range_m": [-8.0, -2.5],
+          "y_range_m": [2.0, 35.0],
+          "watch_ids": [],
+          "notes": "Foliage on left with metal pipe running along road length causing sharp linear reflection; classified as WALL (acceptable)."
+        },
+        {
+          "region": "ROADSIDE_POLES_AND_JUNK",
+          "expected_class": "POLE_EXEMPT",
+          "x_range_m": [-5.0, 5.0],
+          "y_range_m": [2.0, 35.0],
+          "watch_ids": ["S12134", "S12155", "S12193", "S11232"],
+          "notes": "Poles (S12134, S12193, S11232) and roadside junk (S12155) tracked correctly, but poles only triggered late (median POLE_EXEMPT y=8.2m) because mid-range 12-35m cells have lower hits (P50=1.97) despite strong SNR (P50=+10.8dB). Target: earlier mid-range pole rescue."
+        }
+      ]
+    },
+    {
+      "window_id": "W4",
+      "name": "Dense Foliage (Left + Overhead) + Wall (Right ~6m)",
+      "category": "DENSE_FOLIAGE_AND_WALL",
+      "start_bookmark": 9,
+      "end_bookmark": 10,
+      "time_range_s": [468.5, 494.8],
+      "radar_frame_range": [9365, 9891],
+      "camera_frame_range": [14040, 14830],
+      "ground_truth_regions": [
+        {
+          "region": "LEFT_DENSE_FOLIAGE",
+          "expected_class": "FOLIAGE_CURB",
+          "acceptable_classes": ["FOLIAGE_CURB", "WALL"],
+          "x_range_m": [-9.0, -1.5],
+          "y_range_m": [1.0, 35.0],
+          "watch_ids": ["W2642"],
+          "notes": "Dense foliage on left + overhead (lo P50=3.39, hits P50=2.43); no classifier hit until very dense foliage W2642. Rule: foliage->WALL is acceptable, WALL->foliage is NOT."
+        },
+        {
+          "region": "RIGHT_WALL",
+          "expected_class": "WALL",
+          "x_range_m": [1.5, 9.0],
+          "y_range_m": [1.0, 35.0],
+          "watch_ids": [],
+          "notes": "Wall ~6m on right (lo P50=3.85, hits P50=3.28); classified correctly as WALL."
+        }
+      ]
+    },
+    {
+      "window_id": "W5",
+      "name": "Golden Foliage Scene (Test Track — Tall Trees Both Sides + Sparse Tree Gap)",
+      "category": "GOLDEN_FOLIAGE_SCENE",
+      "start_bookmark": 11,
+      "end_bookmark": 12,
+      "time_range_s": [539.3, 639.3],
+      "radar_frame_range": [10781, 12782],
+      "camera_frame_range": [16166, 19170],
+      "ground_truth_regions": [
+        {
+          "region": "SPARSE_TREE_GAP_LEFT",
+          "expected_class": "FOLIAGE_CURB",
+          "x_range_m": [-8.0, -1.5],
+          "y_range_m": [0.5, 25.0],
+          "radar_subrange": [11140, 11168],
+          "camera_subrange": [16706, 16748],
+          "watch_ids": ["W3099", "W3105", "W3107", "S1458"],
+          "notes": "CRITICAL SPARSE-TREE BLIND SPOT (cam 16706..16748 / radar 11140..11168). DOGMa has 35 cells/frame at lo>=1.0 along x=-4.25m, but lo P50=1.85, hits P50=1.56, snr P50=+0.05dB. Stripped before SceneStructureAnalyzer by occ_mask (lo>=2.0 & hits>=2.2) AND (~foliage_mask)."
+        },
+        {
+          "region": "LEFT_AND_RIGHT_TREELINE",
+          "expected_class": "FOLIAGE_CURB",
+          "acceptable_classes": ["FOLIAGE_CURB", "WALL"],
+          "x_range_m": [-9.0, 9.0],
+          "y_range_m": [1.0, 35.0],
+          "watch_ids": ["W3037", "W3047", "W3339", "B768", "W3577"],
+          "notes": "Tall trees on both sides with overhead branches; dense sections (W3037, W3047, W3339, B768, W3577) are foliage. Real structures B666, W3581 (wall behind foliage), B788, W3653 are correctly identified."
+        }
+      ]
+    },
+    {
+      "window_id": "W9",
+      "name": "Parked Shoulder Car (Left Lane) + Tall Coconut Trees (Right)",
+      "category": "PARKED_SHOULDER_CAR",
+      "start_bookmark": 25,
+      "end_bookmark": 26,
+      "time_range_s": [1557.2, 1562.3],
+      "radar_frame_range": [31131, 31240],
+      "camera_frame_range": [46725, 46889],
+      "ground_truth_regions": [
+        {
+          "region": "PARKED_CAR_LEFT_LANE",
+          "expected_class": "ROAD_OBJECT",
+          "acceptable_classes": ["ROAD_OBJECT", "HARD_GUARD"],
+          "x_range_m": [-3.5, 0.5],
+          "y_range_m": [2.0, 25.0],
+          "watch_ids": ["S11721"],
+          "notes": "Car parked on left lane while ego passes on right. Very strong solid signature (lo P50=4.64, hits P50=4.19, solidity=0.71, d_ctr=1.7m); cleanly protected as HARD_GUARD/ROAD_OBJECT."
+        },
+        {
+          "region": "RIGHT_COCONUT_TREES",
+          "expected_class": "FOLIAGE_CURB",
+          "acceptable_classes": ["FOLIAGE_CURB", "WALL"],
+          "x_range_m": [2.5, 9.0],
+          "y_range_m": [2.0, 35.0],
+          "watch_ids": ["W9818", "W9819", "W9840"],
+          "notes": "Tall coconut trees on right side of road (lo P50=2.95, hits P50=2.25, snr P50=+1.1dB, solidity=0.37-0.45); clearly separated from parked car and solid brick walls."
+        }
+      ]
+    },
+    {
+      "window_id": "W_GANTRY",
+      "name": "Overhead Gantry / Arch (Small Truss + Large Underpass Wall)",
+      "category": "OVERHEAD_GANTRY",
+      "status": "DEFERRED_LOW_DATA",
+      "ground_truth_regions": [
+        {
+          "region": "OVERHEAD_GANTRY",
+          "expected_class": "CLUTTER_OVERHEAD_SIGN",
+          "watch_ids": ["W4700", "W4725", "S16688"],
+          "notes": "Small truss pipe/cable gantry between W4725 and W4700 is nearly invisible in DOGMa (faint cells, zero false tracks). Large overhead wall/underpass spawned S16688. Deferred until more highway gantry/overpass logs are collected."
+        }
+      ]
+    },
+    {
+      "window_id": "W8_AND_PED_CROSSINGS",
+      "name": "Perpendicular Crossing Pedestrians (Zero-Doppler VRU Promotion)",
+      "category": "CROSSING_PEDESTRIAN",
+      "start_bookmark": 22,
+      "end_bookmark": 23,
+      "time_range_s": [1448.2, 1925.4],
+      "sub_windows": [
+        {
+          "label": "PED_CLOSE_CROSSING_W8",
+          "time_range_s": [1448.2, 1454.5],
+          "radar_frame_range": [28964, 29089],
+          "camera_frame_range": [43447, 43634],
+          "watch_ids": ["S11051", "S11062", "S11069"],
+          "notes": "Pedestrians walking close and perpendicular across road; protected as HARD_GUARD but remained Static S* instead of promoting to Dynamic D*."
+        },
+        {
+          "label": "PED_STATIONARY_EGO_WALL_SMEAR",
+          "time_range_s": [1494.0, 1505.7],
+          "radar_frame_range": [29879, 30114],
+          "camera_frame_range": [44819, 45172],
+          "watch_ids": ["W9404", "S11327", "S11329", "S11339"],
+          "notes": "Pedestrians crossing at ~1.2 m/s while ego nearly stationary. Decaying DOGMa trail smeared into elongated streak and got misclassified as WALL (W9404), while S11327/S11329/S11339 stayed Static S*."
+        },
+        {
+          "label": "PED_GOLDEN_CASE_S14373",
+          "time_range_s": [1922.6, 1925.4],
+          "radar_frame_range": [38452, 38508],
+          "camera_frame_range": [57679, 57763],
+          "watch_ids": ["S14373"],
+          "notes": "GOLDEN CASE: Pedestrian walking perpendicular across road at 2.1 m/s for 57 frames (2.8s), yet stayed Static S14373. Target: promote to Dynamic D* and keep alive via low-Doppler Mahalanobis association."
+        }
+      ],
+      "ground_truth_regions": [
+        {
+          "region": "CROSSING_PEDESTRIANS",
+          "expected_class": "DYNAMIC_VRU",
+          "watch_ids": ["S14373", "S11327", "S11329", "S11339", "S11051", "S11062", "S11069", "W9404"],
+          "notes": "Perpendicular crossing pedestrians must promote from Static S* to Dynamic D* (never classified as WALL like W9404) and sustain D* tracking across zero-Doppler road crossings."
+        }
+      ]
+    },
+    {
+      "window_id": "W11",
+      "name": "Standstill -> Creep -> Smooth -> Stop (Mixed Foliage/Wall + Oncoming Cars)",
+      "category": "STANDSTILL_CREEP_SMOOTH_STOP",
+      "start_bookmark": 29,
+      "end_bookmark": 31,
+      "time_range_s": [2037.4, 2073.8],
+      "radar_frame_range": [40741, 41470],
+      "camera_frame_range": [61157, 62250],
+      "ground_truth_regions": [
+        {
+          "region": "LEFT_WALL_OCCLUDED_BY_COCONUT_AND_POLES",
+          "expected_class": "FOLIAGE_CURB",
+          "acceptable_classes": ["FOLIAGE_CURB", "WALL", "POLE_EXEMPT"],
+          "x_range_m": [-9.0, -2.0],
+          "y_range_m": [1.0, 35.0],
+          "notes": "Wall occluded by coconut trees and poles (lo P50=3.23, hits P50=2.70, snr P50=+1.6dB)."
+        },
+        {
+          "region": "RIGHT_WALL_BEHIND_DENSE_FOLIAGE",
+          "expected_class": "FOLIAGE_CURB",
+          "acceptable_classes": ["FOLIAGE_CURB", "WALL"],
+          "x_range_m": [2.0, 9.0],
+          "y_range_m": [1.0, 35.0],
+          "notes": "Walls behind dense foliage (lo P50=2.74, hits P50=2.04, snr P50=+2.6dB). Also tests ZUPT (63 fr) -> Creep (312 fr) -> Smooth (355 fr, max 22.4 km/h) -> Stop transitions with oncoming dynamic cars."
+        }
+      ]
+    }
+  ]
+}

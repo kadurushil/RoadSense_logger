@@ -1,0 +1,268 @@
+{
+  "schema_version": "1.0",
+  "generated_utc": "2026-12-16T12:48:04.384128+00:00",
+  "sensor": "TI_AWR1843BOOST_CustomMRR",
+  "firmware_binding": {
+    "dss_version": "3.6.2",
+    "mss_version": "1.0.0",
+    "tracking_version": "1.1.8",
+    "dominant_xyz_q_format": 7,
+    "quantization_step_m": 0.007812
+  },
+  "provenance": {
+    "num_sessions": 1,
+    "sessions": [
+      "session_20261216_165154"
+    ],
+    "vision_matched_sessions": [
+      "session_20261216_165154"
+    ],
+    "total_radar_frames": 43150
+  },
+  "polar_noise_model": {
+    "sigma_r_m": 0.05,
+    "sigma_theta_deg_boresight": 0.468,
+    "sigma_theta_sec2_coeff": 1.0,
+    "sigma_vr_mps_floor": 0.38,
+    "static_doppler_99p5_mps": 0.65,
+    "moving_world_vr_static_gate_mps": 1.1
+  },
+  "z_trust_model": {
+    "sigma_z0_m": 0.5451,
+    "sigma_z_per_meter_range": 0.07162,
+    "reliable_max_range_m": 13.33,
+    "overhead_z_min_m": 2.4,
+    "ground_z_max_m": 2.1,
+    "use_z_in_dbscan": false
+  },
+  "antenna_rcs_model": {
+    "azimuth_grid_deg": [
+      -60.0,
+      -55.0,
+      -50.0,
+      -45.0,
+      -40.0,
+      -35.0,
+      -30.0,
+      -25.0,
+      -20.0,
+      -15.0,
+      -10.0,
+      -5.0,
+      0.0,
+      5.0,
+      10.0,
+      15.0,
+      20.0,
+      25.0,
+      30.0,
+      35.0,
+      40.0,
+      45.0,
+      50.0,
+      55.0,
+      60.0
+    ],
+    "two_way_gain_lut_db": [
+      -16.57,
+      -11.508,
+      -10.505,
+      -10.623,
+      -7.791,
+      -9.082,
+      -10.247,
+      -9.829,
+      -8.268,
+      -6.087,
+      -1.655,
+      0.286,
+      -0.312,
+      0.0,
+      0.5,
+      0.122,
+      -1.36,
+      -4.111,
+      -6.552,
+      -7.295,
+      -8.389,
+      -8.534,
+      -9.263,
+      -10.514,
+      -16.57
+    ],
+    "fit_k_az_db_per_rad2": 15.11,
+    "boresight_ref_rcs_db": 75.603,
+    "empirical_snr_vs_log10r_slope_db_per_dec": -6.0,
+    "rcs_foliage_upper_db": 66.98,
+    "rcs_signboard_specular_db": 80.0,
+    "foliage_snr_temp_std_min_db": 2.82,
+    "foliage_micro_doppler_min_mps": 0.304
+  },
+  "multipath_gates": {
+    "sidelobe_dr_m": 0.8,
+    "sidelobe_dvr_mps": 0.35,
+    "sidelobe_min_daz_deg": 8.0,
+    "sidelobe_min_dsnr_db": 10.0,
+    "double_bounce_dr_m": 1.5,
+    "double_bounce_dvr_mps": 0.6,
+    "double_bounce_max_daz_deg": 6.0,
+    "wake_behind_min_m": 1.0,
+    "wake_behind_max_m": 7.0,
+    "wake_max_daz_deg": 3.5,
+    "wake_min_dsnr_db": 6.0
+  },
+  "class_x_range_priors_lut": {
+    "truck_bus": {
+      "0-15m": {
+        "n_instances": 2833,
+        "num_points_p50": 12.0,
+        "rcs_raw_p25": 60.622,
+        "rcs_raw_p50": 63.501,
+        "rcs_raw_p75": 66.779,
+        "extent_xy_p50_m": 4.274,
+        "snr_std_p50_db": 4.949
+      },
+      "15-30m": {
+        "n_instances": 2121,
+        "num_points_p50": 6.0,
+        "rcs_raw_p25": 69.759,
+        "rcs_raw_p50": 73.06,
+        "rcs_raw_p75": 76.507,
+        "extent_xy_p50_m": 3.583,
+        "snr_std_p50_db": 3.784
+      },
+      "30-50m": {
+        "n_instances": 1173,
+        "num_points_p50": 4.0,
+        "rcs_raw_p25": 78.734,
+        "rcs_raw_p50": 81.16,
+        "rcs_raw_p75": 83.575,
+        "extent_xy_p50_m": 5.475,
+        "snr_std_p50_db": 2.322
+      },
+      "50-80m": {
+        "n_instances": 796,
+        "num_points_p50": 3.0,
+        "rcs_raw_p25": 86.623,
+        "rcs_raw_p50": 88.905,
+        "rcs_raw_p75": 90.964,
+        "extent_xy_p50_m": 9.0,
+        "snr_std_p50_db": 1.787
+      }
+    },
+    "car": {
+      "0-15m": {
+        "n_instances": 2987,
+        "num_points_p50": 12.0,
+        "rcs_raw_p25": 59.776,
+        "rcs_raw_p50": 63.495,
+        "rcs_raw_p75": 67.857,
+        "extent_xy_p50_m": 3.541,
+        "snr_std_p50_db": 5.123
+      },
+      "15-30m": {
+        "n_instances": 3370,
+        "num_points_p50": 7.0,
+        "rcs_raw_p25": 71.149,
+        "rcs_raw_p50": 74.391,
+        "rcs_raw_p75": 77.637,
+        "extent_xy_p50_m": 2.956,
+        "snr_std_p50_db": 4.329
+      },
+      "30-50m": {
+        "n_instances": 2311,
+        "num_points_p50": 4.0,
+        "rcs_raw_p25": 79.619,
+        "rcs_raw_p50": 82.375,
+        "rcs_raw_p75": 86.077,
+        "extent_xy_p50_m": 2.458,
+        "snr_std_p50_db": 2.673
+      },
+      "50-80m": {
+        "n_instances": 2540,
+        "num_points_p50": 3.0,
+        "rcs_raw_p25": 87.136,
+        "rcs_raw_p50": 89.261,
+        "rcs_raw_p75": 91.31,
+        "extent_xy_p50_m": 8.362,
+        "snr_std_p50_db": 2.092
+      }
+    },
+    "two_wheeler": {
+      "0-15m": {
+        "n_instances": 1297,
+        "num_points_p50": 5.0,
+        "rcs_raw_p25": 58.678,
+        "rcs_raw_p50": 61.591,
+        "rcs_raw_p75": 64.434,
+        "extent_xy_p50_m": 1.437,
+        "snr_std_p50_db": 4.12
+      },
+      "15-30m": {
+        "n_instances": 225,
+        "num_points_p50": 3.0,
+        "rcs_raw_p25": 66.921,
+        "rcs_raw_p50": 69.591,
+        "rcs_raw_p75": 72.219,
+        "extent_xy_p50_m": 1.588,
+        "snr_std_p50_db": 2.372
+      },
+      "30-50m": {
+        "n_instances": 30,
+        "num_points_p50": 2.5,
+        "rcs_raw_p25": 77.593,
+        "rcs_raw_p50": 78.959,
+        "rcs_raw_p75": 82.378,
+        "extent_xy_p50_m": 3.133,
+        "snr_std_p50_db": 2.11
+      },
+      "50-80m": {
+        "n_instances": 10,
+        "num_points_p50": 2.0,
+        "rcs_raw_p25": 85.074,
+        "rcs_raw_p50": 85.958,
+        "rcs_raw_p75": 88.486,
+        "extent_xy_p50_m": 1.784,
+        "snr_std_p50_db": 0.188
+      }
+    },
+    "person": {
+      "0-15m": {
+        "n_instances": 6432,
+        "num_points_p50": 3.0,
+        "rcs_raw_p25": 58.449,
+        "rcs_raw_p50": 61.264,
+        "rcs_raw_p75": 64.035,
+        "extent_xy_p50_m": 1.373,
+        "snr_std_p50_db": 3.012
+      },
+      "15-30m": {
+        "n_instances": 4197,
+        "num_points_p50": 2.0,
+        "rcs_raw_p25": 67.8,
+        "rcs_raw_p50": 70.783,
+        "rcs_raw_p75": 74.08,
+        "extent_xy_p50_m": 1.369,
+        "snr_std_p50_db": 2.222
+      },
+      "30-50m": {
+        "n_instances": 1347,
+        "num_points_p50": 2.0,
+        "rcs_raw_p25": 77.643,
+        "rcs_raw_p50": 79.844,
+        "rcs_raw_p75": 82.522,
+        "extent_xy_p50_m": 1.656,
+        "snr_std_p50_db": 1.67
+      },
+      "50-80m": {
+        "n_instances": 730,
+        "num_points_p50": 3.0,
+        "rcs_raw_p25": 86.156,
+        "rcs_raw_p50": 88.208,
+        "rcs_raw_p75": 90.472,
+        "extent_xy_p50_m": 4.12,
+        "snr_std_p50_db": 2.012
+      }
+    }
+  }
+}

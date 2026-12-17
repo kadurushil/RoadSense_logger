@@ -238,6 +238,52 @@
 
 ---
 
+## TrackBug #11: Calibrated Scene Classifier Gaps (`FOLIAGE_CURB`, `S11405`, Late `POLE_EXEMPT`, `W9404`, `S14373`)
+
+### Symptoms
+* In field drive `session_20261216_165154`, sparse/porous roadside foliage triggered `S*` (`S11285`) or vanished outside dense canopies; building corners outside `WALL` boundaries spawned `S11405`; metallic poles only triggered close to ego (`~8 m`); and slow crossing pedestrians (`W9404`, `S14373`) smeared into static tracks or false walls.
+
+### Solution & Fix
+* Calibrated 6-feature structural fingerprints via [`calibrate_scene_priors.py`](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/calibrate_scene_priors.py) against [`scenario_manifest_20261216_165154.json`](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/reports/phase2_benchmarks/scenario_manifest_20261216_165154.json) → [`scene_structure_profile.json`](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/reports/phase2_benchmarks/scene_structure_profile.json) (`11/11` scenario scorecard pass including `session_20261209_172815`).
+* Added dedicated `FOLIAGE_CURB` (`F1..`), `S11405` oblique corner absorption, mid-range (`>= 12 m`) `POLE_EXEMPT` rescue, `W9404` crossing-wake guard, `S14373` zero-Doppler VRU association, and OBB priority deduplication (`HARD_GUARD > BUILDING > WALL > ROAD_OBJECT > FOLIAGE_CURB`) across Python & C++17.
+
+---
+
+## TrackBug #12: Corridor Yaw Over-Curving, Static Forward Length, & `D3106` / `D75` Standstill Leaks
+
+### Symptoms
+* Drivable corridor ribbon had static `30 m` lookahead on phone, over-bent during slight turns (`gyroRates[2]` vs landscape `gyroRates[0]`), and shrank forward reach prematurely for close side walls.
+* Standstill oncoming trucks (`D3106`) hijacked the stuck-CAN speed watchdog; roadside trees (`D75`) drifted into confirmed `D*` during brief accelerations and lingered motionless.
+
+### Solution & Fix
+* Implemented `compute_drivable_freespace(...)` across Python & C++17 with narrow-first lateral squeezing (`±0.85 m` / `1.70 m` minimum passable width) before forward truncation; clamped corridor curvature (`±0.015 m⁻¹`, `max(ego_spd, 4.5)`, `0.04 rad/s` deadband, tangent-linear `> 30 m`) and corrected Android landscape gyro yaw axis (`gyroRates[0]`) in [`RadarViewModel.kt`](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/app/src/main/java/com/bajajauto/roadsense/ui/RadarViewModel.kt).
+* Added `legit_zero` + `zupt_hold` standstill anchoring in [`ego_motion.py`](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/ego_motion.py) / [`ego_motion.cpp`](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/app/src/main/cpp/radar_perception_core/src/ego/ego_motion.cpp) (`D3106` fix) and unified `stationary_streak` pruning across hit & coasted frames in GTRACK (`D75` fix).
+
+---
+
+## TrackBug #13: Dual-Path `D* ↔ S*` Overlap & Runaway Static-to-Dynamic Promotion Flood (`D590`, `D1603`, `D2600`, `D8723`)
+
+### Symptoms
+* Moving trucks spawned trailing `S*` / `ROAD_OBJECT` wakes behind their dynamic boxes (`1.5 m` centroid circle was too small for 8–12 m vehicles).
+* Conversely, in `session_20261216_165154`, **`15,959` `D*` frames** (`571` pure-static `D*` TIDs: `D590`, `D1059`, `D1100`, `D1353`, `D1603`, `D1942`, `D2600`, `D2601`, `D3831`, `D6427`, `D8723`, `D753`, `D599`, `D997`) locked onto stationary walls, poles, and parked cars with `mc = 0` (`world_vr ≈ 0`), creating `3,458` `D*↔S*` and `13,124` `D*↔SceneAnalyzer` overlaps.
+
+### Root Cause Analysis
+1. `S* → D*` promotion (`age >= 4 && disp_tot >= 0.85 m`) fired **`692` times in `4,000` frames** during `5–9 m/s` cruise from longitudinal facet-sliding, CAN lag, and `2.25 m` cluster hops; promoted tracks then fed permanently on `MOTION_STATIC` points and were exempted from `full_stop_handoff`.
+2. GTRACK lacked an active veto when DOGMa / SceneAnalyzer confirmed `WALL`, `BUILDING`, `FOLIAGE_CURB`, `POLE_EXEMPT`, `S*`, or `HARD_GUARD` underneath an ambiguous (`low world_spd`) `D*` track.
+
+### Solution & Fix
+* **Part A Zero-Overlap Single-Owner Architecture ([engine.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/engine.py), [engine.cpp](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/app/src/main/cpp/radar_perception_core/src/engine.cpp), [occupancy_grid.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/occupancy_grid.py), [occupancy_grid.cpp](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/app/src/main/cpp/radar_perception_core/src/grid/occupancy_grid.cpp)):**
+  * Moving `D*` tracks (`world_spd >= 1.50 m/s`, or `>= 0.65 m/s` for compact `VRU`) claim low-Doppler points inside their predicted OBB (`+0.55 m`), carve DOGMa `log_odds`/`hits` inside OBB (`+0.45 m`), and suppress overlapping `S*` and `ROAD_OBJECT`/`HARD_GUARD` boxes with full OBB mutual exclusion + clean `D* ↔ S*` state handoffs.
+* **Tight Promotion Gate & DOGMa Static Dominance Veto ([gtrack_dynamic_tracker.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/gtrack_dynamic_tracker.py), [gtrack_manager.cpp](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/app/src/main/cpp/radar_perception_core/src/tracking/gtrack_manager.cpp)):**
+  * Restricted `S* → D*` promotion strictly to slow/creep speeds (`<= 3.5 m/s`), `1.5 <= y <= 22 m`, `ZONE_DRIVABLE_ROAD`, compact targets (`< 3.0 m`), smooth match (`<= 0.85 m`), and lateral-dominant displacement (`|disp_x| >= 1.15 |disp_y|`, `|vx_est| >= 0.70 m/s`), dropping promotions `692 → 24` in the first `2,500` frames while preserving crossing pedestrian `S14373`.
+  * Added `classify_static_overlap` + active DOGMa Static Dominance Pruner + `promoted_no_dyn_streak` rapid kill (`>= 8` non-dynamic low-speed frames) so DOGMa & SceneAnalyzer always win static/dynamic ambiguity.
+
+### Verification (Full 43,150-Frame Drive `session_20261216_165154`)
+* Static-only `D*` frames dropped **`15,959 → 362` (−97.7%)**; pure-static `D*` TIDs dropped **`571 → 51` (−91.1%)**; `D*↔S*` overlaps dropped **`3,458 → 260` (−92.5%)**; `D*↔SceneAnalyzer` overlaps dropped **`13,124 → 2,210` (−83.2%)**.
+* All **`32/32`** Python unit + C++17 parity tests pass (`max|dvy| = 0.00000 m/s`, `0.241 ms/frame` C++ vs `3.943 ms/frame` Python).
+
+---
+
 ## Core Custom-Tracker Engineering Guardrails
 
 1. **Always Track World-Frame Velocities in Dynamic EKF:** Store `[px, py, vx_w, vy_w, ax_w, ay_w]` and convert to sensor-relative only at output to prevent double ego-motion subtraction.
@@ -247,3 +293,4 @@
 5. **Never Emit Long Blind Coasting Tracks Across the Ego Corridor:** Clamp single-hit lateral velocity spikes (`|Δvx| <= 1.35 m/s`), damp `vx_w` on misses, and cap downstream emission of young/lateral blind coasts to `1–2` frames to protect FCW.
 6. **Scale Micro-Doppler Foliage Gates With Ego Speed & Protect High-RCS Metallic Peaks:** Fixed `0.25 m/s` gates fail above `8 m/s` due to `0.474 m/s` Doppler bin quantization; exempt compact `>= +5.5 dB` excess-SNR poles from guardrail masking.
 7. **Use Zero-Copy Chunk Passthrough for Large MCAP Channel Injection:** Never decompress and re-ZSTD-compress `1+ GB` H.264/CAN source MCAPs when appending new channels.
+8. **Single-Owner `D* ↔ S*` Arbitration (Trust DOGMa in Ambiguity):** Only genuinely moving `D*` tracks (`world_spd >= 1.50 m/s`, or `>= 0.65 m/s` for compact crossing VRUs) claim points & carve DOGMa; any ambiguous low-world-speed `D*` overlapping confirmed `WALL`/`BUILDING`/`FOLIAGE_CURB`/`POLE_EXEMPT`/`S*` is pruned in favor of DOGMa.
