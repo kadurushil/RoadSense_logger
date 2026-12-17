@@ -849,4 +849,19 @@ class SpatialProjectionEngineTest {
         assertEquals("720p fy must be ~991.0", 991.02f, healed.fy, 1.0f)
         assertEquals("Pitch must be preserved", 7.0f, healed.pitchDeg, 0.001f)
     }
+
+    @Test
+    fun testHorizonLineRollSignMatchesLeftTilt() {
+        // Negative rollDeg = phone tilted left (CCW); horizon must tilt opposite (leftY UP, rightY DOWN)
+        val paramsLeftTilt = CalibrationParameters(pitchDeg = 0.0f, rollDeg = -10.0f)
+        val (leftPt, rightPt) = SpatialProjectionEngine.calculateHorizonLine(
+            params = paramsLeftTilt,
+            intrinsics = testIntrinsics,
+            viewWidth = viewW,
+            viewHeight = viewH
+        )
+        val vCenter = testIntrinsics.cy
+        assertTrue("Tilting phone left (rollDeg < 0) must shift left horizon UP (< vCenter)", leftPt.yPx < vCenter)
+        assertTrue("Tilting phone left (rollDeg < 0) must shift right horizon DOWN (> vCenter)", rightPt.yPx > vCenter)
+    }
 }
