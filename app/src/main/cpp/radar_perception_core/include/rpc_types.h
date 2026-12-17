@@ -76,6 +76,7 @@ extern "C" {
 #define RPC_STRUCT_HARD_GUARD     2
 #define RPC_STRUCT_ROAD_OBJECT    3
 #define RPC_STRUCT_POLE_EXEMPT    4
+#define RPC_STRUCT_FOLIAGE_CURB   5
 
 /**
  * Calibrated AWR1843BOOST physics parameters (mirrors RadarSensorProfile).

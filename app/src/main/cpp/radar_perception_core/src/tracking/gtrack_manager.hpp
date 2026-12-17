@@ -35,7 +35,12 @@ public:
         int32_t num_promotions,
         const RoadCorridorBuf* road_corridor,
         RpcTrackOutput* out_dynamic_tracks,
-        int32_t& out_num_dynamic_tracks
+        int32_t& out_num_dynamic_tracks,
+        const RpcTrackOutput* static_tracks = nullptr,
+        int32_t num_static_tracks = 0,
+        const float* occ_log_odds = nullptr,
+        const float* occ_hits = nullptr,
+        const uint8_t* occ_cell_class = nullptr
     );
 
 private:
@@ -58,6 +63,9 @@ private:
         int32_t hits = 0;
         int32_t misses = 0;
         int32_t last_num_pts = 0;
+        bool is_promoted_crossing = false;
+        int32_t stationary_streak = 0;
+        int32_t promoted_no_dyn_streak = 0;
 
         double prev_meas_r = -1.0;
         double prev_meas_vr = 0.0;
@@ -78,6 +86,17 @@ private:
         int32_t num_pts,
         bool from_promotion,
         double vr_birth
+    );
+
+    static int32_t classify_static_overlap(
+        double px,
+        double py,
+        const RoadCorridorBuf* road_corridor,
+        const RpcTrackOutput* static_tracks,
+        int32_t num_static_tracks,
+        const float* occ_log_odds,
+        const float* occ_hits,
+        const uint8_t* occ_cell_class
     );
 
     const SensorProfile& profile_;

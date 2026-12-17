@@ -1,4 +1,5 @@
 #include "engine.hpp"
+#include "math/scalar_utils.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -18,6 +19,7 @@ void RadarPerceptionEngine::reset() {
     ego_estimator_.reset();
     occupancy_grid_.reset();
     dynamic_tracker_.reset();
+    num_prev_dynamic_ = 0;
 }
 
 int32_t RadarPerceptionEngine::process_frame(
@@ -60,6 +62,30 @@ int32_t RadarPerceptionEngine::process_frame(
         annotations_
     );
 
+    // Build predicted moving D* OBB footprints from previous frame for Dynamic-First DOGMa carve-out
+    const float dt_clamped = clamp_f(dt_s, 0.005f, 0.25f);
+    DynamicFootprint dyn_fps[RPC_MAX_DYNAMIC_TRACKS];
+    int32_t num_dyn_fps = 0;
+    for (int32_t i = 0; i < num_prev_dynamic_; ++i) {
+        const RpcTrackOutput& d = prev_dynamic_tracks_[i];
+        if ((d.state == RPC_TRACK_STATE_CONFIRMED || d.state == RPC_TRACK_STATE_COASTED) && d.hits >= 4) {
+            const double wspd = std::hypot(
+                static_cast<double>(d.vx) + static_cast<double>(ego.vx_right_mps),
+                static_cast<double>(d.vy) + static_cast<double>(ego.vy_fwd_mps)
+            );
+            const double min_w = (d.class_hint == RPC_CLASS_VRU && d.major_size < 1.8f) ? 0.65 : 1.50;
+            if (wspd >= min_w) {
+                dyn_fps[num_dyn_fps++] = DynamicFootprint{
+                    d.x + d.vx * dt_clamped,
+                    d.y + d.vy * dt_clamped,
+                    d.major_size,
+                    d.minor_size,
+                    d.orientation_deg
+                };
+            }
+        }
+    }
+
     // Stage 2A & 2A-2: 2D Static Occupancy Grid + Structural Road Corridor
     int32_t n_static = 0;
     int32_t n_promotions = 0;
@@ -68,32 +94,61 @@ int32_t RadarPerceptionEngine::process_frame(
         n, xr, yr, zr_up_, annotations_, ego, dt_s,
         corridor_, static_tracks_, n_static,
         promotions_, n_promotions,
-        want_snap, out->out_occ_prob, out->out_cell_class
+        want_snap, out->out_occ_prob, out->out_cell_class,
+        dyn_fps, num_dyn_fps
     );
 
-    // Stage 2B: GTRACK Point-to-Track Allocation + 2-Model IMM-EKF + Polar DBSCAN
+    // Stage 2B: GTRACK Point-to-Track Allocation + 2-Model IMM-EKF + Polar DBSCAN + DOGMa Static Veto
     int32_t n_dynamic = 0;
     dynamic_tracker_.update(
         n, xr, yr, vr, snr_db, annotations_, ego, dt_s,
         promotions_, n_promotions, &corridor_,
-        dynamic_tracks_, n_dynamic
+        dynamic_tracks_, n_dynamic,
+        static_tracks_, n_static,
+        occupancy_grid_.raw_log_odds(),
+        occupancy_grid_.raw_hits(),
+        occupancy_grid_.raw_cell_class()
     );
+    num_prev_dynamic_ = n_dynamic;
+    if (n_dynamic > 0) {
+        std::memcpy(prev_dynamic_tracks_, dynamic_tracks_, static_cast<size_t>(n_dynamic) * sizeof(RpcTrackOutput));
+    }
 
-    // Cross-path mutual exclusion: suppress stale static S* tracks directly under mature moving D* tracks
-    int32_t mature_dyn_idx[RPC_MAX_DYNAMIC_TRACKS];
-    int32_t n_mature_dyn = 0;
+    // Part A Full Oriented-Box (OBB) Cross-Path Mutual Exclusion:
+    // Suppress any S* static track OR ROAD_OBJECT/HARD_GUARD structure overlapping a confirmed/coasted
+    // genuinely moving D* track's full oriented footprint.
+    int32_t active_dyn_idx[RPC_MAX_DYNAMIC_TRACKS];
+    int32_t n_active_dyn = 0;
     for (int32_t i = 0; i < n_dynamic; ++i) {
         const RpcTrackOutput& d = dynamic_tracks_[i];
-        if (d.state == RPC_TRACK_STATE_CONFIRMED && d.hits >= 5) {
+        if ((d.state == RPC_TRACK_STATE_CONFIRMED || d.state == RPC_TRACK_STATE_COASTED) && d.hits >= 4) {
             const double wspd = std::hypot(
                 static_cast<double>(d.vx) + static_cast<double>(ego.vx_right_mps),
                 static_cast<double>(d.vy) + static_cast<double>(ego.vy_fwd_mps)
             );
-            if (wspd >= 2.0) {
-                mature_dyn_idx[n_mature_dyn++] = i;
+            const double min_w = (d.class_hint == RPC_CLASS_VRU && d.major_size < 1.8f) ? 0.65 : 1.50;
+            if (wspd >= min_w) {
+                active_dyn_idx[n_active_dyn++] = i;
             }
         }
     }
+
+    auto overlaps_dyn_obb = [&](double px, double py, double extra_pad) -> bool {
+        for (int32_t m = 0; m < n_active_dyn; ++m) {
+            const RpcTrackOutput& d = dynamic_tracks_[active_dyn_idx[m]];
+            const double hdg = static_cast<double>(d.orientation_deg) * kDegToRad;
+            const double ux_h = std::sin(hdg);
+            const double uy_h = std::cos(hdg);
+            const double dx = px - static_cast<double>(d.x);
+            const double dy = py - static_cast<double>(d.y);
+            const double hl = 0.5 * std::max(static_cast<double>(d.major_size), 1.4) + extra_pad;
+            const double hw = 0.5 * std::max(static_cast<double>(d.minor_size), 1.0) + extra_pad;
+            if (std::fabs(dx * ux_h + dy * uy_h) <= hl && std::fabs(dx * uy_h - dy * ux_h) <= hw) {
+                return true;
+            }
+        }
+        return false;
+    };
 
     // Populate caller output buffers
     out->ego_state = ego;
@@ -123,27 +178,25 @@ int32_t RadarPerceptionEngine::process_frame(
     }
     for (int32_t i = 0; i < n_static && out_t < cap_t; ++i) {
         const RpcTrackOutput& st = static_tracks_[i];
-        bool suppressed = false;
-        for (int32_t m = 0; m < n_mature_dyn; ++m) {
-            const RpcTrackOutput& d = dynamic_tracks_[mature_dyn_idx[m]];
-            if (std::hypot(static_cast<double>(st.x - d.x), static_cast<double>(st.y - d.y)) < 1.5) {
-                suppressed = true;
-                break;
-            }
-        }
-        if (!suppressed) {
+        const double st_pad = 0.65 + 0.5 * std::min(static_cast<double>(st.minor_size), 2.0);
+        if (n_active_dyn == 0 || !overlaps_dyn_obb(static_cast<double>(st.x), static_cast<double>(st.y), st_pad)) {
             out->out_tracks[out_t++] = st;
         }
     }
     out->num_tracks = out_t;
 
-    const int32_t n_struct_copy = (out->out_structures != nullptr)
-                                      ? std::min(corridor_.num_structures, out->structures_capacity)
-                                      : 0;
-    if (n_struct_copy > 0) {
-        std::memcpy(out->out_structures, corridor_.structures, static_cast<size_t>(n_struct_copy) * sizeof(RpcSceneStructure));
+    int32_t n_struct_out = 0;
+    const int32_t cap_s = (out->out_structures != nullptr) ? out->structures_capacity : 0;
+    for (int32_t i = 0; i < corridor_.num_structures && n_struct_out < cap_s; ++i) {
+        const RpcSceneStructure& s = corridor_.structures[i];
+        if (n_active_dyn > 0 &&
+            (s.label == RPC_STRUCT_ROAD_OBJECT || s.label == RPC_STRUCT_HARD_GUARD) &&
+            overlaps_dyn_obb(static_cast<double>(s.cx_m), static_cast<double>(s.cy_m), 0.65)) {
+            continue;
+        }
+        out->out_structures[n_struct_out++] = s;
     }
-    out->num_structures = n_struct_copy;
+    out->num_structures = n_struct_out;
 
     if (out->out_y_bins_m) std::memcpy(out->out_y_bins_m, corridor_.y_bins_m, RPC_N_Y_BINS * sizeof(float));
     if (out->out_x_center_m) std::memcpy(out->out_x_center_m, corridor_.x_center_m, RPC_N_Y_BINS * sizeof(float));

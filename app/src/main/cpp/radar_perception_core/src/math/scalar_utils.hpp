@@ -47,6 +47,18 @@ inline bool is_finite_d(double v) {
     return std::isfinite(v) != 0;
 }
 
+/**
+ * C1-continuous road centerline lateral offset x_c(y) for curvature `kappa` (1/m):
+ * parabolic up to y_ref = 30.0 m, then tangent-linear beyond 30.0 m to prevent far-range y^2 blow-up.
+ */
+inline double corridor_center_x(double kappa, double y_m) {
+    constexpr double kYRef = 30.0;
+    if (y_m <= kYRef) {
+        return -0.5 * kappa * (y_m * y_m);
+    }
+    return -0.5 * kappa * (kYRef * kYRef) - kappa * kYRef * (y_m - kYRef);
+}
+
 /** Forward sensor-frame ego warp of a stationary world point (old frame -> new frame). */
 inline void warp_xy_forward(
     double x_old,

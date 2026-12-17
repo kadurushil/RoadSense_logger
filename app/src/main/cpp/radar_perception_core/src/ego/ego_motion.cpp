@@ -73,9 +73,23 @@ RpcEgoState EgoMotionEstimator::update(
         ext_spd = static_cast<double>(hint.can_speed_mps);
     }
 
-    // Watchdog for frozen/stuck CAN speed
+    // Count stationary roadside anchor points (|vr| <= 0.50 m/s) & check IMU stillness
+    int32_t zero_vr_cnt = 0;
+    for (int32_t i = 0; i < num_points; ++i) {
+        if (std::fabs(static_cast<double>(vr[i])) <= 0.50) {
+            ++zero_vr_cnt;
+        }
+    }
+    const bool imu_still = is_finite_f(hint.phone_gyro_norm_radps) &&
+                           std::fabs(static_cast<double>(hint.phone_gyro_norm_radps)) < 0.06;
+
+    // Watchdog for frozen/stuck CAN speed (guard against oncoming truck hijacking RANSAC at standstill)
     if (is_finite_d(ext_spd)) {
-        if (has_can_spd_prev_ && std::fabs(ext_spd - can_spd_prev_) < 1e-4) {
+        const bool legit_zero = (std::fabs(ext_spd) < 0.25) && (imu_still || zero_vr_cnt >= 4);
+        if (legit_zero) {
+            can_spd_stuck_streak_ = 0;
+            can_spd_watchdog_stuck_ = false;
+        } else if (has_can_spd_prev_ && std::fabs(ext_spd - can_spd_prev_) < 1e-4) {
             if (inl_ratio >= 0.50 && num_points >= 8 && std::fabs(vy_r - ext_spd) > 0.85) {
                 ++can_spd_stuck_streak_;
                 if (can_spd_stuck_streak_ >= 10) {
@@ -186,8 +200,9 @@ RpcEgoState EgoMotionEstimator::update(
             }
             med_abs_vr = compute_median_inplace(abs_buf, m);
         }
-        cand_stop = (spd_mag < 0.25) && (med_abs_vr < 0.25) && (gyro_mag < 0.05) && gnss_stopped;
-        cand_move = (spd_mag > 0.45) || (med_abs_vr > 0.45) || (gyro_mag > 0.09);
+        const bool zupt_hold = is_standstill_ && imu_still && (zero_vr_cnt >= 4) && gnss_stopped;
+        cand_stop = zupt_hold || ((spd_mag < 0.25) && (med_abs_vr < 0.25) && (gyro_mag < 0.05) && gnss_stopped);
+        cand_move = (!zupt_hold) && ((spd_mag > 0.45) || (med_abs_vr > 0.45) || (gyro_mag > 0.09));
     }
 
     if (cand_stop) {

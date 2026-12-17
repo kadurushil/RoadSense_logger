@@ -106,7 +106,9 @@ void StaticOccupancyGrid::update(
     int32_t& out_num_promotions,
     bool build_snapshot,
     float* out_occ_prob,
-    uint8_t* out_cell_class
+    uint8_t* out_cell_class,
+    const DynamicFootprint* dyn_footprints,
+    int32_t num_dyn_footprints
 ) {
     out_num_static_tracks = 0;
     out_num_promotions = 0;
@@ -141,15 +143,75 @@ void StaticOccupancyGrid::update(
         hits[i] *= 0.97f;
     }
 
+    // 2B. Part A Zero-Overlap Carve-Out: clear stale static log_odds inside confirmed moving D* footprints
+    // so moving trucks/cars leave zero static S* or HARD_GUARD wake behind them.
+    if (dyn_footprints != nullptr && num_dyn_footprints > 0) {
+        for (int32_t fi = 0; fi < num_dyn_footprints; ++fi) {
+            const DynamicFootprint& fp = dyn_footprints[fi];
+            const double hdg = static_cast<double>(fp.orientation_deg) * kDegToRad;
+            const double ux_h = std::sin(hdg);
+            const double uy_h = std::cos(hdg);
+            const double hl = 0.5 * std::max(static_cast<double>(fp.major_size), 1.4) + 0.45;
+            const double hw = 0.5 * std::max(static_cast<double>(fp.minor_size), 1.0) + 0.45;
+            const double r_bb = std::hypot(hl, hw);
+            const int ix0 = std::max(0, static_cast<int>(std::floor((static_cast<double>(fp.x) - r_bb - kGridXMin) * kGridInvCellSize)));
+            const int ix1 = std::min(RPC_GRID_NX - 1, static_cast<int>(std::ceil((static_cast<double>(fp.x) + r_bb - kGridXMin) * kGridInvCellSize)));
+            const int iy0 = std::max(0, static_cast<int>(std::floor((static_cast<double>(fp.y) - r_bb - kGridYMin) * kGridInvCellSize)));
+            const int iy1 = std::min(RPC_GRID_NY - 1, static_cast<int>(std::ceil((static_cast<double>(fp.y) + r_bb - kGridYMin) * kGridInvCellSize)));
+            for (int iy = iy0; iy <= iy1; ++iy) {
+                const double cy_m = grid_cell_center_y(iy);
+                const double dy_c = cy_m - static_cast<double>(fp.y);
+                for (int ix = ix0; ix <= ix1; ++ix) {
+                    const double cx_m = grid_cell_center_x(ix);
+                    const double dx_c = cx_m - static_cast<double>(fp.x);
+                    if (std::fabs(dx_c * ux_h + dy_c * uy_h) <= hl &&
+                        std::fabs(dx_c * uy_h - dy_c * ux_h) <= hw) {
+                        const int cidx = iy * RPC_GRID_NX + ix;
+                        if (log_odds[cidx] > 0.0f) {
+                            log_odds[cidx] = 0.0f;
+                        }
+                        hits[cidx] *= 0.25f;
+                    }
+                }
+            }
+        }
+    }
+
     // Clear previous frame's sparse cell->point lists in O(num_active_cells_)
     for (int32_t k = 0; k < num_active_cells_; ++k) {
         cell_pt_head_[active_cells_[k]] = -1;
     }
     num_active_cells_ = 0;
 
+    // Dynamic-First Point Claiming: any low-Doppler point sitting inside a moving D* OBB belongs to D*,
+    // never to the static DOGMa grid (prevents braking trucks/cars from spawning S* ghosts).
+    uint8_t dyn_claimed[RPC_MAX_POINTS]{};
+    if (dyn_footprints != nullptr && num_dyn_footprints > 0 && n > 0) {
+        for (int32_t fi = 0; fi < num_dyn_footprints; ++fi) {
+            const DynamicFootprint& fp = dyn_footprints[fi];
+            const double hdg = static_cast<double>(fp.orientation_deg) * kDegToRad;
+            const double ux_h = std::sin(hdg);
+            const double uy_h = std::cos(hdg);
+            const double hl = 0.5 * std::max(static_cast<double>(fp.major_size), 1.4) + 0.55;
+            const double hw = 0.5 * std::max(static_cast<double>(fp.minor_size), 1.0) + 0.55;
+            for (int32_t i = 0; i < n; ++i) {
+                if (dyn_claimed[i] != 0) continue;
+                const uint8_t mc = annotations.motion_class[i];
+                if (mc != RPC_MOTION_STATIC && mc != RPC_MOTION_JITTER_AMBIGUOUS) continue;
+                const double dx_p = static_cast<double>(xr[i]) - static_cast<double>(fp.x);
+                const double dy_p = static_cast<double>(yr[i]) - static_cast<double>(fp.y);
+                if (std::fabs(dx_p * ux_h + dy_p * uy_h) <= hl &&
+                    std::fabs(dx_p * uy_h - dy_p * ux_h) <= hw) {
+                    dyn_claimed[i] = 1;
+                }
+            }
+        }
+    }
+
     // 3. Free-space ray carving + occupied cell updates for static non-multipath points
     // Note: Do ray carving first (matching Python order before occupied cell hit additions).
     for (int32_t i = 0; i < n; ++i) {
+        if (dyn_claimed[i] != 0) continue;
         const uint8_t mc = annotations.motion_class[i];
         if ((mc != RPC_MOTION_STATIC && mc != RPC_MOTION_JITTER_AMBIGUOUS) ||
             annotations.multipath_flag[i] != RPC_MULTIPATH_NONE ||
@@ -174,6 +236,7 @@ void StaticOccupancyGrid::update(
     }
 
     for (int32_t i = 0; i < n; ++i) {
+        if (dyn_claimed[i] != 0) continue;
         const uint8_t mc = annotations.motion_class[i];
         if ((mc != RPC_MOTION_STATIC && mc != RPC_MOTION_JITTER_AMBIGUOUS) ||
             annotations.multipath_flag[i] != RPC_MULTIPATH_NONE ||
@@ -334,9 +397,16 @@ void StaticOccupancyGrid::update(
         if (min_d_c > SceneStructureAnalyzer::kHardInnerGateM) {
             const int c_iy = clamp_i(world_to_iy(cy_m), 0, RPC_GRID_NY - 1);
             const int c_ix = clamp_i(world_to_ix(cx_m), 0, RPC_GRID_NX - 1);
-            if (out_corridor.zone_grid[c_iy * RPC_GRID_NX + c_ix] == RPC_ZONE_BEYOND_STRUCTURE ||
-                std::fabs(cx_m - xc_here) > 7.5) {
+            const uint8_t z_here = out_corridor.zone_grid[c_iy * RPC_GRID_NX + c_ix];
+            if (z_here == RPC_ZONE_BEYOND_STRUCTURE || std::fabs(cx_m - xc_here) > 7.5) {
                 continue;
+            }
+            if (z_here == RPC_ZONE_ROAD_BOUNDARY && sz <= 2 && mean_ex_snr < 6.8) {
+                double h_sum = 0.0;
+                for (int32_t k = 0; k < sz; ++k) h_sum += static_cast<double>(hits[cells[k]]);
+                if (h_sum / static_cast<double>(sz) <= 2.8) {
+                    continue;
+                }
             }
         }
 
@@ -365,6 +435,8 @@ void StaticOccupancyGrid::update(
         d.snr = mean_ex_snr;
         d.pt_offset = pt_off;
         d.pt_count = pt_pool_cursor - pt_off;
+        d.cell_offset = ccl_ws_.comp_offset[c];
+        d.cell_count = sz;
     }
 
     // Update smoothed guardrail lateral lines
@@ -418,15 +490,43 @@ void StaticOccupancyGrid::update(
             st.hits += 1;
             st.misses = 0;
 
-            if (!st.promoted && st.age >= 5 && st.major_size < 3.5) {
-                const double disp_x = st.x - st.init_x_warped;
-                const double disp_y = st.y - st.init_y_warped;
-                if (std::hypot(disp_x, disp_y) >= 1.2) {
-                    const double elapsed = std::max(static_cast<double>(st.age) * static_cast<double>(dt_s), 0.2);
-                    if (out_num_promotions < RPC_MAX_STATIC_TRACKS) {
-                        out_promotions[out_num_promotions++] = {st.x, st.y, disp_x / elapsed, disp_y / elapsed};
+            // Cross-Cell Motion Promotion check (perpendicular zero-Doppler crossing target ONLY!)
+            if (!st.promoted && st.age >= 5 && st.hits >= 5 &&
+                st.major_size < 3.0 && det.major < 3.0 && best_d <= 0.85) {
+                if (ego_spd_mps <= 3.5 && st.y >= 1.5 && st.y <= 22.0) {
+                    const int b_idx_p = clamp_i(rint_to_int(st.y) - 1, 0, RPC_N_Y_BINS - 1);
+                    const double xc_p = static_cast<double>(out_corridor.x_center_m[b_idx_p]);
+                    const int g_ix_p = world_to_ix(st.x);
+                    const int g_iy_p = world_to_iy(st.y);
+                    const bool in_road_zone =
+                        grid_in_bounds(g_iy_p, g_ix_p) &&
+                        (out_corridor.zone_grid[g_iy_p * RPC_GRID_NX + g_ix_p] == RPC_ZONE_DRIVABLE_ROAD) &&
+                        (cell_class_[g_iy_p * RPC_GRID_NX + g_ix_p] == RPC_CLUTTER_OBJECT);
+                    if (in_road_zone && std::fabs(st.x - xc_p) <= 3.8) {
+                        const double disp_x = st.x - st.init_x_warped;
+                        const double disp_y = st.y - st.init_y_warped;
+                        const double disp_tot = std::hypot(disp_x, disp_y);
+                        const double elapsed = std::max(static_cast<double>(st.age) * static_cast<double>(dt_s), 0.25);
+                        const double vx_est = disp_x / elapsed;
+                        const double vy_est = disp_y / elapsed;
+                        const double spd_est = disp_tot / elapsed;
+                        if (std::fabs(disp_x) >= 0.85 &&
+                            std::fabs(vx_est) >= 0.70 &&
+                            std::fabs(disp_x) >= 1.15 * std::fabs(disp_y) &&
+                            spd_est >= 0.75 && spd_est <= 4.2) {
+                            if (out_num_promotions < RPC_MAX_STATIC_TRACKS) {
+                                out_promotions[out_num_promotions++] = {st.x, st.y, vx_est, vy_est};
+                            }
+                            st.promoted = true;
+                            // Clean S* -> D* handoff: clear underlying DOGMa cells & stop emitting S*
+                            for (int32_t k = 0; k < det.cell_count; ++k) {
+                                const int32_t cidx = ccl_ws_.cells[det.cell_offset + k];
+                                log_odds[cidx] = 0.0f;
+                                hits[cidx] = 0.0f;
+                            }
+                            continue;
+                        }
                     }
-                    st.promoted = true;
                 }
             }
 

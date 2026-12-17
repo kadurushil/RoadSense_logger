@@ -47,6 +47,8 @@ private:
     RoadCorridorBuf corridor_;
     RpcTrackOutput static_tracks_[RPC_MAX_STATIC_TRACKS];
     RpcTrackOutput dynamic_tracks_[RPC_MAX_DYNAMIC_TRACKS];
+    RpcTrackOutput prev_dynamic_tracks_[RPC_MAX_DYNAMIC_TRACKS];
+    int32_t num_prev_dynamic_ = 0;
     StaticPromotion promotions_[RPC_MAX_STATIC_TRACKS];
 };
 

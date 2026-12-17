@@ -28,14 +28,17 @@ public:
     void classify(
         const uint8_t* obstacle_cand_mask,
         const float* log_odds,
+        const float* hits,
         const float* snr_mean,
         const float* snr_var,
+        const uint8_t* foliage_mask,
         const RpcEgoState& ego,
         double kappa_ema,
         CclWorkspace& ccl_ws,
         uint8_t* cell_class,
         uint8_t* out_wall_mask,
         uint8_t* out_bldg_mask,
+        uint8_t* out_foliage_curb_mask,
         RpcSceneStructure* out_structs,
         int32_t& out_num_structs,
         double* out_left_walls,
@@ -56,11 +59,14 @@ private:
     int32_t num_prev_structs_ = 0;
     int32_t next_wall_id_ = 1;
     int32_t next_bldg_id_ = 1;
+    int32_t next_foliage_id_ = 1;
 
     // Pre-allocated scratch masks (zero per-frame malloc)
     uint8_t non_bldg_cand_[RPC_GRID_CELLS];
+    uint8_t rem_outer_[RPC_GRID_CELLS];
     uint8_t base_pole_cand_[RPC_GRID_CELLS];
     uint8_t bright_pole_exempt_[RPC_GRID_CELLS];
+    uint8_t foliage_cand_[RPC_GRID_CELLS];
     uint8_t road_obj_mask_[RPC_GRID_CELLS];
 
     // Wall-fragment merging scratch buffers

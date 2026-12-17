@@ -12,6 +12,8 @@ namespace rpc {
 void SceneStructureAnalyzer::reset() {
     classifier_.reset();
     kappa_ema_ = 0.0;
+    left_width_ema_ = 5.0;
+    right_width_ema_ = 5.0;
     const float nan_f = std::numeric_limits<float>::quiet_NaN();
     for (int i = 0; i < RPC_N_Y_BINS; ++i) {
         x_left_smooth_[i] = nan_f;
@@ -68,29 +70,31 @@ void SceneStructureAnalyzer::analyze(
     double* out_right_walls,
     int32_t& out_num_right_walls
 ) {
-    // 1. Curvature-predicted ego centerline x_c(y) = -0.5 * kappa * y^2
+    // 1. Curvature-predicted ego centerline x_c(y) (parabolic <=30m, tangent-linear >30m)
     const double ego_spd = std::hypot(static_cast<double>(ego.vx_right_mps), static_cast<double>(ego.vy_fwd_mps));
-    if (ego.is_standstill == 0 && ego_spd >= 2.0) {
+    const double yaw_r = static_cast<double>(ego.yaw_rate_radps);
+    if (ego.is_standstill == 0 && ego_spd >= 2.0 && std::fabs(yaw_r) >= 0.04) {
         const double raw_kappa = clamp_d(
-            static_cast<double>(ego.yaw_rate_radps) / std::max(ego_spd, 2.5),
-            -0.045, 0.045
+            yaw_r / std::max(ego_spd, 4.5),
+            -0.015, 0.015
         );
         kappa_ema_ = 0.15 * raw_kappa + 0.85 * kappa_ema_;
-    } else if (ego.is_standstill != 0) {
-        kappa_ema_ *= 0.90;
+    } else {
+        kappa_ema_ *= 0.78;
+        if (std::fabs(kappa_ema_) < 1e-4) kappa_ema_ = 0.0;
     }
 
     for (int b = 0; b < RPC_N_Y_BINS; ++b) {
         const float yb = static_cast<float>(b + 1);
         corridor.y_bins_m[b] = yb;
-        corridor.x_center_m[b] = static_cast<float>(-0.5 * kappa_ema_ * static_cast<double>(yb) * static_cast<double>(yb));
+        corridor.x_center_m[b] = static_cast<float>(corridor_center_x(kappa_ema_, static_cast<double>(yb)));
     }
 
-    // 2. Disjoint architectural classification (BUILDING, WALL, POLE_EXEMPT, HARD_GUARD, ROAD_OBJECT)
+    // 2. Disjoint 5-class architectural classification (BUILDING, WALL, FOLIAGE_CURB, POLE_EXEMPT, HARD_GUARD, ROAD_OBJECT)
     classifier_.classify(
-        obstacle_cand_mask, log_odds, snr_mean, snr_var,
+        obstacle_cand_mask, log_odds, hits, snr_mean, snr_var, nullptr,
         ego, kappa_ema_, ccl_ws, cell_class,
-        wall_mask_, bldg_mask_,
+        wall_mask_, bldg_mask_, foliage_curb_mask_,
         corridor.structures, corridor.num_structures,
         out_left_walls, out_num_left_walls,
         out_right_walls, out_num_right_walls
@@ -117,8 +121,9 @@ void SceneStructureAnalyzer::analyze(
                 for (int ix = 0; ix < RPC_GRID_NX; ++ix) {
                     const int idx = row + ix;
                     const uint8_t is_st = (wall_mask_[idx] != 0 || bldg_mask_[idx] != 0) ? 1 : 0;
+                    const uint8_t is_outer = (is_st != 0 || foliage_curb_mask_[idx] != 0) ? 1 : 0;
                     if (is_st) row_struct[ix] = 1;
-                    if (is_st || (log_odds[idx] >= 2.8f && hits[idx] >= 3.0f)) {
+                    if (is_outer || (log_odds[idx] >= 2.8f && hits[idx] >= 3.0f)) {
                         row_bar[ix] = 1;
                     }
                 }
@@ -232,13 +237,44 @@ void SceneStructureAnalyzer::analyze(
         }
     }
 
-    // Any explicit WALL / BUILDING cell is at least ZONE_ROAD_BOUNDARY, and remove them from obstacle_cand_mask
+    // Any explicit WALL / BUILDING / FOLIAGE_CURB cell is at least ZONE_ROAD_BOUNDARY; remove from obstacle_cand_mask
     for (int i = 0; i < RPC_GRID_CELLS; ++i) {
-        if (wall_mask_[i] != 0 || bldg_mask_[i] != 0) {
+        if (wall_mask_[i] != 0 || bldg_mask_[i] != 0 || foliage_curb_mask_[i] != 0) {
             if (corridor.zone_grid[i] == RPC_ZONE_DRIVABLE_ROAD) {
                 corridor.zone_grid[i] = RPC_ZONE_ROAD_BOUNDARY;
             }
             obstacle_cand_mask[i] = 0;
+        }
+    }
+
+    // Independent Left & Right EMA-smoothed corridor widths clamped to [2.2 m, 10.0 m]
+    double valid_l[RPC_N_Y_BINS], valid_r[RPC_N_Y_BINS];
+    int n_vl = 0, n_vr = 0;
+    const int b_lim = std::min(45, RPC_N_Y_BINS);
+    for (int b = 1; b < b_lim; ++b) {
+        if (is_finite_f(x_left_smooth_[b])) {
+            valid_l[n_vl++] = static_cast<double>(corridor.x_center_m[b] - x_left_smooth_[b]);
+        }
+        if (is_finite_f(x_right_smooth_[b])) {
+            valid_r[n_vr++] = static_cast<double>(x_right_smooth_[b] - corridor.x_center_m[b]);
+        }
+    }
+    if (n_vl >= 2) {
+        std::nth_element(valid_l, valid_l + n_vl / 2, valid_l + n_vl);
+        const double raw_lw = clamp_d(valid_l[n_vl / 2], 2.2, 10.0);
+        left_width_ema_ = 0.20 * raw_lw + 0.80 * left_width_ema_;
+    }
+    if (n_vr >= 2) {
+        std::nth_element(valid_r, valid_r + n_vr / 2, valid_r + n_vr);
+        const double raw_rw = clamp_d(valid_r[n_vr / 2], 2.2, 10.0);
+        right_width_ema_ = 0.20 * raw_rw + 0.80 * right_width_ema_;
+    }
+    for (int b = 0; b < RPC_N_Y_BINS; ++b) {
+        if (is_finite_f(x_left_smooth_[b])) {
+            corridor.x_left_wall_m[b] = corridor.x_center_m[b] - static_cast<float>(left_width_ema_);
+        }
+        if (is_finite_f(x_right_smooth_[b])) {
+            corridor.x_right_wall_m[b] = corridor.x_center_m[b] + static_cast<float>(right_width_ema_);
         }
     }
 

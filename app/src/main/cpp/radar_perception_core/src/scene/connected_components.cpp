@@ -1,5 +1,6 @@
 #include "connected_components.hpp"
 #include "../grid/grid_constants.hpp"
+#include "../math/scalar_utils.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -84,7 +85,7 @@ PcaStats compute_component_pca(
         const int ix = idx - iy * RPC_GRID_NX;
         const double x = grid_cell_center_x(ix);
         const double y = grid_cell_center_y(iy);
-        const double xc_line = -0.5 * kappa_ema * (y * y);
+        const double xc_line = corridor_center_x(kappa_ema, y);
         const double d_lat = x - xc_line;
         sum_x += x;
         sum_y += y;

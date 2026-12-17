@@ -59,6 +59,8 @@ public:
 private:
     StructureClassifier classifier_;
     double kappa_ema_ = 0.0;
+    double left_width_ema_ = 5.0;
+    double right_width_ema_ = 5.0;
     float x_left_smooth_[RPC_N_Y_BINS];
     float x_right_smooth_[RPC_N_Y_BINS];
     int32_t left_miss_cnt_[RPC_N_Y_BINS];
@@ -68,6 +70,7 @@ private:
     uint8_t warped_zone_grid_[RPC_GRID_CELLS];
     uint8_t wall_mask_[RPC_GRID_CELLS];
     uint8_t bldg_mask_[RPC_GRID_CELLS];
+    uint8_t foliage_curb_mask_[RPC_GRID_CELLS];
 };
 
 }  // namespace rpc

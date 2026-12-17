@@ -67,7 +67,93 @@ GtrackDynamicTracker::DynamicSlot* GtrackDynamicTracker::spawn_track(
     free_slot->cum_dr_meas = 0.0;
     free_slot->cum_dr_dop = 0.0;
     free_slot->dop_cons_dur_s = 0.0;
+    free_slot->is_promoted_crossing = from_promotion;
+    free_slot->stationary_streak = 0;
+    free_slot->promoted_no_dyn_streak = 0;
     return free_slot;
+}
+
+int32_t GtrackDynamicTracker::classify_static_overlap(
+    double px,
+    double py,
+    const RoadCorridorBuf* road_corridor,
+    const RpcTrackOutput* static_tracks,
+    int32_t num_static_tracks,
+    const float* occ_log_odds,
+    const float* occ_hits,
+    const uint8_t* occ_cell_class
+) {
+    int32_t level = 0;
+    if (road_corridor != nullptr) {
+        const int b_ix = world_to_ix(px);
+        const int b_iy = world_to_iy(py);
+        if (grid_in_bounds(b_iy, b_ix)) {
+            const int cidx = b_iy * RPC_GRID_NX + b_ix;
+            const uint8_t z = road_corridor->zone_grid[cidx];
+            if (z == RPC_ZONE_BEYOND_STRUCTURE) {
+                return 2;
+            }
+            if (z == RPC_ZONE_ROAD_BOUNDARY) {
+                level = std::max(level, 1);
+            }
+            if (occ_cell_class != nullptr) {
+                const uint8_t cc = occ_cell_class[cidx];
+                if (cc == RPC_CLUTTER_GUARDRAIL || cc == RPC_CLUTTER_BUILDING ||
+                    cc == RPC_CLUTTER_FOLIAGE || cc == RPC_CLUTTER_OVERHEAD_SIGN) {
+                    return 2;
+                }
+            }
+            if (occ_log_odds != nullptr && occ_hits != nullptr) {
+                if (occ_log_odds[cidx] >= 3.0f && occ_hits[cidx] >= 3.5f) {
+                    level = std::max(level, 1);
+                }
+            }
+        }
+
+        for (int32_t i = 0; i < road_corridor->num_structures; ++i) {
+            const RpcSceneStructure& s = road_corridor->structures[i];
+            const double dx = px - static_cast<double>(s.cx_m);
+            const double dy = py - static_cast<double>(s.cy_m);
+            if (s.label == RPC_STRUCT_POLE_EXEMPT) {
+                if ((dx * dx + dy * dy) <= (1.25 * 1.25)) {
+                    return 2;
+                }
+            } else if (s.label == RPC_STRUCT_WALL ||
+                       s.label == RPC_STRUCT_BUILDING ||
+                       s.label == RPC_STRUCT_FOLIAGE_CURB) {
+                const double ca = std::cos(static_cast<double>(s.angle_rad));
+                const double sa = std::sin(static_cast<double>(s.angle_rad));
+                const double u = std::fabs(dx * ca + dy * sa);
+                const double v = std::fabs(-dx * sa + dy * ca);
+                if (u <= (0.5 * static_cast<double>(s.l_maj_m) + 0.55) &&
+                    v <= (0.5 * static_cast<double>(s.l_min_m) + 0.55)) {
+                    return 2;
+                }
+            } else if (s.label == RPC_STRUCT_HARD_GUARD || s.label == RPC_STRUCT_ROAD_OBJECT) {
+                const double ca = std::cos(static_cast<double>(s.angle_rad));
+                const double sa = std::sin(static_cast<double>(s.angle_rad));
+                const double u = std::fabs(dx * ca + dy * sa);
+                const double v = std::fabs(-dx * sa + dy * ca);
+                if (u <= (0.5 * static_cast<double>(s.l_maj_m) + 0.45) &&
+                    v <= (0.5 * static_cast<double>(s.l_min_m) + 0.45)) {
+                    level = std::max(level, 1);
+                }
+            }
+        }
+    }
+
+    if (static_tracks != nullptr && num_static_tracks > 0) {
+        for (int32_t i = 0; i < num_static_tracks; ++i) {
+            const RpcTrackOutput& st = static_tracks[i];
+            if (st.hits < 4) continue;
+            const double r_s = std::max(0.5 * static_cast<double>(st.major_size), 1.2) + 0.45;
+            if (std::hypot(px - static_cast<double>(st.x), py - static_cast<double>(st.y)) <= r_s) {
+                level = std::max(level, 1);
+                break;
+            }
+        }
+    }
+    return level;
 }
 
 void GtrackDynamicTracker::update(
@@ -83,7 +169,12 @@ void GtrackDynamicTracker::update(
     int32_t num_promotions,
     const RoadCorridorBuf* road_corridor,
     RpcTrackOutput* out_dynamic_tracks,
-    int32_t& out_num_dynamic_tracks
+    int32_t& out_num_dynamic_tracks,
+    const RpcTrackOutput* static_tracks,
+    int32_t num_static_tracks,
+    const float* occ_log_odds,
+    const float* occ_hits,
+    const uint8_t* occ_cell_class
 ) {
     out_num_dynamic_tracks = 0;
     const double dt = clamp_d(static_cast<double>(dt_s), 0.005, 0.25);
@@ -219,6 +310,30 @@ void GtrackDynamicTracker::update(
         int32_t n_p = 0;
         for (int32_t k = slot_pt_head_[s_i]; k >= 0; k = dyn_pt_next_[k]) {
             alloc_pts[n_p++] = dyn_indices[k];
+        }
+
+        // Zero-Doppler Crossing VRU Association Fallback (Scenario 7: S14373 @ 2.1 m/s)
+        // Only runs at slow/creep ego speeds (<= 4.0 m/s) and strictly inside RPC_ZONE_DRIVABLE_ROAD!
+        const double ego_spd_now = std::hypot(
+            static_cast<double>(ego.vx_right_mps), static_cast<double>(ego.vy_fwd_mps)
+        );
+        if (n_p == 0 && slot->is_promoted_crossing && ego_spd_now <= 4.0) {
+            const double px_s = slot->imm.x_fused.v[0];
+            const double py_s = slot->imm.x_fused.v[1];
+            if (std::fabs(px_s) <= 8.0 && py_s >= 0.8 && py_s <= 35.0) {
+                for (int32_t pi = 0; pi < n && n_p < RPC_MAX_POINTS; ++pi) {
+                    if (annotations.motion_class[pi] != RPC_MOTION_DYNAMIC &&
+                        annotations.multipath_flag[pi] == RPC_MULTIPATH_NONE &&
+                        annotations.clutter_hint[pi] == RPC_CLUTTER_OBJECT &&
+                        annotations.scene_zone[pi] == RPC_ZONE_DRIVABLE_ROAD) {
+                        const double dx = static_cast<double>(xr[pi]) - px_s;
+                        const double dy = static_cast<double>(yr[pi]) - py_s;
+                        if (dx * dx + dy * dy <= 1.25 * 1.25) {
+                            alloc_pts[n_p++] = pi;
+                        }
+                    }
+                }
+            }
         }
 
         if (n_p > 0) {
@@ -430,6 +545,56 @@ void GtrackDynamicTracker::update(
                 slot->state = RPC_TRACK_STATE_CONFIRMED;
             }
 
+            // Promoted-Crossing Self-Correction Guard: if a promoted track receives no MOTION_DYNAMIC
+            // points and sits with low world speed (< 0.55 m/s) or no displacement, kill it rapidly!
+            bool has_real_dyn = false;
+            for (int32_t i = 0; i < n_p; ++i) {
+                if (annotations.motion_class[alloc_pts[i]] == RPC_MOTION_DYNAMIC) {
+                    has_real_dyn = true;
+                    break;
+                }
+            }
+            if (!has_real_dyn) {
+                slot->promoted_no_dyn_streak += 1;
+            } else {
+                slot->promoted_no_dyn_streak = 0;
+            }
+            if (slot->is_promoted_crossing &&
+                ((slot->promoted_no_dyn_streak >= 8 && world_spd < 0.55) ||
+                 (slot->age >= 10 && slot->max_world_disp_m < 0.85))) {
+                slot->active = false;
+                continue;
+            }
+
+            // Confirmed Stationary-Clutter Pruner (D75): kill roadside trees/foliage that got confirmed
+            // or falsely promoted during acceleration and then sit motionless (world_spd < 0.65 m/s).
+            if (slot->state == RPC_TRACK_STATE_CONFIRMED) {
+                if (world_spd < 0.65) {
+                    slot->stationary_streak += 1;
+                } else {
+                    slot->stationary_streak = std::max(0, slot->stationary_streak - 3);
+                }
+                const int32_t req_streak = slot->is_promoted_crossing ? 45 : 35;
+                if (slot->stationary_streak >= req_streak) {
+                    const bool in_outer_clutter =
+                        (std::fabs(slot->imm.x_fused.v[0]) >= 1.8) && (slot->excess_snr_ema < 4.0);
+                    bool on_bnd = false;
+                    if (road_corridor != nullptr) {
+                        const int b_ix = world_to_ix(meas_x);
+                        const int b_iy = world_to_iy(meas_y);
+                        on_bnd = (road_corridor->zone_grid[b_iy * RPC_GRID_NX + b_ix] != RPC_ZONE_DRIVABLE_ROAD);
+                    }
+                    // Clean D* -> S* handoff: any truly stopped vehicle (world_spd < 0.35 for >=45 frames)
+                    // hands off cleanly to DOGMa static tracking so D* and S* never stack at traffic lights.
+                    const bool full_stop_handoff =
+                        (!slot->is_promoted_crossing) && (world_spd < 0.35) && (slot->stationary_streak >= 45);
+                    if (on_bnd || in_outer_clutter || full_stop_handoff) {
+                        slot->active = false;
+                        continue;
+                    }
+                }
+            }
+
             for (int32_t i = 0; i < n_p; ++i) {
                 annotations.assigned_track_id[alloc_pts[i]] = slot->tid;
                 annotations.clutter_hint[alloc_pts[i]] = RPC_CLUTTER_OBJECT;
@@ -458,6 +623,21 @@ void GtrackDynamicTracker::update(
                     slot->imm.x_models[m].v[5] *= 0.70;
                 }
                 imm_ekf_fuse(slot->imm);
+                {
+                    const double c_spd = std::hypot(slot->imm.x_fused.v[2], slot->imm.x_fused.v[3]);
+                    if (c_spd < 0.65) {
+                        slot->stationary_streak += 1;
+                        const int32_t req_streak = slot->is_promoted_crossing ? 45 : 35;
+                        if (slot->stationary_streak >= req_streak &&
+                            std::fabs(slot->imm.x_fused.v[0]) >= 1.8 &&
+                            slot->excess_snr_ema < 4.0) {
+                            slot->active = false;
+                            continue;
+                        }
+                    } else {
+                        slot->stationary_streak = std::max(0, slot->stationary_streak - 3);
+                    }
+                }
                 const bool out_of_fov = (slot->imm.x_fused.v[1] < 0.5 ||
                                          slot->imm.x_fused.v[1] > 105.0 ||
                                          std::fabs(slot->imm.x_fused.v[0]) > 55.0);
@@ -543,14 +723,17 @@ void GtrackDynamicTracker::update(
             const double ex_snr_m = s_ex * inv_sz;
             if (std::fabs(cx) > 9.0 && (sz < 2 || ex_snr_m < 0.0)) continue;
 
-            if (road_corridor != nullptr) {
-                const int b_ix = world_to_ix(cx);
-                const int b_iy = world_to_iy(cy);
-                if (grid_in_bounds(b_iy, b_ix)) {
-                    const uint8_t z_here = road_corridor->zone_grid[b_iy * RPC_GRID_NX + b_ix];
-                    if (z_here == RPC_ZONE_BEYOND_STRUCTURE) continue;
-                    if (z_here == RPC_ZONE_ROAD_BOUNDARY && sz < 2 && ex_snr_m < 1.5) continue;
-                }
+            // Trust DOGMa & SceneAnalyzer in Static vs. Dynamic Ambiguity!
+            const int32_t ov_birth = classify_static_overlap(
+                cx, cy, road_corridor, static_tracks, num_static_tracks,
+                occ_log_odds, occ_hits, occ_cell_class
+            );
+            const double mean_wvr = s_wvr * inv_sz;
+            if (ov_birth == 2 && !(sz >= 2 && std::fabs(mean_wvr) >= 3.2 && ex_snr_m >= 1.5)) {
+                continue;
+            }
+            if (ov_birth == 1 && !(sz >= 2 && std::fabs(mean_wvr) >= 2.4)) {
+                continue;
             }
 
             bool too_close = false;
@@ -563,7 +746,6 @@ void GtrackDynamicTracker::update(
             }
             if (too_close) continue;
 
-            const double mean_wvr = s_wvr * inv_sz;
             const double az_c = std::atan2(cx, std::max(cy, 1e-3));
             const double vy_w0 = clamp_d(mean_wvr / std::max(std::cos(az_c), 0.55), -30.0, 35.0);
             const double span_x = (sz > 1) ? ((x_max - x_min) + 0.8) : 1.2;
@@ -597,6 +779,36 @@ void GtrackDynamicTracker::update(
         }
         if (!too_close) {
             spawn_track(pr.x, pr.y, pr.vx_est, pr.vy_est, 1.2, 0.9, 0.0, 0, true, 0.0);
+        }
+    }
+
+    // 6B. DOGMa / SceneAnalyzer Static Dominance Pruner:
+    // Even if D* started BEFORE S* / SceneAnalyzer matured, once DOGMa confirms a static
+    // WALL/BUILDING/FOLIAGE/POLE or S*/HARD_GUARD at that footprint, prune any ambiguous D* track!
+    for (int i = 0; i < RPC_MAX_DYNAMIC_TRACKS; ++i) {
+        DynamicSlot& s = slots_[i];
+        if (!s.active) continue;
+        const double sx_d = s.imm.x_fused.v[0];
+        const double sy_d = s.imm.x_fused.v[1];
+        const double w_spd = std::hypot(s.imm.x_fused.v[2], s.imm.x_fused.v[3]);
+        const int32_t ov = classify_static_overlap(
+            sx_d, sy_d, road_corridor, static_tracks, num_static_tracks,
+            occ_log_odds, occ_hits, occ_cell_class
+        );
+        if (ov == 2) {
+            if (w_spd < 2.2 || (s.hits <= 5 && w_spd < 3.5) || s.is_promoted_crossing ||
+                (s.age >= 6 && s.max_world_disp_m < 1.5)) {
+                s.active = false;
+            }
+        } else if (ov == 1) {
+            if (s.is_promoted_crossing) {
+                if (w_spd < 0.50 && s.hits >= 6) {
+                    s.active = false;
+                }
+            } else if (w_spd < 1.65 || (s.hits <= 4 && w_spd < 2.2) ||
+                       (s.age >= 6 && s.max_world_disp_m < 1.25)) {
+                s.active = false;
+            }
         }
     }
 

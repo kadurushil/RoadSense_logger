@@ -17,6 +17,14 @@ struct StaticPromotion {
     double vy_est;
 };
 
+struct DynamicFootprint {
+    float x;
+    float y;
+    float major_size;
+    float minor_size;
+    float orientation_deg;
+};
+
 /**
  * Stage 2A: Ego-Compensated 2D Evidential Occupancy Grid & World-Anchored Static Objects.
  * 1:1 mirror of tools/radar_perception_core/occupancy_grid.py.
@@ -49,6 +57,9 @@ public:
 
     float left_guardrail_x() const { return left_guardrail_x_; }
     float right_guardrail_x() const { return right_guardrail_x_; }
+    const float* raw_log_odds() const { return grid_buf_[cur_buf_][kLogOdds]; }
+    const float* raw_hits() const { return grid_buf_[cur_buf_][kHits]; }
+    const uint8_t* raw_cell_class() const { return cell_class_; }
 
     /**
      * Updates the 2D static occupancy grid, extracts world-anchored Static Tracks (IDs 10001+),
@@ -69,7 +80,9 @@ public:
         int32_t& out_num_promotions,
         bool build_snapshot,
         float* out_occ_prob,
-        uint8_t* out_cell_class
+        uint8_t* out_cell_class,
+        const DynamicFootprint* dyn_footprints = nullptr,
+        int32_t num_dyn_footprints = 0
     );
 
 private:
@@ -98,6 +111,8 @@ private:
         double snr;
         int32_t pt_offset;
         int32_t pt_count;
+        int32_t cell_offset;
+        int32_t cell_count;
     };
 
     void warp_grid(double dx, double dy, double dyaw);
