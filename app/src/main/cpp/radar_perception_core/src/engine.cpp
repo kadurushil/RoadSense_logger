@@ -185,6 +185,17 @@ int32_t RadarPerceptionEngine::process_frame(
     }
     out->num_tracks = out_t;
 
+    // Stage 2C: Refine 20 Hz Drivable Free-Space Corridor Length & Shoulder Carving
+    occupancy_grid_.compute_drivable_freespace(
+        corridor_,
+        out->out_tracks,
+        out_t,
+        n,
+        xr,
+        yr,
+        ego
+    );
+
     int32_t n_struct_out = 0;
     const int32_t cap_s = (out->out_structures != nullptr) ? out->structures_capacity : 0;
     for (int32_t i = 0; i < corridor_.num_structures && n_struct_out < cap_s; ++i) {
@@ -205,6 +216,10 @@ int32_t RadarPerceptionEngine::process_frame(
     if (out->out_left_solid_mask) std::memcpy(out->out_left_solid_mask, corridor_.left_solid_mask, RPC_N_Y_BINS);
     if (out->out_right_solid_mask) std::memcpy(out->out_right_solid_mask, corridor_.right_solid_mask, RPC_N_Y_BINS);
     if (out->out_zone_grid) std::memcpy(out->out_zone_grid, corridor_.zone_grid, RPC_GRID_CELLS);
+    if (out->out_x_left_free_m) std::memcpy(out->out_x_left_free_m, corridor_.x_left_free_m, RPC_N_Y_BINS * sizeof(float));
+    if (out->out_x_right_free_m) std::memcpy(out->out_x_right_free_m, corridor_.x_right_free_m, RPC_N_Y_BINS * sizeof(float));
+    out->drivable_length_m = corridor_.drivable_length_m;
+    out->blocked_by = corridor_.blocked_by;
 
     const auto t1 = std::chrono::steady_clock::now();
     out->proc_time_ms = std::chrono::duration<float, std::milli>(t1 - t0).count();

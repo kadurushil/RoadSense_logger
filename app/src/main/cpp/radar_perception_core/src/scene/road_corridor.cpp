@@ -14,6 +14,7 @@ void SceneStructureAnalyzer::reset() {
     kappa_ema_ = 0.0;
     left_width_ema_ = 5.0;
     right_width_ema_ = 5.0;
+    drivable_len_smooth_ = 30.0;
     const float nan_f = std::numeric_limits<float>::quiet_NaN();
     for (int i = 0; i < RPC_N_Y_BINS; ++i) {
         x_left_smooth_[i] = nan_f;
@@ -279,6 +280,267 @@ void SceneStructureAnalyzer::analyze(
     }
 
     std::memcpy(last_zone_grid_, corridor.zone_grid, RPC_GRID_CELLS);
+}
+
+void SceneStructureAnalyzer::compute_drivable_freespace(
+    RoadCorridorBuf& corridor,
+    const RpcTrackOutput* tracks,
+    int32_t num_tracks,
+    const float* log_odds,
+    const float* hits,
+    const uint8_t* cell_class,
+    int32_t num_points,
+    const float* xr,
+    const float* yr,
+    const RpcEgoState& ego
+) {
+    constexpr double kEgoHalfW = 0.85;
+    constexpr double kMinPassW = 1.70;
+    constexpr double kMaxHorizonM = 55.0;
+
+    // 1. Smooth baseline wall-bounded corridor edges relative to curved centerline x_c(y)
+    double l_off_sum = 0.0, r_off_sum = 0.0;
+    int l_off_cnt = 0, r_off_cnt = 0;
+    for (int b = 1; b < std::min(48, RPC_N_Y_BINS); ++b) {
+        if (is_finite_f(corridor.x_left_wall_m[b])) {
+            l_off_sum += static_cast<double>(corridor.x_left_wall_m[b] - corridor.x_center_m[b]);
+            ++l_off_cnt;
+        }
+        if (is_finite_f(corridor.x_right_wall_m[b])) {
+            r_off_sum += static_cast<double>(corridor.x_right_wall_m[b] - corridor.x_center_m[b]);
+            ++r_off_cnt;
+        }
+    }
+    const double default_l_off = (l_off_cnt >= 2) ? clamp_d(l_off_sum / l_off_cnt, -9.5, -2.1) : -4.5;
+    const double default_r_off = (r_off_cnt >= 2) ? clamp_d(r_off_sum / r_off_cnt, 2.1, 9.5) : 4.5;
+
+    double xl_raw[RPC_N_Y_BINS], xr_raw[RPC_N_Y_BINS];
+    for (int b = 0; b < RPC_N_Y_BINS; ++b) {
+        const double xc = static_cast<double>(corridor.x_center_m[b]);
+        const float xl_w = corridor.x_left_wall_m[b];
+        const float xr_w = corridor.x_right_wall_m[b];
+        xl_raw[b] = is_finite_f(xl_w) ? clamp_d(static_cast<double>(xl_w), xc - 9.5, xc - kEgoHalfW) : (xc + default_l_off);
+        xr_raw[b] = is_finite_f(xr_w) ? clamp_d(static_cast<double>(xr_w), xc + kEgoHalfW, xc + 9.5) : (xc + default_r_off);
+    }
+
+    double xl_free[RPC_N_Y_BINS], xr_free[RPC_N_Y_BINS];
+    for (int b = 0; b < RPC_N_Y_BINS; ++b) {
+        const int i0 = std::max(0, b - 2);
+        const int i1 = std::min(RPC_N_Y_BINS, b + 3);
+        double sl = 0.0, sr = 0.0;
+        for (int k = i0; k < i1; ++k) {
+            sl += xl_raw[k];
+            sr += xr_raw[k];
+        }
+        const double inv = 1.0 / static_cast<double>(i1 - i0);
+        xl_free[b] = sl * inv;
+        xr_free[b] = sr * inv;
+    }
+
+    // 2. Sensor perception visibility horizon on open road
+    const double ego_spd = std::hypot(static_cast<double>(ego.vx_right_mps), static_cast<double>(ego.vy_fwd_mps));
+    const double speed_horizon = clamp_d(22.0 + 2.6 * ego_spd, 22.0, kMaxHorizonM);
+    double vis_reach = 22.0;
+    if (num_points > 0 && xr != nullptr && yr != nullptr) {
+        float fwd_y[RPC_MAX_POINTS];
+        int32_t n_fwd = 0;
+        const int32_t m = std::min(num_points, RPC_MAX_POINTS);
+        for (int32_t i = 0; i < m; ++i) {
+            if (yr[i] >= 2.0f && yr[i] <= static_cast<float>(kMaxHorizonM) && std::fabs(xr[i]) <= 12.0f) {
+                fwd_y[n_fwd++] = yr[i];
+            }
+        }
+        if (n_fwd > 0) {
+            const double pos = 0.92 * static_cast<double>(n_fwd - 1);
+            const int32_t idx_lo = static_cast<int32_t>(std::floor(pos));
+            const int32_t idx_hi = std::min(n_fwd - 1, idx_lo + 1);
+            const double frac = pos - static_cast<double>(idx_lo);
+            std::nth_element(fwd_y, fwd_y + idx_lo, fwd_y + n_fwd);
+            double v_p92 = static_cast<double>(fwd_y[idx_lo]);
+            if (idx_hi > idx_lo) {
+                const float* min_hi = std::min_element(fwd_y + idx_lo + 1, fwd_y + n_fwd);
+                v_p92 += frac * (static_cast<double>(*min_hi) - v_p92);
+            }
+            vis_reach = std::max(vis_reach, v_p92 + 4.0);
+        }
+    }
+    for (int b = RPC_N_Y_BINS - 1; b >= 2; --b) {
+        if (is_finite_f(corridor.x_left_wall_m[b]) || is_finite_f(corridor.x_right_wall_m[b])) {
+            vis_reach = std::max(vis_reach, static_cast<double>(corridor.y_bins_m[b]) + 3.0);
+            break;
+        }
+    }
+    const double open_horizon_m = clamp_d(std::min(std::max(speed_horizon, vis_reach), kMaxHorizonM), 18.0, kMaxHorizonM);
+
+    double y_stop = open_horizon_m;
+    int32_t blocked_by = RPC_BLOCKED_OPEN;
+
+    // 3. Direct Occupancy-Grid Close Side-Wall Narrowing + Frontal Blocker Scan
+    const int b_scan_lim = std::min(RPC_N_Y_BINS, static_cast<int>(std::ceil(y_stop)));
+    for (int b = 1; b < b_scan_lim; ++b) {
+        const double y_m = static_cast<double>(corridor.y_bins_m[b]);
+        if (y_m >= y_stop) break;
+        const double xc = static_cast<double>(corridor.x_center_m[b]);
+        const int iy0 = std::max(0, static_cast<int>((y_m - 0.5 - kGridYMin) * kGridInvCellSize));
+        const int iy1 = std::min(RPC_GRID_NY, iy0 + 2);
+        if (iy0 >= iy1) continue;
+
+        auto is_side_wall = [&](int idx) -> bool {
+            return log_odds[idx] >= 2.6f && hits[idx] >= 2.5f &&
+                   (cell_class[idx] == RPC_CLUTTER_GUARDRAIL || cell_class[idx] == RPC_CLUTTER_BUILDING);
+        };
+        auto is_solid_occ = [&](int idx) -> bool {
+            return log_odds[idx] >= 2.6f && hits[idx] >= 2.5f &&
+                   (cell_class[idx] == RPC_CLUTTER_OBJECT ||
+                    cell_class[idx] == RPC_CLUTTER_GUARDRAIL ||
+                    cell_class[idx] == RPC_CLUTTER_BUILDING);
+        };
+
+        // 3A. Narrow-first close side walls in [0.85 .. 2.2 m]
+        const int ix_l0 = std::max(0, static_cast<int>(std::floor((xc - 2.2 - kGridXMin) * kGridInvCellSize)));
+        const int ix_l1 = std::min(RPC_GRID_NX - 1, static_cast<int>(std::ceil((xc - kEgoHalfW - kGridXMin) * kGridInvCellSize)) - 1);
+        for (int ix = ix_l1; ix >= ix_l0; --ix) {
+            bool hit = false;
+            for (int iy = iy0; iy < iy1; ++iy) {
+                if (is_side_wall(iy * RPC_GRID_NX + ix)) { hit = true; break; }
+            }
+            if (hit) {
+                const double x_inner_l = grid_cell_center_x(ix) + 0.25;
+                xl_free[b] = std::max(xl_free[b], std::min(xc - kEgoHalfW, x_inner_l));
+                break;
+            }
+        }
+
+        const int ix_r0 = std::max(0, static_cast<int>(std::floor((xc + kEgoHalfW - kGridXMin) * kGridInvCellSize)));
+        const int ix_r1 = std::min(RPC_GRID_NX - 1, static_cast<int>(std::ceil((xc + 2.2 - kGridXMin) * kGridInvCellSize)) - 1);
+        for (int ix = ix_r0; ix <= ix_r1; ++ix) {
+            bool hit = false;
+            for (int iy = iy0; iy < iy1; ++iy) {
+                if (is_side_wall(iy * RPC_GRID_NX + ix)) { hit = true; break; }
+            }
+            if (hit) {
+                const double x_inner_r = grid_cell_center_x(ix) - 0.25;
+                xr_free[b] = std::min(xr_free[b], std::max(xc + kEgoHalfW, x_inner_r));
+                break;
+            }
+        }
+
+        // 3B. Frontal blocker scan strictly inside +-0.85 m center-path tube
+        const int ix0 = std::max(0, static_cast<int>(std::floor((xc - kEgoHalfW - kGridXMin) * kGridInvCellSize)));
+        const int ix1 = std::min(RPC_GRID_NX - 1, static_cast<int>(std::ceil((xc + kEgoHalfW - kGridXMin) * kGridInvCellSize)) - 1);
+        if (ix0 <= ix1) {
+            int solid_cnt = 0;
+            bool has_road_obj = false;
+            bool has_struct = false;
+            int cols_hit = 0;
+            double min_xh = 1e9, max_xh = -1e9;
+            for (int ix = ix0; ix <= ix1; ++ix) {
+                bool col_occ = false;
+                for (int iy = iy0; iy < iy1; ++iy) {
+                    const int idx = iy * RPC_GRID_NX + ix;
+                    if (is_solid_occ(idx)) {
+                        ++solid_cnt;
+                        col_occ = true;
+                        const uint8_t cls = cell_class[idx];
+                        if (cls == RPC_CLUTTER_OBJECT) has_road_obj = true;
+                        if (cls == RPC_CLUTTER_GUARDRAIL || cls == RPC_CLUTTER_BUILDING) has_struct = true;
+                    }
+                }
+                if (col_occ) {
+                    ++cols_hit;
+                    const double xh = grid_cell_center_x(ix);
+                    if (xh < min_xh) min_xh = xh;
+                    if (xh > max_xh) max_xh = xh;
+                }
+            }
+            if (solid_cnt >= 2) {
+                const bool crosses_center = (cols_hit >= 3) || (cols_hit >= 2 && min_xh <= xc + 0.15 && max_xh >= xc - 0.15);
+                if (has_road_obj || crosses_center) {
+                    const double y_cand = std::max(2.0, y_m - 1.0);
+                    if (y_cand < y_stop) {
+                        y_stop = y_cand;
+                        blocked_by = (has_struct && !has_road_obj) ? RPC_BLOCKED_WALL : RPC_BLOCKED_STATIC;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    // 4. Confirmed Dynamic & Static Track Path Truncation + Lateral Shoulder Carving
+    if (tracks != nullptr && num_tracks > 0) {
+        for (int32_t i = 0; i < num_tracks; ++i) {
+            const RpcTrackOutput& t = tracks[i];
+            if (t.state != RPC_TRACK_STATE_CONFIRMED && t.state != RPC_TRACK_STATE_COASTED) continue;
+            if (t.y < 1.5f || t.y > static_cast<float>(kMaxHorizonM)) continue;
+
+            const double hdg = static_cast<double>(t.orientation_deg) * kDegToRad;
+            const double ch = std::fabs(std::cos(hdg));
+            const double sh = std::fabs(std::sin(hdg));
+            const double half_len_y = 0.5 * (static_cast<double>(t.major_size) * ch + static_cast<double>(t.minor_size) * sh);
+            const double half_wid_x = 0.5 * (static_cast<double>(t.major_size) * sh + static_cast<double>(t.minor_size) * ch);
+
+            const double y_near = std::max(2.0, static_cast<double>(t.y) - half_len_y - 0.7);
+            const double y_far = std::min(static_cast<double>(RPC_N_Y_BINS), static_cast<double>(t.y) + half_len_y + 0.5);
+            const double obs_x_l = static_cast<double>(t.x) - half_wid_x - 0.35;
+            const double obs_x_r = static_cast<double>(t.x) + half_wid_x + 0.35;
+
+            const int b_ref = clamp_i(rint_to_int(static_cast<double>(t.y)) - 1, 0, RPC_N_Y_BINS - 1);
+            const double xc_t = static_cast<double>(corridor.x_center_m[b_ref]);
+
+            if (obs_x_l <= xc_t + kEgoHalfW && obs_x_r >= xc_t - kEgoHalfW) {
+                if (y_near < y_stop) {
+                    y_stop = y_near;
+                    blocked_by = (t.is_stationary == 0) ? RPC_BLOCKED_DYNAMIC : RPC_BLOCKED_STATIC;
+                }
+            } else {
+                const int b0 = std::max(0, static_cast<int>(std::floor(y_near - 2.0)) - 1);
+                const int b1 = std::min(RPC_N_Y_BINS, static_cast<int>(std::ceil(y_far + 1.5)));
+                for (int b = b0; b < b1; ++b) {
+                    const double yb = static_cast<double>(corridor.y_bins_m[b]);
+                    double w_tap = 1.0;
+                    if (yb < y_near) w_tap = std::max(0.0, 1.0 - (y_near - yb) / 2.0);
+                    else if (yb > y_far) w_tap = std::max(0.0, 1.0 - (yb - y_far) / 1.5);
+                    if (w_tap <= 0.0) continue;
+
+                    if (obs_x_r < xc_t) {
+                        const double target_l = std::max(xl_free[b], obs_x_r);
+                        xl_free[b] += w_tap * (target_l - xl_free[b]);
+                    } else if (obs_x_l > xc_t) {
+                        const double target_r = std::min(xr_free[b], obs_x_l);
+                        xr_free[b] += w_tap * (target_r - xr_free[b]);
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Pinch-Point / Squeeze Check
+    const int b_sq_lim = std::min(RPC_N_Y_BINS, static_cast<int>(std::ceil(y_stop)));
+    for (int b = 1; b < b_sq_lim; ++b) {
+        const double y_m = static_cast<double>(corridor.y_bins_m[b]);
+        if (y_m >= y_stop) break;
+        if ((xr_free[b] - xl_free[b]) < kMinPassW) {
+            const double y_cand = std::max(2.0, y_m - 0.8);
+            if (y_cand < y_stop) {
+                y_stop = y_cand;
+                blocked_by = RPC_BLOCKED_SQUEEZE;
+            }
+            break;
+        }
+    }
+
+    // 6. Asymmetric Temporal Smoothing
+    const double target_len = clamp_d(y_stop, 2.0, kMaxHorizonM);
+    const double alpha_len = (target_len < drivable_len_smooth_) ? 0.65 : 0.18;
+    drivable_len_smooth_ = alpha_len * target_len + (1.0 - alpha_len) * drivable_len_smooth_;
+
+    for (int b = 0; b < RPC_N_Y_BINS; ++b) {
+        corridor.x_left_free_m[b] = static_cast<float>(xl_free[b]);
+        corridor.x_right_free_m[b] = static_cast<float>(xr_free[b]);
+    }
+    corridor.drivable_length_m = static_cast<float>(drivable_len_smooth_);
+    corridor.blocked_by = blocked_by;
 }
 
 }  // namespace rpc

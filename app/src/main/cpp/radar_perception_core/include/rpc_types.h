@@ -78,6 +78,13 @@ extern "C" {
 #define RPC_STRUCT_POLE_EXEMPT    4
 #define RPC_STRUCT_FOLIAGE_CURB   5
 
+/* Drivable free-space corridor blocker codes */
+#define RPC_BLOCKED_OPEN          0
+#define RPC_BLOCKED_DYNAMIC       1
+#define RPC_BLOCKED_STATIC        2
+#define RPC_BLOCKED_WALL          3
+#define RPC_BLOCKED_SQUEEZE       4
+
 /**
  * Calibrated AWR1843BOOST physics parameters (mirrors RadarSensorProfile).
  */
@@ -241,6 +248,12 @@ typedef struct RpcFrameOutput {
     float* out_occ_prob;
     uint8_t* out_cell_class;
     uint8_t* out_zone_grid;
+
+    /* Dynamic 20 Hz drivable free-space envelope (Stage 2C; optional, may be NULL) */
+    float* out_x_left_free_m;
+    float* out_x_right_free_m;
+    float drivable_length_m;
+    int32_t blocked_by;     /* RPC_BLOCKED_* */
 } RpcFrameOutput;
 
 #ifdef __cplusplus

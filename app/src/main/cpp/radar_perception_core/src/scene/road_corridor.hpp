@@ -14,6 +14,10 @@ struct RoadCorridorBuf {
     float x_center_m[RPC_N_Y_BINS];
     float x_left_wall_m[RPC_N_Y_BINS];
     float x_right_wall_m[RPC_N_Y_BINS];
+    float x_left_free_m[RPC_N_Y_BINS];
+    float x_right_free_m[RPC_N_Y_BINS];
+    float drivable_length_m = 30.0f;
+    int32_t blocked_by = RPC_BLOCKED_OPEN;
     uint8_t left_solid_mask[RPC_N_Y_BINS];
     uint8_t right_solid_mask[RPC_N_Y_BINS];
     uint8_t zone_grid[RPC_GRID_CELLS];
@@ -56,11 +60,29 @@ public:
         int32_t& out_num_right_walls
     );
 
+    /**
+     * Stage 2C: Refines corridor in-place with obstacle-carved & horizon-limited drivable
+     * free-space envelope (1:1 mirror of Python road_corridor.py:compute_drivable_freespace).
+     */
+    void compute_drivable_freespace(
+        RoadCorridorBuf& corridor,
+        const RpcTrackOutput* tracks,
+        int32_t num_tracks,
+        const float* log_odds,
+        const float* hits,
+        const uint8_t* cell_class,
+        int32_t num_points,
+        const float* xr,
+        const float* yr,
+        const RpcEgoState& ego
+    );
+
 private:
     StructureClassifier classifier_;
     double kappa_ema_ = 0.0;
     double left_width_ema_ = 5.0;
     double right_width_ema_ = 5.0;
+    double drivable_len_smooth_ = 30.0;
     float x_left_smooth_[RPC_N_Y_BINS];
     float x_right_smooth_[RPC_N_Y_BINS];
     int32_t left_miss_cnt_[RPC_N_Y_BINS];

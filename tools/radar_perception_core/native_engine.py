@@ -201,7 +201,20 @@ class _RpcFrameOutputC(ctypes.Structure):
         ("out_occ_prob", ctypes.POINTER(ctypes.c_float)),
         ("out_cell_class", ctypes.POINTER(ctypes.c_uint8)),
         ("out_zone_grid", ctypes.POINTER(ctypes.c_uint8)),
+        ("out_x_left_free_m", ctypes.POINTER(ctypes.c_float)),
+        ("out_x_right_free_m", ctypes.POINTER(ctypes.c_float)),
+        ("drivable_length_m", ctypes.c_float),
+        ("blocked_by", ctypes.c_int32),
     ]
+
+
+_BLOCKED_NAMES = {
+    0: "OPEN",
+    1: "DYNAMIC",
+    2: "STATIC",
+    3: "WALL",
+    4: "SQUEEZE",
+}
 
 
 def default_native_lib_path() -> Path:
@@ -350,6 +363,8 @@ class NativeRadarPerceptionEngine:
         self._x_center = np.empty(RPC_N_Y_BINS, dtype=np.float32)
         self._x_left = np.empty(RPC_N_Y_BINS, dtype=np.float32)
         self._x_right = np.empty(RPC_N_Y_BINS, dtype=np.float32)
+        self._x_left_free = np.empty(RPC_N_Y_BINS, dtype=np.float32)
+        self._x_right_free = np.empty(RPC_N_Y_BINS, dtype=np.float32)
         self._left_solid = np.empty(RPC_N_Y_BINS, dtype=np.uint8)
         self._right_solid = np.empty(RPC_N_Y_BINS, dtype=np.uint8)
 
@@ -382,6 +397,8 @@ class NativeRadarPerceptionEngine:
         self._out.out_occ_prob = self._occ_prob.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
         self._out.out_cell_class = self._cell_class.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
         self._out.out_zone_grid = self._zone_grid.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+        self._out.out_x_left_free_m = self._x_left_free.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        self._out.out_x_right_free_m = self._x_right_free.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
 
     def close(self) -> None:
         if getattr(self, "_handle", None):
@@ -558,6 +575,10 @@ class NativeRadarPerceptionEngine:
             zone_grid=self._zone_grid.copy(),
             structure_polylines=[],
             detected_structures=structs,
+            x_left_free_m=self._x_left_free.copy(),
+            x_right_free_m=self._x_right_free.copy(),
+            drivable_length_m=float(self._out.drivable_length_m),
+            blocked_by=_BLOCKED_NAMES.get(int(self._out.blocked_by), "OPEN"),
         )
 
         return PerceptionFrameResult(

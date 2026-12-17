@@ -54,10 +54,18 @@ class TestNativeCppParity(unittest.TestCase):
             self.assertAlmostEqual(tc.vx, tp.vx, delta=0.10, msg=frame_label)
             self.assertAlmostEqual(tc.vy, tp.vy, delta=0.10, msg=frame_label)
 
-        # 4. Scene structure labels
+        # 4. Scene structure labels & Stage 2C dynamic free-space corridor
         py_lbls = sorted(s.label for s in (py_res.road_corridor.detected_structures if py_res.road_corridor else []))
         c_lbls = sorted(s.label for s in (cpp_res.road_corridor.detected_structures if cpp_res.road_corridor else []))
         self.assertEqual(c_lbls, py_lbls, f"{frame_label}: scene structure labels mismatch")
+        if py_res.road_corridor is not None and cpp_res.road_corridor is not None:
+            self.assertEqual(cpp_res.road_corridor.blocked_by, py_res.road_corridor.blocked_by, frame_label)
+            self.assertAlmostEqual(
+                cpp_res.road_corridor.drivable_length_m,
+                py_res.road_corridor.drivable_length_m,
+                delta=0.6,
+                msg=frame_label,
+            )
 
     def test_synthetic_moving_vehicle_and_wall_pole_parity(self) -> None:
         prof = RadarSensorProfile()

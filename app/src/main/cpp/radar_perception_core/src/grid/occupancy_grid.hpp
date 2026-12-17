@@ -61,6 +61,22 @@ public:
     const float* raw_hits() const { return grid_buf_[cur_buf_][kHits]; }
     const uint8_t* raw_cell_class() const { return cell_class_; }
 
+    void compute_drivable_freespace(
+        RoadCorridorBuf& corridor,
+        const RpcTrackOutput* tracks,
+        int32_t num_tracks,
+        int32_t num_points,
+        const float* xr,
+        const float* yr,
+        const RpcEgoState& ego
+    ) {
+        structure_analyzer_.compute_drivable_freespace(
+            corridor, tracks, num_tracks,
+            raw_log_odds(), raw_hits(), raw_cell_class(),
+            num_points, xr, yr, ego
+        );
+    }
+
     /**
      * Updates the 2D static occupancy grid, extracts world-anchored Static Tracks (IDs 10001+),
      * updates RoadCorridorBuf, and emits cross-cell motion promotion candidates.
