@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Optional
+from typing import List, Optional, Tuple
 
 import numpy as np
 
@@ -18,7 +18,7 @@ from .gtrack_dynamic_tracker import GtrackDynamicTracker
 from .occupancy_grid import StaticOccupancyGrid
 from .physics_preprocessor import PointPhysicsPreprocessor
 from .profile import RadarSensorProfile
-from .data_models import EgoHint, PerceptionFrameResult, TRACK_STATE_CONFIRMED
+from .data_models import EgoHint, PerceptionFrameResult, TRACK_STATE_CONFIRMED, TrackOutput
 
 
 class RadarPerceptionEngine:
@@ -33,11 +33,13 @@ class RadarPerceptionEngine:
         self.preprocessor = PointPhysicsPreprocessor(self.profile)
         self.occupancy_grid = StaticOccupancyGrid(self.profile)
         self.dynamic_tracker = GtrackDynamicTracker(self.profile)
+        self._prev_dyn_tracks: List[TrackOutput] = []
 
     def reset(self) -> None:
         self.ego_estimator.reset()
         self.occupancy_grid.reset()
         self.dynamic_tracker.reset()
+        self._prev_dyn_tracks.clear()
 
     def process_frame(
         self,
@@ -89,6 +91,24 @@ class RadarPerceptionEngine:
             grid_cell_size=self.occupancy_grid.CELL_SIZE,
         )
 
+        # Build predicted moving D* OBB footprints from previous frame for Dynamic-First DOGMa carve-out
+        # Only genuinely moving tracks (wspd >= 1.50, or compact VRU >= 0.90) carve DOGMa so stationary
+        # cars/walls are never eroded by jittery low-speed tracks.
+        dt_clamped = float(np.clip(dt_s, 0.005, 0.25))
+        dyn_footprints: List[Tuple[float, float, float, float, float]] = []
+        for d in self._prev_dyn_tracks:
+            if d.is_confirmed_or_coasted and d.hits >= 4:
+                wspd = math.hypot(d.vx + ego.vx_right_mps, d.vy + ego.vy_fwd_mps)
+                min_w = 0.65 if (d.class_hint == "VRU" and d.major_size < 1.8) else 1.50
+                if wspd >= min_w:
+                    dyn_footprints.append((
+                        d.x + d.vx * dt_clamped,
+                        d.y + d.vy * dt_clamped,
+                        d.major_size,
+                        d.minor_size,
+                        d.orientation_deg,
+                    ))
+
         # Stage 2A: Ego-Compensated 2D Static Occupancy Grid + Structural Road Corridor
         static_tracks, grid_snap, promotions, road_corridor = self.occupancy_grid.update(
             xr=xr,
@@ -98,9 +118,10 @@ class RadarPerceptionEngine:
             ego=ego,
             dt_s=dt_s,
             build_snapshot=build_grid_snapshot,
+            dynamic_footprints=dyn_footprints,
         )
 
-        # Stage 2B: GTRACK Point-to-Track Allocation + 2-Model IMM-EKF + Polar 2D DBSCAN
+        # Stage 2B: GTRACK Point-to-Track Allocation + 2-Model IMM-EKF + Polar 2D DBSCAN + DOGMa Static Veto
         dynamic_tracks = self.dynamic_tracker.update(
             xr=xr,
             yr=yr,
@@ -111,23 +132,49 @@ class RadarPerceptionEngine:
             dt_s=dt_s,
             static_promotions=promotions,
             road_corridor=road_corridor,
+            static_tracks=static_tracks,
+            occ_log_odds=self.occupancy_grid.log_odds,
+            occ_hits=self.occupancy_grid.hits,
+            occ_cell_class=self.occupancy_grid.cell_class,
         )
+        self._prev_dyn_tracks = dynamic_tracks
 
-        # Cross-path mutual exclusion: suppress stale static S* tracks sitting directly under
-        # a mature confirmed moving dynamic D* track (prevents stacked cyan + amber boxes on one vehicle).
-        mature_dyn = [
-            d
-            for d in dynamic_tracks
-            if d.state == TRACK_STATE_CONFIRMED
-            and d.hits >= 5
-            and math.hypot(d.vx + ego.vx_right_mps, d.vy + ego.vy_fwd_mps) >= 2.0
-        ]
-        if mature_dyn and static_tracks:
-            static_tracks = [
-                st
-                for st in static_tracks
-                if all(math.hypot(st.x - d.x, st.y - d.y) >= 1.5 for d in mature_dyn)
-            ]
+        # Part A Full Oriented-Box (OBB) Cross-Path Mutual Exclusion:
+        # Suppress any S* static track OR ROAD_OBJECT/HARD_GUARD structure overlapping a confirmed/coasted
+        # genuinely moving D* track's full oriented footprint.
+        active_dyn = []
+        for d in dynamic_tracks:
+            if d.is_confirmed_or_coasted and d.hits >= 4:
+                wspd = math.hypot(d.vx + ego.vx_right_mps, d.vy + ego.vy_fwd_mps)
+                min_w = 0.65 if (d.class_hint == "VRU" and d.major_size < 1.8) else 1.50
+                if wspd >= min_w:
+                    active_dyn.append(d)
+
+        def _overlaps_dyn_obb(px: float, py: float, extra_pad: float) -> bool:
+            for d in active_dyn:
+                hdg = math.radians(d.orientation_deg)
+                ux_h, uy_h = math.sin(hdg), math.cos(hdg)
+                dx = px - d.x
+                dy = py - d.y
+                hl = 0.5 * max(d.major_size, 1.4) + extra_pad
+                hw = 0.5 * max(d.minor_size, 1.0) + extra_pad
+                if abs(dx * ux_h + dy * uy_h) <= hl and abs(dx * uy_h - dy * ux_h) <= hw:
+                    return True
+            return False
+
+        if active_dyn:
+            if static_tracks:
+                static_tracks = [
+                    st
+                    for st in static_tracks
+                    if not _overlaps_dyn_obb(st.x, st.y, 0.65 + 0.5 * min(st.minor_size, 2.0))
+                ]
+            if road_corridor is not None and road_corridor.detected_structures:
+                road_corridor.detected_structures = [
+                    s
+                    for s in road_corridor.detected_structures
+                    if s.label not in ("ROAD_OBJECT", "HARD_GUARD") or not _overlaps_dyn_obb(s.cx_m, s.cy_m, 0.65)
+                ]
 
         all_tracks = dynamic_tracks + static_tracks
 

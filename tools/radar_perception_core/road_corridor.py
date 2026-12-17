@@ -28,6 +28,7 @@ import numpy as np
 
 from .data_models import (
     CLUTTER_BUILDING,
+    CLUTTER_FOLIAGE,
     CLUTTER_GUARDRAIL,
     CLUTTER_OBJECT,
     EgoState,
@@ -38,6 +39,7 @@ from .data_models import (
     ZONE_DRIVABLE_ROAD,
     ZONE_ROAD_BOUNDARY,
 )
+from .profile import SceneStructureProfile
 
 
 class SceneStructureAnalyzer:
@@ -46,12 +48,22 @@ class SceneStructureAnalyzer:
     N_Y_BINS = 60          # 1.0 m .. 60.0 m at 1.0 m longitudinal resolution
     HARD_INNER_GATE_M = 2.2  # Always-active vehicle-width ego corridor guard
 
-    def __init__(self, x_min: float = -30.0, y_min: float = 0.0, cell_size: float = 0.5, nx: int = 120, ny: int = 160) -> None:
+    def __init__(
+        self,
+        x_min: float = -30.0,
+        y_min: float = 0.0,
+        cell_size: float = 0.5,
+        nx: int = 120,
+        ny: int = 160,
+        scene_profile: Optional[SceneStructureProfile] = None,
+    ) -> None:
         self.X_MIN = float(x_min)
         self.Y_MIN = float(y_min)
         self.CELL_SIZE = float(cell_size)
         self.NX = int(nx)
         self.NY = int(ny)
+        self.scene_profile: SceneStructureProfile = scene_profile or SceneStructureProfile.load_default()
+        self.HARD_INNER_GATE_M = float(self.scene_profile.hard_inner_gate_m)
 
         self._y_bins = np.arange(1.0, self.N_Y_BINS + 1.0, 1.0, dtype=np.float32)
         self._kappa_ema: float = 0.0
@@ -59,11 +71,14 @@ class SceneStructureAnalyzer:
         self._x_right_smooth = np.full(self.N_Y_BINS, np.nan, dtype=np.float32)
         self._left_miss_cnt = np.zeros(self.N_Y_BINS, dtype=np.int32)
         self._right_miss_cnt = np.zeros(self.N_Y_BINS, dtype=np.int32)
+        self._left_width_ema: float = 5.0
+        self._right_width_ema: float = 5.0
         self._last_zone_grid = np.full((self.NY, self.NX), ZONE_DRIVABLE_ROAD, dtype=np.uint8)
-        # Persistent structure ID tracker for zero-flicker WALL/BUILDING IDs ("W1", "B1", ...)
+        # Persistent structure ID tracker for zero-flicker WALL/BUILDING/FOLIAGE IDs ("W1", "B1", "F1", ...)
         self._prev_structs: List[Tuple[str, str, float, float]] = []  # (sid, label, cx_m, cy_m)
         self._next_wall_id: int = 1
         self._next_bldg_id: int = 1
+        self._next_foliage_id: int = 1
         # Smoothed dynamic drivable free-space length (asymmetric EMA: fast shrink, smooth expand)
         self._drivable_len_smooth: float = 30.0
 
@@ -73,10 +88,13 @@ class SceneStructureAnalyzer:
         self._x_right_smooth.fill(np.nan)
         self._left_miss_cnt.fill(0)
         self._right_miss_cnt.fill(0)
+        self._left_width_ema = 5.0
+        self._right_width_ema = 5.0
         self._last_zone_grid.fill(ZONE_DRIVABLE_ROAD)
         self._prev_structs.clear()
         self._next_wall_id = 1
         self._next_bldg_id = 1
+        self._next_foliage_id = 1
         self._drivable_len_smooth = 30.0
 
     def get_warped_zone_grid(self, ego: EgoState) -> np.ndarray:
@@ -107,6 +125,7 @@ class SceneStructureAnalyzer:
         cell_class: np.ndarray,
         ego: EgoState,
         snr_var: Optional[np.ndarray] = None,
+        foliage_mask: Optional[np.ndarray] = None,
     ) -> Tuple[np.ndarray, RoadCorridorState, List[float], List[float]]:
         """
         Classifies architectural structures (walls, guardrails, buildings/corners) out of
@@ -115,19 +134,30 @@ class SceneStructureAnalyzer:
           - `RoadCorridorState` (including 160x120 `zone_grid` and Foxglove polylines)
           - `left_walls`, `right_walls` scalar summaries for legacy mirror-wall compatibility
         """
-        # 1. Curvature-predicted ego centerline x_c(y) = -0.5 * kappa * y^2
+        # 1. Curvature-predicted ego centerline x_c(y) (parabolic <=30m, tangent-linear >30m)
         # In Radar ISO (+X right, +Y fwd, +yaw CCW left turn), a left turn bends road to -X.
         ego_spd = math.hypot(ego.vx_right_mps, ego.vy_fwd_mps)
-        if not ego.is_standstill and ego_spd >= 2.0:
-            raw_kappa = float(np.clip(ego.yaw_rate_radps / max(ego_spd, 2.5), -0.045, 0.045))
+        if not ego.is_standstill and ego_spd >= 2.0 and abs(ego.yaw_rate_radps) >= 0.04:
+            raw_kappa = float(np.clip(ego.yaw_rate_radps / max(ego_spd, 4.5), -0.015, 0.015))
             self._kappa_ema = 0.15 * raw_kappa + 0.85 * self._kappa_ema
-        elif ego.is_standstill:
-            self._kappa_ema *= 0.90
-
-        x_center = (-0.5 * self._kappa_ema * (self._y_bins * self._y_bins)).astype(np.float32)
+        else:
+            self._kappa_ema *= 0.78
+            if abs(self._kappa_ema) < 1e-4:
+                self._kappa_ema = 0.0
 
         def _center_at_y(y_m: float) -> float:
-            return -0.5 * self._kappa_ema * (y_m * y_m)
+            if y_m <= 30.0:
+                return -0.5 * self._kappa_ema * (y_m * y_m)
+            return -0.5 * self._kappa_ema * 900.0 - self._kappa_ema * 30.0 * (y_m - 30.0)
+
+        def _center_at_y_arr(y_arr: np.ndarray) -> np.ndarray:
+            return np.where(
+                y_arr <= 30.0,
+                -0.5 * self._kappa_ema * (y_arr * y_arr),
+                -0.5 * self._kappa_ema * 900.0 - self._kappa_ema * 30.0 * (y_arr - 30.0),
+            )
+
+        x_center = _center_at_y_arr(self._y_bins).astype(np.float32)
 
         # 2. Mask-First Structural Classification (strict single-owner cell masks -> ZERO overlaps!)
         def _extract_ccl(mask: np.ndarray, dy_rad: int, dx_rad: int) -> List[List[Tuple[int, int]]]:
@@ -161,7 +191,7 @@ class SceneStructureAnalyzer:
         def _compute_pca(comp: List[Tuple[int, int]]):
             ys_c = np.array([self.Y_MIN + (cy + 0.5) * self.CELL_SIZE for cy, _ in comp], dtype=np.float64)
             xs_c = np.array([self.X_MIN + (cx + 0.5) * self.CELL_SIZE for _, cx in comp], dtype=np.float64)
-            xc_line = -0.5 * self._kappa_ema * (ys_c * ys_c)
+            xc_line = _center_at_y_arr(ys_c)
             d_lat_signed = xs_c - xc_line
             min_d_center = float(np.min(np.abs(d_lat_signed)))
             cx_m = float(np.mean(xs_c))
@@ -185,25 +215,65 @@ class SceneStructureAnalyzer:
             area_m2 = len(comp) * (self.CELL_SIZE * self.CELL_SIZE)
             return xs_c, ys_c, d_lat_signed, min_d_center, cx_m, cy_m, l_maj, l_min, ang, area_m2, eig_ratio
 
+        prof = self.scene_profile
+
+        def _behind_free_frac(cx_m: float, cy_m: float) -> float:
+            """Samples the 1.5..3.5 m radial band behind (cx_m, cy_m) away from ego; <0.25 = solid shadow."""
+            r_c = math.hypot(cx_m, cy_m)
+            if r_c < 1.0:
+                return 1.0
+            ux, uy = cx_m / r_c, cy_m / r_c
+            free_cnt = 0
+            tot_cnt = 0
+            for dr in (1.5, 2.0, 2.5, 3.0, 3.5):
+                bx = cx_m + ux * dr
+                by = cy_m + uy * dr
+                bix = int(math.floor((bx - self.X_MIN) / self.CELL_SIZE))
+                biy = int(math.floor((by - self.Y_MIN) / self.CELL_SIZE))
+                if 0 <= bix < self.NX and 0 <= biy < self.NY:
+                    tot_cnt += 1
+                    if float(log_odds[biy, bix]) < -0.15:
+                        free_cnt += 1
+            return (free_cnt / tot_cnt) if tot_cnt > 0 else 0.0
+
         wall_mask = np.zeros((self.NY, self.NX), dtype=bool)
         bldg_mask = np.zeros((self.NY, self.NX), dtype=bool)
+        foliage_curb_mask = np.zeros((self.NY, self.NX), dtype=bool)
         structure_polylines: List[Tuple[str, List[Tuple[float, float]]]] = []
         detected_structures: List[SceneStructureDetection] = []
         left_walls: List[float] = []
         right_walls: List[float] = []
 
         # Step 2A: Classify candidate isotropic CCL components into disjoint bldg_mask / wall_mask
-        for comp in _extract_ccl(obstacle_cand_mask, dy_rad=2, dx_rad=2):
+        step2a_comps = _extract_ccl(obstacle_cand_mask, dy_rad=2, dx_rad=2)
+        for comp in step2a_comps:
             if len(comp) < 4:
                 continue
             xs_c, ys_c, d_lat_signed, min_d_center, cx_m, cy_m, l_maj, l_min, ang, area_m2, eig_ratio = _compute_pca(comp)
             if min_d_center <= self.HARD_INNER_GATE_M:
                 continue
-            is_building = (min_d_center >= 2.5) and (
-                (l_min >= 2.4 and area_m2 >= 8.5) or (l_maj >= 4.5 and l_min >= 2.6)
+            # Local road tangent angle in Radar ISO (+X right, +Y fwd): tangent is (-kappa*y, 1) -> angle ~ pi/2
+            road_ang = math.atan2(1.0, -self._kappa_ema * cy_m)
+            raw_d_ang = abs(math.degrees(ang - road_ang)) % 180.0
+            delta_road_ang_deg = min(raw_d_ang, 180.0 - raw_d_ang)
+            comp_hits = float(np.mean([hits[cy_i, cx_i] for cy_i, cx_i in comp]))
+
+            # Crossing-pedestrian wake guard (Scenario 7: W9404): block transverse decaying wakes near road center
+            is_crossing_wake = (
+                abs(cx_m) <= prof.wake_guard_max_abs_x_m
+                and delta_road_ang_deg >= prof.wake_guard_min_angle_to_road_deg
+                and comp_hits < 3.0
             )
-            is_wall = (not is_building) and (min_d_center >= 2.3) and (
-                (l_maj >= 5.5 and eig_ratio >= 4.5) or (l_maj >= 7.5 and l_min <= 2.5)
+            if is_crossing_wake:
+                continue
+
+            is_building = (min_d_center >= prof.bldg_min_d_center_m) and (
+                (l_min >= prof.bldg_min_l_min_m and area_m2 >= prof.bldg_min_area_m2)
+                or (l_maj >= prof.bldg_alt_l_maj_m and l_min >= prof.bldg_alt_l_min_m)
+            )
+            is_wall = (not is_building) and (min_d_center >= prof.wall_min_d_center_m) and (
+                (l_maj >= prof.wall_min_l_maj_m and eig_ratio >= prof.wall_min_eig_ratio)
+                or (l_maj >= prof.wall_alt_l_maj_m and l_min <= prof.wall_alt_max_l_min_m)
             )
             if is_building:
                 for cy_i, cx_i in comp:
@@ -224,7 +294,7 @@ class SceneStructureAnalyzer:
             ys_hit = np.flatnonzero(np.any(non_bldg_cand[:, ix - 1 : ix + 2], axis=1))
             if ys_hit.size >= 4:
                 span_y_band = float(ys_hit[-1] - ys_hit[0]) * self.CELL_SIZE
-                if span_y_band >= 6.5:
+                if span_y_band >= prof.wall_band_min_span_y_m:
                     for iy_h in ys_hit:
                         y_m = self.Y_MIN + (iy_h + 0.5) * self.CELL_SIZE
                         xc_y = _center_at_y(y_m)
@@ -235,17 +305,54 @@ class SceneStructureAnalyzer:
                                 if abs(x_m - xc_y) > self.HARD_INNER_GATE_M:
                                     wall_mask[iy_h, c_ix] = True
 
-        # Step 2C: Strict Deterministic POLE_EXEMPT Rescue & Single-Owner Mutual Exclusion
-        # Only rescue genuinely compact, steady, high-contrast metallic peaks *inside* wall_mask
-        # (e.g. light pole ID 7082 next to a median curb)—never relabel standalone road vehicles!
-        base_pole_cand = (
+        # Step 2B-2: Building Corner Absorption (Scenario 2: S11405)
+        # Short/oblique corner stubs outside corner_min_d_center_m (3.8 m) adjacent to a WALL/BUILDING
+        # with solid shadow behind them (behind_free_frac <= 0.25) are absorbed into bldg_mask.
+        if np.any(wall_mask) or np.any(bldg_mask):
+            solid_wb = wall_mask | bldg_mask
+            r_cells = max(1, int(round(prof.corner_neighbor_radius_m / self.CELL_SIZE)))
+            rem_outer = obstacle_cand_mask & (~solid_wb)
+            for comp in _extract_ccl(rem_outer, dy_rad=2, dx_rad=2):
+                if len(comp) < 2:
+                    continue
+                xs_c, ys_c, _, min_d_center, cx_m, cy_m, _, _, _, _, _ = _compute_pca(comp)
+                if min_d_center < prof.corner_min_d_center_m:
+                    continue
+                comp_hits = float(np.mean([hits[cy_i, cx_i] for cy_i, cx_i in comp]))
+                if comp_hits < prof.corner_min_hits:
+                    continue
+                # Check if adjacent to an existing wall/building within corner_neighbor_radius_m
+                c_iy = int(np.clip(math.floor((cy_m - self.Y_MIN) / self.CELL_SIZE), 0, self.NY - 1))
+                c_ix = int(np.clip(math.floor((cx_m - self.X_MIN) / self.CELL_SIZE), 0, self.NX - 1))
+                y0_c = max(0, c_iy - r_cells)
+                y1_c = min(self.NY, c_iy + r_cells + 1)
+                x0_c = max(0, c_ix - r_cells)
+                x1_c = min(self.NX, c_ix + r_cells + 1)
+                if np.any(solid_wb[y0_c:y1_c, x0_c:x1_c]) and _behind_free_frac(cx_m, cy_m) <= prof.corner_max_behind_free_frac:
+                    for cy_i, cx_i in comp:
+                        bldg_mask[cy_i, cx_i] = True
+
+        # Step 2C: Range-Adaptive Deterministic POLE_EXEMPT Rescue & Single-Owner Mutual Exclusion
+        # Near (<12 m): strict snr>=6.8, lo>=5.2; Mid (>=12 m): snr>=7.5, lo>=3.8 (Scenario 3: S12134/S12193).
+        ys_grid = (self.Y_MIN + (np.arange(self.NY, dtype=np.float32) + 0.5) * self.CELL_SIZE)[:, None]
+        is_mid_range = ys_grid >= prof.pole_mid_range_start_m
+        near_pole_cand = (
             wall_mask
             & (~bldg_mask)
-            & (snr_mean >= 6.8)
-            & (log_odds >= 5.2)
+            & (~is_mid_range)
+            & (snr_mean >= prof.pole_near_snr_min_db)
+            & (log_odds >= prof.pole_near_log_odds_min)
         )
+        mid_pole_cand = (
+            (wall_mask | obstacle_cand_mask)
+            & (~bldg_mask)
+            & is_mid_range
+            & (snr_mean >= prof.pole_mid_snr_min_db)
+            & (log_odds >= prof.pole_mid_log_odds_min)
+        )
+        base_pole_cand = near_pole_cand | mid_pole_cand
         if snr_var is not None:
-            base_pole_cand = base_pole_cand & (snr_var < 45.0)
+            base_pole_cand = base_pole_cand & (snr_var < prof.pole_snr_var_max_db2)
 
         if np.any(base_pole_cand):
             # 1) Compactness in BOTH Y (+-1.5m) and X (+-1.0m): rejects extended bumpers & walls
@@ -259,8 +366,7 @@ class SceneStructureAnalyzer:
                 x_cnt[:, :-shift] += base_pole_cand[:, shift:]
             compact_pole = base_pole_cand & (y_cnt <= 2) & (x_cnt <= 2)
 
-            # 2) Attached wide body veto: if obstacle_cand_mask spans >=2 cols across >=3 rows
-            # adjacent to this cell outside the pole peak, it's a parked car corner, not a pole.
+            # 2) Attached wide body veto: if obstacle_cand_mask spans >=3 cells adjacent to peak, it's a car corner.
             non_wall_cand = obstacle_cand_mask & (~wall_mask) & (~bldg_mask)
             bright_pole_exempt = np.zeros_like(base_pole_cand)
             if np.any(compact_pole):
@@ -269,25 +375,53 @@ class SceneStructureAnalyzer:
                     y1_w = min(self.NY, p_iy + 6)
                     x0_w = max(0, p_ix - 1)
                     x1_w = min(self.NX, p_ix + 2)
-                    # Check attached non-wall road body in +-1.5 m neighborhood
                     y0_b = max(0, p_iy - 3)
                     y1_b = min(self.NY, p_iy + 4)
                     if int(np.sum(non_wall_cand[y0_b:y1_b, x0_w:x1_w])) >= 3:
                         continue
-                    # Local wall contrast: peak excess SNR must exceed neighbor non-pole wall cells by >= 3.0 dB.
-                    # If no dimmer wall cells exist nearby, this is just a uniformly bright wall endpoint, not a pole!
                     nbr_wall = wall_mask[y0_w:y1_w, x0_w:x1_w] & (~base_pole_cand[y0_w:y1_w, x0_w:x1_w])
-                    if not np.any(nbr_wall):
-                        continue
-                    nbr_snr = float(np.mean(snr_mean[y0_w:y1_w, x0_w:x1_w][nbr_wall]))
-                    if float(snr_mean[p_iy, p_ix]) - nbr_snr < 4.0:
+                    if np.any(nbr_wall):
+                        nbr_snr = float(np.mean(snr_mean[y0_w:y1_w, x0_w:x1_w][nbr_wall]))
+                        if float(snr_mean[p_iy, p_ix]) - nbr_snr < prof.pole_local_contrast_min_db:
+                            continue
+                    elif bool(wall_mask[p_iy, p_ix]) or not bool(is_mid_range[p_iy, 0]):
+                        # If inside wall_mask (any range) or near range, require dimmer neighboring wall cells
+                        # so a uniformly bright stone/metal wall endpoint never fragments into POLE_EXEMPT!
                         continue
                     bright_pole_exempt[p_iy, p_ix] = True
         else:
             bright_pole_exempt = base_pole_cand
 
         wall_mask = wall_mask & (~bldg_mask) & (~bright_pole_exempt)
-        road_obj_mask = obstacle_cand_mask & (~bldg_mask) & (~wall_mask) & (~bright_pole_exempt)
+
+        # Step 2C-2: Dedicated FOLIAGE_CURB Pass (Scenarios 1, 4, 5, 8 — un-blindfolds sparse trees!)
+        # Runs strictly AFTER WALL/BUILDING and excludes wall_mask/bldg_mask + caps hits <= foliage_max_solid_hits
+        # so a real solid masonry wall is NEVER misclassified as foliage (asymmetric safety rule).
+        xs_grid = (self.X_MIN + (np.arange(self.NX, dtype=np.float32) + 0.5) * self.CELL_SIZE)[None, :]
+        xc_grid = _center_at_y_arr(ys_grid)
+        outer_gate_grid = np.abs(xs_grid - xc_grid) > prof.foliage_min_d_center_m
+        soft_foliage = (
+            (log_odds >= prof.foliage_min_log_odds)
+            & (hits >= prof.foliage_min_hits)
+            & (hits <= prof.foliage_max_solid_hits)
+            & (snr_mean <= prof.foliage_max_excess_snr_db)
+        )
+        foliage_cand = soft_foliage if foliage_mask is None else (soft_foliage | foliage_mask)
+        foliage_cand = foliage_cand & outer_gate_grid & (~bldg_mask) & (~wall_mask) & (~bright_pole_exempt)
+
+        foliage_comps: List[List[Tuple[int, int]]] = []
+        if np.any(foliage_cand):
+            for comp in _extract_ccl(foliage_cand, dy_rad=prof.foliage_ccl_dy_rad, dx_rad=prof.foliage_ccl_dx_rad):
+                if len(comp) < prof.foliage_min_cells:
+                    continue
+                ys_c = [self.Y_MIN + (cy + 0.5) * self.CELL_SIZE for cy, _ in comp]
+                span_y = max(ys_c) - min(ys_c) + self.CELL_SIZE
+                if span_y >= prof.foliage_min_span_y_m or len(comp) >= 6:
+                    foliage_comps.append(comp)
+                    for cy_i, cx_i in comp:
+                        foliage_curb_mask[cy_i, cx_i] = True
+
+        road_obj_mask = obstacle_cand_mask & (~bldg_mask) & (~wall_mask) & (~bright_pole_exempt) & (~foliage_curb_mask)
 
         # Step 2D: Extract ONE non-overlapping SceneStructureDetection per merged disjoint mask
         # Ego-warp previous frame's WALL/BUILDING centroids for persistent ID association
@@ -321,6 +455,9 @@ class SceneStructureAnalyzer:
             if lbl == "BUILDING":
                 sid = f"B{self._next_bldg_id}"
                 self._next_bldg_id += 1
+            elif lbl == "FOLIAGE_CURB":
+                sid = f"F{self._next_foliage_id}"
+                self._next_foliage_id += 1
             else:
                 sid = f"W{self._next_wall_id}"
                 self._next_wall_id += 1
@@ -398,6 +535,25 @@ class SceneStructureAnalyzer:
             else:
                 right_walls.append(cx_m)
 
+        # 2B) Foliage Curbs (strictly from foliage_curb_mask -> persistent F1, F2, ...)
+        for comp in foliage_comps:
+            xs_c, ys_c, d_lat_signed, min_d_center, cx_m, cy_m, l_maj, l_min, ang, area_m2, eig_ratio = _compute_pca(comp)
+            sid = _assign_sid("FOLIAGE_CURB", cx_m, cy_m)
+            detected_structures.append(
+                SceneStructureDetection(
+                    label="FOLIAGE_CURB",
+                    cx_m=cx_m,
+                    cy_m=cy_m,
+                    l_maj_m=l_maj,
+                    l_min_m=l_min,
+                    angle_rad=ang,
+                    area_m2=area_m2,
+                    eig_ratio=eig_ratio,
+                    min_d_center_m=min_d_center,
+                    sid=sid,
+                )
+            )
+
         self._prev_structs = next_prev
 
         # 3) Isolated Bright Metallic Poles (merged per pole cluster, 1 pillar per pole!)
@@ -440,18 +596,65 @@ class SceneStructureAnalyzer:
                 )
             )
 
-        # Write semantic wall & building labels to cell_class
+        # 4B) Oriented-Box Overlap / Containment Guard:
+        # Even with disjoint cell masks, wide CCL bridging can make a WALL/BUILDING/FOLIAGE_CURB
+        # PCA box span across a ROAD_OBJECT or another structure. Deduplicate overlapping boxes
+        # by priority: HARD_GUARD > BUILDING > WALL > ROAD_OBJECT > FOLIAGE_CURB (POLE_EXEMPT never suppressed).
+        _PRIO = {
+            "HARD_GUARD": 5,
+            "BUILDING": 4,
+            "WALL": 3,
+            "ROAD_OBJECT": 2,
+            "FOLIAGE_CURB": 1,
+        }
+
+        def _point_in_obb(px: float, py: float, box: SceneStructureDetection, pad: float = 0.25) -> bool:
+            dx = px - box.cx_m
+            dy = py - box.cy_m
+            ca, sa = math.cos(box.angle_rad), math.sin(box.angle_rad)
+            u = abs(dx * ca + dy * sa)
+            v = abs(-dx * sa + dy * ca)
+            return (u <= 0.5 * box.l_maj_m + pad) and (v <= 0.5 * box.l_min_m + pad)
+
+        def _boxes_overlap(a: SceneStructureDetection, b: SceneStructureDetection) -> bool:
+            if _point_in_obb(b.cx_m, b.cy_m, a) or _point_in_obb(a.cx_m, a.cy_m, b):
+                return True
+            # Also check endpoints along major axis of the smaller box
+            ca, sa = math.cos(b.angle_rad), math.sin(b.angle_rad)
+            hu = 0.35 * b.l_maj_m
+            return (
+                _point_in_obb(b.cx_m + hu * ca, b.cy_m + hu * sa, a, pad=0.0)
+                and _point_in_obb(b.cx_m - hu * ca, b.cy_m - hu * sa, a, pad=0.0)
+            )
+
+        poles_keep = [s for s in detected_structures if s.label == "POLE_EXEMPT"]
+        non_poles = sorted(
+            [s for s in detected_structures if s.label != "POLE_EXEMPT"],
+            key=lambda s: (_PRIO.get(s.label, 0), s.area_m2),
+            reverse=True,
+        )
+        kept_non_poles: List[SceneStructureDetection] = []
+        for cand in non_poles:
+            if any(_boxes_overlap(k, cand) for k in kept_non_poles):
+                continue
+            kept_non_poles.append(cand)
+        detected_structures = kept_non_poles + poles_keep
+
+        # Write semantic wall, building & foliage curb labels to cell_class
         if np.any(wall_mask):
             cell_class[wall_mask] = CLUTTER_GUARDRAIL
         if np.any(bldg_mask):
             cell_class[bldg_mask] = CLUTTER_BUILDING
+        if np.any(foliage_curb_mask):
+            cell_class[foliage_curb_mask] = CLUTTER_FOLIAGE
 
         struct_mask = wall_mask | bldg_mask
+        outer_boundary_mask = struct_mask | foliage_curb_mask
 
         # 4. Row-by-Row Outward Free-Space Ray-Cast from Curved Centerline -> Dynamic Road Corridor
-        # A cell counts as a solid road boundary if it is a classified WALL/BUILDING OR a mature
+        # A cell counts as a road boundary if it is a classified WALL/BUILDING/FOLIAGE_CURB OR a mature
         # outer barrier (log_odds >= 2.8, hits >= 3.0) outside the Hard Inner Safety Gate.
-        barrier_mask = struct_mask | ((log_odds >= 2.8) & (hits >= 3.0))
+        barrier_mask = outer_boundary_mask | ((log_odds >= 2.8) & (hits >= 3.0))
         x_left_inst = np.full(self.N_Y_BINS, np.nan, dtype=np.float32)
         x_right_inst = np.full(self.N_Y_BINS, np.nan, dtype=np.float32)
         left_solid = np.zeros(self.N_Y_BINS, dtype=bool)
@@ -544,18 +747,48 @@ class SceneStructureAnalyzer:
                 zone_grid[iy0:iy1, bnd_r] = ZONE_ROAD_BOUNDARY
                 zone_grid[iy0:iy1, bey_r] = ZONE_BEYOND_STRUCTURE
 
-        # Any explicit WALL/BUILDING cell is always at least ZONE_ROAD_BOUNDARY
-        zone_grid[struct_mask & (zone_grid == ZONE_DRIVABLE_ROAD)] = ZONE_ROAD_BOUNDARY
+        # Any explicit WALL/BUILDING/FOLIAGE_CURB cell is always at least ZONE_ROAD_BOUNDARY
+        zone_grid[outer_boundary_mask & (zone_grid == ZONE_DRIVABLE_ROAD)] = ZONE_ROAD_BOUNDARY
         self._last_zone_grid = zone_grid
 
-        # Remove classified WALL & BUILDING cells from obstacle_cand_mask (keeping road obstacles & bright poles)
-        cleaned_obs_mask = obstacle_cand_mask & (~struct_mask)
+        # Remove classified WALL, BUILDING & FOLIAGE_CURB cells from obstacle_cand_mask (keeping road obstacles & bright poles)
+        cleaned_obs_mask = obstacle_cand_mask & (~outer_boundary_mask)
+
+        # Independent Left & Right EMA-smoothed corridor widths clamped to [2.2 m, 10.0 m]
+        # (smooth asymmetric rails without jagged per-row edges)
+        valid_l = [
+            float(x_center[b_i] - self._x_left_smooth[b_i])
+            for b_i in range(1, min(45, self.N_Y_BINS))
+            if math.isfinite(float(self._x_left_smooth[b_i]))
+        ]
+        valid_r = [
+            float(self._x_right_smooth[b_i] - x_center[b_i])
+            for b_i in range(1, min(45, self.N_Y_BINS))
+            if math.isfinite(float(self._x_right_smooth[b_i]))
+        ]
+        if len(valid_l) >= 2:
+            raw_lw = float(np.clip(np.median(valid_l), prof.corridor_min_half_width_m, prof.corridor_max_half_width_m))
+            self._left_width_ema = prof.corridor_ema_alpha * raw_lw + (1.0 - prof.corridor_ema_alpha) * self._left_width_ema
+        if len(valid_r) >= 2:
+            raw_rw = float(np.clip(np.median(valid_r), prof.corridor_min_half_width_m, prof.corridor_max_half_width_m))
+            self._right_width_ema = prof.corridor_ema_alpha * raw_rw + (1.0 - prof.corridor_ema_alpha) * self._right_width_ema
+
+        x_left_rail = np.where(
+            np.isfinite(self._x_left_smooth),
+            (x_center - self._left_width_ema).astype(np.float32),
+            np.nan,
+        ).astype(np.float32)
+        x_right_rail = np.where(
+            np.isfinite(self._x_right_smooth),
+            (x_center + self._right_width_ema).astype(np.float32),
+            np.nan,
+        ).astype(np.float32)
 
         corridor = RoadCorridorState(
             y_bins_m=self._y_bins.copy(),
             x_center_m=x_center,
-            x_left_wall_m=self._x_left_smooth.copy(),
-            x_right_wall_m=self._x_right_smooth.copy(),
+            x_left_wall_m=x_left_rail,
+            x_right_wall_m=x_right_rail,
             left_solid_mask=left_solid,
             right_solid_mask=right_solid,
             zone_grid=zone_grid,
@@ -589,8 +822,8 @@ class SceneStructureAnalyzer:
         if n_b == 0:
             return
 
-        ego_half_w = 1.05       # Ego vehicle half-width + side mirror buffer (2.1 m tube)
-        min_pass_w = 2.30       # Minimum gap width required to squeeze past shoulder obstacles
+        ego_half_w = 0.85       # Narrow-first ego center-path half-width (1.70 m tube)
+        min_pass_w = 1.70       # Minimum passable width (2 * 0.85 m) before truncating ahead
         max_horizon_m = 55.0
 
         # 1. Smooth baseline wall-bounded corridor edges relative to curved centerline x_c(y)
@@ -613,8 +846,8 @@ class SceneStructureAnalyzer:
             xc = float(corridor.x_center_m[b_i])
             xl_w = float(corridor.x_left_wall_m[b_i])
             xr_w = float(corridor.x_right_wall_m[b_i])
-            xl_raw[b_i] = float(np.clip(xl_w, xc - 9.5, xc - 1.35)) if math.isfinite(xl_w) else (xc + default_l_off)
-            xr_raw[b_i] = float(np.clip(xr_w, xc + 1.35, xc + 9.5)) if math.isfinite(xr_w) else (xc + default_r_off)
+            xl_raw[b_i] = float(np.clip(xl_w, xc - 9.5, xc - ego_half_w)) if math.isfinite(xl_w) else (xc + default_l_off)
+            xr_raw[b_i] = float(np.clip(xr_w, xc + ego_half_w, xc + 9.5)) if math.isfinite(xr_w) else (xc + default_r_off)
 
         # Gentle 5-tap longitudinal smooth on baseline wall edges
         xl_free = np.empty(n_b, dtype=np.float64)
@@ -642,12 +875,18 @@ class SceneStructureAnalyzer:
         y_stop = open_horizon_m
         blocked_by = "OPEN"
 
-        # 3. Direct Occupancy-Grid Frontal Blocker Scan (catches T-junction walls, gates, dead-ends!)
+        # 3. Direct Occupancy-Grid Close Side-Wall Narrowing + Frontal Blocker Scan
+        # First narrow xl_free / xr_free down to +-0.85 m for close parallel side walls before ever truncating y_stop.
         # Excludes CLUTTER_OVERHEAD_SIGN & CLUTTER_FOLIAGE so bridges/trees never truncate the road.
         solid_occ = (
             (log_odds >= 2.6)
             & (hits >= 2.5)
             & ((cell_class == CLUTTER_OBJECT) | (cell_class == CLUTTER_GUARDRAIL) | (cell_class == CLUTTER_BUILDING))
+        )
+        side_wall_occ = (
+            (log_odds >= 2.6)
+            & (hits >= 2.5)
+            & ((cell_class == CLUTTER_GUARDRAIL) | (cell_class == CLUTTER_BUILDING))
         )
         for b_i in range(1, min(n_b, int(math.ceil(y_stop)))):
             y_m = float(corridor.y_bins_m[b_i])
@@ -656,18 +895,44 @@ class SceneStructureAnalyzer:
             xc = float(corridor.x_center_m[b_i])
             iy0 = max(0, int((y_m - 0.5 - self.Y_MIN) / self.CELL_SIZE))
             iy1 = min(self.NY, iy0 + 2)
+            if iy0 >= iy1:
+                continue
+
+            # 3A. Narrow-first: pull left/right free edge inward for close side walls in [0.85..2.2 m]
+            ix_l0 = max(0, int(math.floor((xc - 2.2 - self.X_MIN) / self.CELL_SIZE)))
+            ix_l1 = min(self.NX, int(math.ceil((xc - ego_half_w - self.X_MIN) / self.CELL_SIZE)))
+            if ix_l0 < ix_l1 and np.any(side_wall_occ[iy0:iy1, ix_l0:ix_l1]):
+                cols_l = np.flatnonzero(np.any(side_wall_occ[iy0:iy1, ix_l0:ix_l1], axis=0))
+                x_inner_l = self.X_MIN + (ix_l0 + int(cols_l[-1]) + 0.5) * self.CELL_SIZE + 0.25
+                xl_free[b_i] = max(xl_free[b_i], min(xc - ego_half_w, x_inner_l))
+
+            ix_r0 = max(0, int(math.floor((xc + ego_half_w - self.X_MIN) / self.CELL_SIZE)))
+            ix_r1 = min(self.NX, int(math.ceil((xc + 2.2 - self.X_MIN) / self.CELL_SIZE)))
+            if ix_r0 < ix_r1 and np.any(side_wall_occ[iy0:iy1, ix_r0:ix_r1]):
+                cols_r = np.flatnonzero(np.any(side_wall_occ[iy0:iy1, ix_r0:ix_r1], axis=0))
+                x_inner_r = self.X_MIN + (ix_r0 + int(cols_r[0]) + 0.5) * self.CELL_SIZE - 0.25
+                xr_free[b_i] = min(xr_free[b_i], max(xc + ego_half_w, x_inner_r))
+
+            # 3B. Frontal blocker scan strictly inside the +-0.85 m center-path tube
             ix0 = max(0, int(math.floor((xc - ego_half_w - self.X_MIN) / self.CELL_SIZE)))
             ix1 = min(self.NX, int(math.ceil((xc + ego_half_w - self.X_MIN) / self.CELL_SIZE)))
-            if iy0 < iy1 and ix0 < ix1:
+            if ix0 < ix1:
                 patch = solid_occ[iy0:iy1, ix0:ix1]
                 if int(np.sum(patch)) >= 2:
-                    y_cand = max(2.0, y_m - 1.0)
-                    if y_cand < y_stop:
-                        y_stop = y_cand
-                        cls_patch = cell_class[iy0:iy1, ix0:ix1][patch]
-                        is_struct = bool(np.any((cls_patch == CLUTTER_GUARDRAIL) | (cls_patch == CLUTTER_BUILDING)))
-                        blocked_by = "WALL" if is_struct else "STATIC"
-                    break
+                    cls_patch = cell_class[iy0:iy1, ix0:ix1][patch]
+                    has_road_obj = bool(np.any(cls_patch == CLUTTER_OBJECT))
+                    cols_hit = np.flatnonzero(np.any(patch, axis=0))
+                    xs_hit = self.X_MIN + (ix0 + cols_hit + 0.5) * self.CELL_SIZE
+                    crosses_center = (cols_hit.size >= 3) or (
+                        xs_hit.size >= 2 and float(np.min(xs_hit)) <= xc + 0.15 and float(np.max(xs_hit)) >= xc - 0.15
+                    )
+                    if has_road_obj or crosses_center:
+                        y_cand = max(2.0, y_m - 1.0)
+                        if y_cand < y_stop:
+                            y_stop = y_cand
+                            is_struct = bool(np.any((cls_patch == CLUTTER_GUARDRAIL) | (cls_patch == CLUTTER_BUILDING)))
+                            blocked_by = "WALL" if (is_struct and not has_road_obj) else "STATIC"
+                        break
 
         # 4. Confirmed Dynamic & Static Track Path Truncation + Lateral Shoulder Carving
         for t in tracks:

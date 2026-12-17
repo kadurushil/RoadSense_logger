@@ -924,11 +924,11 @@ class TestRadarPerceptionCore(unittest.TestCase):
         self.assertEqual(last_ovh.road_corridor.blocked_by, "OPEN")
         self.assertGreater(last_ovh.road_corridor.drivable_length_m, 18.0)
 
-        # 2) Two opposing shoulder obstacles at x=-1.8m and x=+1.8m at y=15m -> gap < 2.3m -> SQUEEZE!
+        # 2) Two opposing shoulder obstacles at x=-1.4m and x=+1.4m at y=15m -> gap < 1.70m -> SQUEEZE!
         engine.reset()
         last_sq = None
         for k in range(18):
-            xs = np.array([-2.0, -1.8, 1.8, 2.0], dtype=np.float32)
+            xs = np.array([-1.6, -1.4, 1.4, 1.6], dtype=np.float32)
             ys = np.array([15.0, 15.2, 15.0, 15.2], dtype=np.float32)
             zs = np.full(4, -0.5, dtype=np.float32)
             vrs = np.zeros(4, dtype=np.float32)
@@ -938,6 +938,132 @@ class TestRadarPerceptionCore(unittest.TestCase):
         assert last_sq is not None and last_sq.road_corridor is not None
         self.assertIn(last_sq.road_corridor.blocked_by, ("SQUEEZE", "STATIC"))
         self.assertLess(last_sq.road_corridor.drivable_length_m, 16.0)
+
+    def test_part_a_moving_truck_zero_static_overlap(self) -> None:
+        """
+        Part A Zero-Overlap Single-Owner regression test:
+        An 8 m oncoming truck moving at vy=-5.5 m/s past a stationary ego with mixed moving-Doppler
+        cab/side scatterers AND low-Doppler specular reflections along its trailer must be tracked
+        cleanly as D* with ZERO overlapping S* static tracks and ZERO overlapping ROAD_OBJECT /
+        HARD_GUARD scene structures inside its footprint.
+        """
+        engine = RadarPerceptionEngine(self.profile)
+        hint_stop = EgoHint(can_valid=True, can_speed_mps=0.0, can_yaw_rate_radps=0.0)
+
+        confirmed_seen = False
+        overlap_static_frames = 0
+        overlap_struct_frames = 0
+        for k in range(32):
+            dt = 0.05
+            y_front = 30.0 - 5.5 * (k * dt)
+            # Stationary background roadside walls at x=-5.5 m & x=+5.5 m (realistic standstill scene)
+            xs_list = [-5.5] * 6 + [5.5] * 6
+            ys_list = [8.0, 12.0, 16.0, 20.0, 24.0, 28.0] * 2
+            vrs_list = [0.0] * 12
+            # Truck body spanning 8 m longitudinally (y_front .. y_front+8.0) at x=+1.5 m
+            # Moving-Doppler front cab + mid trailer points + low-Doppler specular returns on rear trailer
+            for dy in (0.0, 1.2, 2.8, 4.5, 6.2, 7.6):
+                for dx in (-0.8, 0.0, 0.8):
+                    px = 1.5 + dx
+                    py = y_front + dy
+                    r = math.hypot(px, py)
+                    vr_true = -5.5 * (py / max(r, 1e-3))
+                    xs_list.append(px)
+                    ys_list.append(py)
+                    if dy >= 4.5 and dx == 0.8:
+                        vrs_list.append(-0.12)
+                    else:
+                        vrs_list.append(vr_true)
+
+            xs = np.array(xs_list, dtype=np.float32)
+            ys = np.array(ys_list, dtype=np.float32)
+            zs = np.full(len(xs_list), -0.9, dtype=np.float32)
+            vrs = np.array(vrs_list, dtype=np.float32)
+            snrs = np.full(len(xs_list), 26.0, dtype=np.float32)
+            res = engine.process_frame(xs, ys, zs, vrs, snrs, dt_s=dt, ego_hint=hint_stop, frame_number=k)
+
+            dyn_conf = [t for t in res.tracks if not t.is_stationary and t.is_confirmed_or_coasted and t.hits >= 3]
+            if dyn_conf:
+                confirmed_seen = True
+                for st in res.tracks:
+                    if not st.is_stationary:
+                        continue
+                    for d in dyn_conf:
+                        if abs(st.x - d.x) <= 2.2 and abs(st.y - d.y) <= max(0.5 * d.major_size, 2.0) + 0.6:
+                            overlap_static_frames += 1
+                if res.road_corridor is not None:
+                    for s in res.road_corridor.detected_structures:
+                        if s.label not in ("ROAD_OBJECT", "HARD_GUARD"):
+                            continue
+                        for d in dyn_conf:
+                            if abs(s.cx_m - d.x) <= 2.2 and abs(s.cy_m - d.y) <= max(0.5 * d.major_size, 2.0) + 0.6:
+                                overlap_struct_frames += 1
+
+        self.assertTrue(confirmed_seen, "Moving 8 m truck should form a confirmed dynamic D* track")
+        self.assertEqual(overlap_static_frames, 0, "Zero S* static tracks may overlap a confirmed moving D* truck")
+        self.assertEqual(overlap_struct_frames, 0, "Zero ROAD_OBJECT/HARD_GUARD boxes may overlap a moving D* truck")
+
+    def test_dogma_static_dominance_prunes_ambiguous_d_star_on_wall_and_parked_car(self) -> None:
+        """
+        Regression test for D590 / D1603 / D2600 / D8723:
+        While ego cruises at 7.5 m/s past a stationary left wall (x=-3.2 m) and a stationary parked
+        car (x=+1.6 m) whose facets shift longitudinally and emit transient 1.3 m/s Doppler leakage,
+        DOGMa + SceneAnalyzer MUST own them as WALL / S* with ZERO confirmed D* tracks overlapping.
+        """
+        engine = RadarPerceptionEngine(self.profile)
+        hint_fast = EgoHint(can_valid=True, wheel_speed_mps=7.5, can_speed_mps=7.5, can_yaw_rate_radps=0.0)
+
+        false_dyn_confirmed = 0
+        static_car_seen = False
+        for k in range(36):
+            dt = 0.05
+            # Stationary wall on left (x=-3.2 m) & stationary parked car on right shoulder (x=+1.6 m)
+            wy_base = 34.0 - 7.5 * (k * dt)
+            xs_list, ys_list, vrs_list, snrs_list = [], [], [], []
+            for d_w in np.linspace(0.0, 14.0, 10):
+                px = -3.2
+                py = wy_base + float(d_w)
+                if py < 2.0:
+                    continue
+                r = math.hypot(px, py)
+                xs_list.append(px)
+                ys_list.append(py)
+                vrs_list.append(-7.5 * (py / r))
+                snrs_list.append(24.0)
+
+            cy = 28.0 - 7.5 * (k * dt)
+            # Simulate longitudinal facet slide on parked car (+0.35 m step alternating) + mild 1.2 m/s FFT leakage
+            slide = 0.35 * ((k % 4) - 1.5)
+            for dx, dy in ((0.0, 0.0), (0.6, 0.5 + slide), (0.3, 1.4)):
+                px = 1.6 + dx
+                py = cy + dy
+                if py < 2.0:
+                    continue
+                r = math.hypot(px, py)
+                vr_stat = -7.5 * (py / r)
+                xs_list.append(px)
+                ys_list.append(py)
+                # 1.2 m/s Doppler leakage on middle point for a few frames
+                vrs_list.append(vr_stat + (1.2 if (dy > 0.2 and dy < 1.0 and 6 <= k <= 12) else 0.0))
+                snrs_list.append(26.0)
+
+            n = len(xs_list)
+            res = engine.process_frame(
+                np.array(xs_list, dtype=np.float32),
+                np.array(ys_list, dtype=np.float32),
+                np.full(n, -0.8, dtype=np.float32),
+                np.array(vrs_list, dtype=np.float32),
+                np.array(snrs_list, dtype=np.float32),
+                dt_s=dt,
+                ego_hint=hint_fast,
+                frame_number=k,
+            )
+            if any(t.is_stationary for t in res.confirmed_tracks):
+                static_car_seen = True
+            false_dyn_confirmed += sum(1 for t in res.confirmed_tracks if not t.is_stationary)
+
+        self.assertTrue(static_car_seen, "Stationary parked car should confirm as S* static track")
+        self.assertEqual(false_dyn_confirmed, 0, f"Stationary wall/car produced {false_dyn_confirmed} confirmed D* frames!")
 
 
 if __name__ == "__main__":

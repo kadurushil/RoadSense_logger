@@ -168,9 +168,19 @@ class EgoMotionEstimator:
         else:
             ext_spd = float("nan")
 
-        # Watchdog: detect frozen/stuck CAN speed when Radar RANSAC has strong consensus elsewhere
+        # Count stationary roadside anchor points (|vr| <= 0.50 m/s) & check IMU stillness
+        zero_vr_cnt = int(np.sum(np.abs(vr) <= 0.50)) if vr.size > 0 else 0
+        imu_still = math.isfinite(hint.phone_gyro_norm_radps) and abs(hint.phone_gyro_norm_radps) < 0.06
+
+        # Watchdog: detect frozen/stuck CAN speed when Radar RANSAC has strong consensus elsewhere.
+        # Guard against oncoming large trucks dominating RANSAC while ego is legitimately stopped (D3106):
+        # if CAN says ~0 and either IMU is still or >=4 stationary background points exist, never mark stuck!
         if math.isfinite(ext_spd):
-            if math.isfinite(self._can_spd_prev) and abs(ext_spd - self._can_spd_prev) < 1e-4:
+            legit_zero = (abs(ext_spd) < 0.25) and (imu_still or zero_vr_cnt >= 4)
+            if legit_zero:
+                self._can_spd_stuck_streak = 0
+                self._can_spd_watchdog_stuck = False
+            elif math.isfinite(self._can_spd_prev) and abs(ext_spd - self._can_spd_prev) < 1e-4:
                 if inl_ratio >= 0.50 and xr.size >= 8 and abs(vy_r - ext_spd) > 0.85:
                     self._can_spd_stuck_streak += 1
                     if self._can_spd_stuck_streak >= 10:
@@ -266,8 +276,10 @@ class EgoMotionEstimator:
             cand_move = (spd_mag > 0.28) or (gyro_mag > 0.10)
         else:
             med_abs_vr = float(np.median(np.abs(vr))) if vr.size >= 4 else 0.0
-            cand_stop = (spd_mag < 0.25) and (med_abs_vr < 0.25) and (gyro_mag < 0.05) and gnss_stopped
-            cand_move = (spd_mag > 0.45) or (med_abs_vr > 0.45) or (gyro_mag > 0.09)
+            # Hold standstill if IMU is quiet and >=4 stationary roadside points anchor world=0
+            zupt_hold = self._is_standstill and imu_still and (zero_vr_cnt >= 4) and gnss_stopped
+            cand_stop = zupt_hold or ((spd_mag < 0.25) and (med_abs_vr < 0.25) and (gyro_mag < 0.05) and gnss_stopped)
+            cand_move = (not zupt_hold) and ((spd_mag > 0.45) or (med_abs_vr > 0.45) or (gyro_mag > 0.09))
 
         if cand_stop:
             self._stop_streak += 1

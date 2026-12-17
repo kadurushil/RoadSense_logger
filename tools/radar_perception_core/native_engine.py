@@ -58,6 +58,7 @@ _STRUCT_LABELS = {
     2: "HARD_GUARD",
     3: "ROAD_OBJECT",
     4: "POLE_EXEMPT",
+    5: "FOLIAGE_CURB",
 }
 
 
@@ -204,6 +205,9 @@ class _RpcFrameOutputC(ctypes.Structure):
 
 
 def default_native_lib_path() -> Path:
+    env_override = os.environ.get("RPC_NATIVE_DLL")
+    if env_override:
+        return Path(env_override)
     lib_name = (
         "radar_perception.dll"
         if os.name == "nt"
@@ -509,7 +513,12 @@ class NativeRadarPerceptionEngine:
             lbl = _STRUCT_LABELS.get(int(sc.label), "ROAD_OBJECT")
             sid = ""
             if sc.sid_num > 0:
-                sid = f"B{sc.sid_num}" if lbl == "BUILDING" else f"W{sc.sid_num}"
+                if lbl == "BUILDING":
+                    sid = f"B{sc.sid_num}"
+                elif lbl == "FOLIAGE_CURB":
+                    sid = f"F{sc.sid_num}"
+                else:
+                    sid = f"W{sc.sid_num}"
             structs.append(
                 SceneStructureDetection(
                     label=lbl,

@@ -40,6 +40,8 @@ from .data_models import (
     STATIC_TID_START,
     TRACK_STATE_CONFIRMED,
     ZONE_BEYOND_STRUCTURE,
+    ZONE_DRIVABLE_ROAD,
+    ZONE_ROAD_BOUNDARY,
     EgoState,
     OccupancyGridSnapshot,
     PointAnnotations,
@@ -178,6 +180,7 @@ class StaticOccupancyGrid:
         ego: EgoState,
         dt_s: float,
         build_snapshot: bool = True,
+        dynamic_footprints: Optional[List[Tuple[float, float, float, float, float]]] = None,
     ) -> Tuple[List[TrackOutput], Optional[OccupancyGridSnapshot], List[Tuple[float, float, float, float]], RoadCorridorState]:
         """
         Updates the 2D static occupancy grid with static non-multipath points and extracts:
@@ -199,12 +202,48 @@ class StaticOccupancyGrid:
         self.log_odds *= 0.965
         self.hits *= 0.97
 
+        # 2B. Part A Zero-Overlap Carve-Out: clear stale static log_odds inside confirmed moving D* footprints
+        # so moving trucks/cars leave zero static S* or HARD_GUARD wake behind them.
+        if dynamic_footprints:
+            for d_px, d_py, d_maj, d_min, d_ori_deg in dynamic_footprints:
+                hdg = math.radians(d_ori_deg)
+                ux_h, uy_h = math.sin(hdg), math.cos(hdg)
+                hl = 0.5 * max(d_maj, 1.4) + 0.45
+                hw = 0.5 * max(d_min, 1.0) + 0.45
+                r_bb = math.hypot(hl, hw)
+                ix0 = max(0, int(math.floor((d_px - r_bb - self.X_MIN) / self.CELL_SIZE)))
+                ix1 = min(self.NX - 1, int(math.ceil((d_px + r_bb - self.X_MIN) / self.CELL_SIZE)))
+                iy0 = max(0, int(math.floor((d_py - r_bb - self.Y_MIN) / self.CELL_SIZE)))
+                iy1 = min(self.NY - 1, int(math.ceil((d_py + r_bb - self.Y_MIN) / self.CELL_SIZE)))
+                for iy in range(iy0, iy1 + 1):
+                    cy_m = self.Y_MIN + (iy + 0.5) * self.CELL_SIZE
+                    dy = cy_m - d_py
+                    for ix in range(ix0, ix1 + 1):
+                        cx_m = self.X_MIN + (ix + 0.5) * self.CELL_SIZE
+                        dx = cx_m - d_px
+                        if abs(dx * ux_h + dy * uy_h) <= hl and abs(dx * uy_h - dy * ux_h) <= hw:
+                            if self.log_odds[iy, ix] > 0.0:
+                                self.log_odds[iy, ix] = 0.0
+                            self.hits[iy, ix] *= 0.25
+
         # 3. Select static/ambiguous non-multipath, non-noise points inside grid bounds
         static_mask = (
             ((annotations.motion_class == MOTION_STATIC) | (annotations.motion_class == MOTION_JITTER_AMBIGUOUS))
             & (annotations.multipath_flag == MULTIPATH_NONE)
             & (annotations.clutter_hint != CLUTTER_NOISE)
         )
+        # Dynamic-First Point Claiming: any low-Doppler point sitting inside a moving D* OBB belongs to D*,
+        # never to the static DOGMa grid (prevents braking trucks/cars from spawning S* ghosts!).
+        if dynamic_footprints and np.any(static_mask):
+            for d_px, d_py, d_maj, d_min, d_ori_deg in dynamic_footprints:
+                hdg = math.radians(d_ori_deg)
+                ux_h, uy_h = math.sin(hdg), math.cos(hdg)
+                hl = 0.5 * max(d_maj, 1.4) + 0.55
+                hw = 0.5 * max(d_min, 1.0) + 0.55
+                dx = xr - d_px
+                dy = yr - d_py
+                in_obb = (np.abs(dx * ux_h + dy * uy_h) <= hl) & (np.abs(dx * uy_h - dy * ux_h) <= hw)
+                static_mask &= ~in_obb
         static_idx = np.flatnonzero(static_mask)
 
         # Map each static point to its cell for point ownership writeback
@@ -300,7 +339,7 @@ class StaticOccupancyGrid:
         self.cell_class[foliage_mask] = CLUTTER_FOLIAGE
         self.cell_class[obstacle_cand_mask] = CLUTTER_OBJECT
 
-        # 4B. Plan #132B/C: Structural Scene Analysis (Curved Walls, Building Corners & Dynamic Road Corridor)
+        # 4B. Plan #132B/C: Structural Scene Analysis (Curved Walls, Building Corners, Foliage Curbs & Road Corridor)
         obstacle_cand_mask, road_corridor, left_walls, right_walls = self.structure_analyzer.analyze(
             obstacle_cand_mask=obstacle_cand_mask,
             log_odds=self.log_odds,
@@ -309,6 +348,7 @@ class StaticOccupancyGrid:
             cell_class=self.cell_class,
             ego=ego,
             snr_var=self.snr_var,
+            foliage_mask=foliage_mask,
         )
 
         # 5. Fast Gap-Bridging CCL over remaining obstacle candidate cells
@@ -379,8 +419,18 @@ class StaticOccupancyGrid:
             if min_d_c > self.structure_analyzer.HARD_INNER_GATE_M:
                 c_iy = int(np.clip(math.floor((cy_m - self.Y_MIN) / self.CELL_SIZE), 0, self.NY - 1))
                 c_ix = int(np.clip(math.floor((cx_m - self.X_MIN) / self.CELL_SIZE), 0, self.NX - 1))
-                if int(road_corridor.zone_grid[c_iy, c_ix]) == ZONE_BEYOND_STRUCTURE or abs(cx_m - xc_here) > 7.5:
+                zone_here = int(road_corridor.zone_grid[c_iy, c_ix])
+                if zone_here == ZONE_BEYOND_STRUCTURE or abs(cx_m - xc_here) > 7.5:
                     continue
+                s_prof = self.structure_analyzer.scene_profile
+                if s_prof.suppress_weak_boundary_specks and zone_here == ZONE_ROAD_BOUNDARY:
+                    mean_hits = float(np.mean([self.hits[cy_i, cx_i] for cy_i, cx_i in comp]))
+                    if (
+                        len(comp) <= s_prof.weak_boundary_max_cells
+                        and mean_hits <= s_prof.weak_boundary_max_hits
+                        and mean_ex_snr < s_prof.pole_near_snr_min_db
+                    ):
+                        continue
 
             # Filter isolated single-cell weak specks
             if len(comp) == 1 and mean_ex_snr < -1.5:
@@ -445,15 +495,43 @@ class StaticOccupancyGrid:
                 st.hits += 1
                 st.misses = 0
 
-                # Cross-Cell Motion Promotion check (perpendicular zero-Doppler crossing target!)
-                if not st.promoted and st.age >= 5 and st.major_size < 3.5:
-                    disp_x = st.x - st.init_x_warped
-                    disp_y = st.y - st.init_y_warped
-                    disp_total = math.hypot(disp_x, disp_y)
-                    if disp_total >= 1.2:
-                        elapsed = max(st.age * dt_s, 0.2)
-                        promotions.append((st.x, st.y, disp_x / elapsed, disp_y / elapsed))
-                        st.promoted = True
+                # Cross-Cell Motion Promotion check (perpendicular zero-Doppler crossing target ONLY!)
+                # Strictly gated to compact road-corridor targets at slow/creep ego speed whose displacement
+                # is lateral-dominant (blocks driving-speed facet-sliding & longitudinal CAN-lag ghosts!).
+                if not st.promoted and st.age >= 5 and st.hits >= 5 and st.major_size < 3.0 and float(det["major"]) < 3.0 and best_d <= 0.85:
+                    ego_spd_here = math.hypot(ego.vx_right_mps, ego.vy_fwd_mps)
+                    if ego_spd_here <= 3.5 and 1.5 <= st.y <= 22.0:
+                        b_idx_p = int(np.clip(round(st.y) - 1, 0, len(road_corridor.x_center_m) - 1))
+                        xc_p = float(road_corridor.x_center_m[b_idx_p])
+                        g_ix_p = int(math.floor((st.x - self.X_MIN) / self.CELL_SIZE))
+                        g_iy_p = int(math.floor((st.y - self.Y_MIN) / self.CELL_SIZE))
+                        in_road_zone = (
+                            0 <= g_ix_p < self.NX
+                            and 0 <= g_iy_p < self.NY
+                            and int(road_corridor.zone_grid[g_iy_p, g_ix_p]) == ZONE_DRIVABLE_ROAD
+                            and int(self.cell_class[g_iy_p, g_ix_p]) == CLUTTER_OBJECT
+                        )
+                        if in_road_zone and abs(st.x - xc_p) <= 3.8:
+                            disp_x = st.x - st.init_x_warped
+                            disp_y = st.y - st.init_y_warped
+                            disp_total = math.hypot(disp_x, disp_y)
+                            elapsed = max(st.age * dt_s, 0.25)
+                            vx_est = disp_x / elapsed
+                            vy_est = disp_y / elapsed
+                            spd_est = disp_total / elapsed
+                            if (
+                                abs(disp_x) >= 0.85
+                                and abs(vx_est) >= 0.70
+                                and abs(disp_x) >= 1.15 * abs(disp_y)
+                                and 0.75 <= spd_est <= 4.2
+                            ):
+                                promotions.append((st.x, st.y, vx_est, vy_est))
+                                st.promoted = True
+                                # Clean S* -> D* handoff: clear underlying DOGMa cells & stop emitting S*
+                                for cy_i, cx_i in det["cells"]:  # type: ignore[union-attr]
+                                    self.log_odds[cy_i, cx_i] = 0.0
+                                    self.hits[cy_i, cx_i] = 0.0
+                                continue
 
                 # Write point ownership
                 pts_list = det["pts"]  # type: ignore[assignment]

@@ -25,8 +25,12 @@ import numpy as np
 from .polar_dbscan import polar_dbscan_2d
 from .profile import RadarSensorProfile
 from .data_models import (
+    CLUTTER_BUILDING,
+    CLUTTER_FOLIAGE,
+    CLUTTER_GUARDRAIL,
     CLUTTER_NOISE,
     CLUTTER_OBJECT,
+    CLUTTER_OVERHEAD_SIGN,
     DYNAMIC_TID_START,
     MOTION_DYNAMIC,
     MULTIPATH_NONE,
@@ -34,6 +38,7 @@ from .data_models import (
     TRACK_STATE_CONFIRMED,
     TRACK_STATE_TENTATIVE,
     ZONE_BEYOND_STRUCTURE,
+    ZONE_DRIVABLE_ROAD,
     ZONE_ROAD_BOUNDARY,
     EgoState,
     PointAnnotations,
@@ -93,6 +98,10 @@ class _DynamicSlot:
     cum_dr_meas: float = 0.0
     cum_dr_dop: float = 0.0
     dop_cons_dur_s: float = 0.0
+    # True when born from Static-to-Dynamic cross-cell promotion (perpendicular zero-Doppler VRU)
+    is_promoted_crossing: bool = False
+    stationary_streak: int = 0
+    promoted_no_dyn_streak: int = 0
 
 
 class GtrackDynamicTracker:
@@ -372,7 +381,72 @@ class GtrackDynamicTracker:
         free_slot.cum_dr_meas = 0.0
         free_slot.cum_dr_dop = 0.0
         free_slot.dop_cons_dur_s = 0.0
+        free_slot.is_promoted_crossing = from_promotion
+        free_slot.stationary_streak = 0
+        free_slot.promoted_no_dyn_streak = 0
         return free_slot
+
+    @staticmethod
+    def _classify_static_overlap(
+        px: float,
+        py: float,
+        road_corridor: Optional[RoadCorridorState],
+        static_tracks: Sequence[TrackOutput],
+        occ_log_odds: Optional[np.ndarray],
+        occ_hits: Optional[np.ndarray],
+        occ_cell_class: Optional[np.ndarray],
+    ) -> int:
+        """
+        Checks DOGMa / SceneAnalyzer / S* consensus at (px, py):
+          2 = Architectural Static Structure (WALL / BUILDING / FOLIAGE_CURB / POLE_EXEMPT / BEYOND_STRUCTURE)
+          1 = Confirmed Road Static Object (S* hits>=4 / HARD_GUARD / ROAD_OBJECT / ROAD_BOUNDARY / mature DOGMa cell)
+          0 = Clear (open road)
+        """
+        level = 0
+        if road_corridor is not None:
+            b_ix = int(math.floor((px + 30.0) / 0.5))
+            b_iy = int(math.floor(py / 0.5))
+            if 0 <= b_iy < road_corridor.zone_grid.shape[0] and 0 <= b_ix < road_corridor.zone_grid.shape[1]:
+                z = int(road_corridor.zone_grid[b_iy, b_ix])
+                if z == ZONE_BEYOND_STRUCTURE:
+                    return 2
+                if z == ZONE_ROAD_BOUNDARY:
+                    level = max(level, 1)
+                if occ_cell_class is not None:
+                    cc = int(occ_cell_class[b_iy, b_ix])
+                    if cc in (CLUTTER_GUARDRAIL, CLUTTER_BUILDING, CLUTTER_FOLIAGE, CLUTTER_OVERHEAD_SIGN):
+                        return 2
+                if occ_log_odds is not None and occ_hits is not None:
+                    if float(occ_log_odds[b_iy, b_ix]) >= 3.0 and float(occ_hits[b_iy, b_ix]) >= 3.5:
+                        level = max(level, 1)
+
+            for s in road_corridor.detected_structures:
+                dx = px - s.cx_m
+                dy = py - s.cy_m
+                if s.label == "POLE_EXEMPT":
+                    if (dx * dx + dy * dy) <= (1.25 * 1.25):
+                        return 2
+                elif s.label in ("WALL", "BUILDING", "FOLIAGE_CURB"):
+                    ca, sa = math.cos(s.angle_rad), math.sin(s.angle_rad)
+                    u = abs(dx * ca + dy * sa)
+                    v = abs(-dx * sa + dy * ca)
+                    if u <= (0.5 * s.l_maj_m + 0.55) and v <= (0.5 * s.l_min_m + 0.55):
+                        return 2
+                elif s.label in ("HARD_GUARD", "ROAD_OBJECT"):
+                    ca, sa = math.cos(s.angle_rad), math.sin(s.angle_rad)
+                    u = abs(dx * ca + dy * sa)
+                    v = abs(-dx * sa + dy * ca)
+                    if u <= (0.5 * s.l_maj_m + 0.45) and v <= (0.5 * s.l_min_m + 0.45):
+                        level = max(level, 1)
+
+        for st in static_tracks:
+            if st.hits < 4:
+                continue
+            r_s = max(0.5 * st.major_size, 1.2) + 0.45
+            if math.hypot(px - st.x, py - st.y) <= r_s:
+                level = max(level, 1)
+                break
+        return level
 
     def update(
         self,
@@ -385,6 +459,10 @@ class GtrackDynamicTracker:
         dt_s: float,
         static_promotions: Sequence[Tuple[float, float, float, float]] = (),
         road_corridor: Optional[RoadCorridorState] = None,
+        static_tracks: Sequence[TrackOutput] = (),
+        occ_log_odds: Optional[np.ndarray] = None,
+        occ_hits: Optional[np.ndarray] = None,
+        occ_cell_class: Optional[np.ndarray] = None,
     ) -> List[TrackOutput]:
         """Executes one GTRACK cycle: Predict -> Point Allocation -> IMM Update -> Polar DBSCAN Birth."""
         dt = float(np.clip(dt_s, 0.005, 0.25))
@@ -476,6 +554,34 @@ class GtrackDynamicTracker:
                 if s_i >= 0:
                     pt_claimed[loc_i] = True
                     slot_alloc[s_i].append(int(dyn_indices[loc_i]))
+
+        # 2B. Zero-Doppler Crossing VRU Association Fallback (Scenario 7: S14373 @ 2.1 m/s)
+        # Only runs at slow/creep ego speeds (<= 4.0 m/s) and strictly inside ZONE_DRIVABLE_ROAD!
+        ego_spd_now = math.hypot(ego.vx_right_mps, ego.vy_fwd_mps)
+        promoted_needing_pts = [
+            (s_i, slot)
+            for s_i, slot in enumerate(active_slots)
+            if slot.is_promoted_crossing and not slot_alloc[s_i]
+        ]
+        if promoted_needing_pts and ego_spd_now <= 4.0:
+            zd_mask = (
+                (annotations.motion_class != MOTION_DYNAMIC)
+                & (annotations.multipath_flag == MULTIPATH_NONE)
+                & (annotations.clutter_hint == CLUTTER_OBJECT)
+                & (annotations.scene_zone == ZONE_DRIVABLE_ROAD)
+            )
+            zd_indices = np.flatnonzero(zd_mask)
+            if zd_indices.size > 0:
+                zx = xr[zd_indices].astype(np.float64)
+                zy = yr[zd_indices].astype(np.float64)
+                for s_i, slot in promoted_needing_pts:
+                    px_s, py_s = float(slot.x_fused[0]), float(slot.x_fused[1])
+                    if abs(px_s) > 8.0 or py_s < 0.8 or py_s > 35.0:
+                        continue
+                    dist2 = (zx - px_s) ** 2 + (zy - py_s) ** 2
+                    near_k = np.flatnonzero(dist2 <= 1.25 * 1.25)
+                    if near_k.size > 0:
+                        slot_alloc[s_i].extend(zd_indices[near_k].tolist())
 
         # 3. Update allocated tracks & coast missed tracks
         for s_i, slot in enumerate(active_slots):
@@ -637,6 +743,42 @@ class GtrackDynamicTracker:
                 elif slot.state == TRACK_STATE_COASTED:
                     slot.state = TRACK_STATE_CONFIRMED
 
+                # Promoted-Crossing Self-Correction Guard: if a promoted track receives no MOTION_DYNAMIC
+                # points and sits with low world speed (< 0.75 m/s) or no displacement, kill it rapidly!
+                has_real_dyn = bool(np.any(annotations.motion_class[idx_arr] == MOTION_DYNAMIC))
+                if not has_real_dyn:
+                    slot.promoted_no_dyn_streak += 1
+                else:
+                    slot.promoted_no_dyn_streak = 0
+                if slot.is_promoted_crossing and (
+                    (slot.promoted_no_dyn_streak >= 8 and world_spd < 0.55)
+                    or (slot.age >= 10 and slot.max_world_disp_m < 0.85)
+                ):
+                    slot.active = False
+                    continue
+
+                # Confirmed Stationary-Clutter Pruner (D75): kill roadside trees/foliage that got confirmed
+                # or falsely promoted during acceleration and then sit motionless (world_spd < 0.65 m/s).
+                if slot.state == TRACK_STATE_CONFIRMED:
+                    if world_spd < 0.65:
+                        slot.stationary_streak += 1
+                    else:
+                        slot.stationary_streak = max(0, slot.stationary_streak - 3)
+                    req_streak = 45 if slot.is_promoted_crossing else 35
+                    if slot.stationary_streak >= req_streak:
+                        in_outer_clutter = (abs(float(slot.x_fused[0])) >= 1.8) and (slot.excess_snr_ema < 4.0)
+                        on_bnd = False
+                        if road_corridor is not None:
+                            b_ix = int(np.clip(math.floor((meas_x + 30.0) / 0.5), 0, 119))
+                            b_iy = int(np.clip(math.floor(meas_y / 0.5), 0, 159))
+                            on_bnd = int(road_corridor.zone_grid[b_iy, b_ix]) != ZONE_DRIVABLE_ROAD
+                        # Clean D* -> S* handoff: any truly stopped vehicle (world_spd < 0.35 for >=45 frames)
+                        # hands off cleanly to DOGMa static tracking so D* and S* never stack at traffic lights.
+                        full_stop_handoff = (not slot.is_promoted_crossing) and (world_spd < 0.35) and (slot.stationary_streak >= 45)
+                        if on_bnd or in_outer_clutter or full_stop_handoff:
+                            slot.active = False
+                            continue
+
                 # Point ownership writeback
                 for p_i in pts_global:
                     annotations.assigned_track_id[p_i] = slot.tid
@@ -662,6 +804,15 @@ class GtrackDynamicTracker:
                         slot.x_models[j_m][4] *= 0.50
                         slot.x_models[j_m][5] *= 0.70
                     self._fuse_imm(slot)
+                    c_spd = math.hypot(float(slot.x_fused[2]), float(slot.x_fused[3]))
+                    if c_spd < 0.65:
+                        slot.stationary_streak += 1
+                        req_streak = 45 if slot.is_promoted_crossing else 35
+                        if slot.stationary_streak >= req_streak and abs(float(slot.x_fused[0])) >= 1.8 and slot.excess_snr_ema < 4.0:
+                            slot.active = False
+                            continue
+                    else:
+                        slot.stationary_streak = max(0, slot.stationary_streak - 3)
                     out_of_fov = (
                         float(slot.x_fused[1]) < 0.5
                         or float(slot.x_fused[1]) > 105.0
@@ -725,6 +876,18 @@ class GtrackDynamicTracker:
                         if z_here == ZONE_ROAD_BOUNDARY and g_idx.size < 2 and ex_snr_m < 1.5:
                             continue
 
+                # Trust DOGMa & SceneAnalyzer in Static vs. Dynamic Ambiguity!
+                # If a cluster lands on a confirmed WALL/BUILDING/FOLIAGE/POLE (ov==2) or S*/HARD_GUARD (ov==1),
+                # block D* birth unless radar Doppler shows strong, multi-point physical breakout speed.
+                ov_birth = self._classify_static_overlap(
+                    cx, cy, road_corridor, static_tracks, occ_log_odds, occ_hits, occ_cell_class
+                )
+                mean_world_vr = float(np.mean(annotations.world_vr_mps[g_idx]))
+                if ov_birth == 2 and not (g_idx.size >= 2 and abs(mean_world_vr) >= 3.2 and ex_snr_m >= 1.5):
+                    continue
+                if ov_birth == 1 and not (g_idx.size >= 2 and abs(mean_world_vr) >= 2.4):
+                    continue
+
                 # Proximity suppression against existing active tracks
                 too_close = False
                 for s in self._slots:
@@ -734,7 +897,6 @@ class GtrackDynamicTracker:
                 if too_close:
                     continue
 
-                mean_world_vr = float(np.mean(annotations.world_vr_mps[g_idx]))
                 az_c = math.atan2(cx, max(cy, 1e-3))
                 # Initialize road-aligned WORLD velocity (never aim radial relative velocity at (0,0)!)
                 vx_w0 = 0.0
@@ -777,6 +939,37 @@ class GtrackDynamicTracker:
                     pt_indices=(),
                     from_promotion=True,
                 )
+
+        # 6B. DOGMa / SceneAnalyzer Static Dominance Pruner:
+        # Even if D* started BEFORE S* / SceneAnalyzer matured, once DOGMa confirms a static
+        # WALL/BUILDING/FOLIAGE/POLE or S*/HARD_GUARD at that footprint, prune any ambiguous D* track!
+        for s in self._slots:
+            if not s.active:
+                continue
+            sx_d, sy_d = float(s.x_fused[0]), float(s.x_fused[1])
+            w_spd = math.hypot(float(s.x_fused[2]), float(s.x_fused[3]))
+            ov = self._classify_static_overlap(
+                sx_d, sy_d, road_corridor, static_tracks, occ_log_odds, occ_hits, occ_cell_class
+            )
+            if ov == 2:
+                if (
+                    w_spd < 2.2
+                    or (s.hits <= 5 and w_spd < 3.5)
+                    or s.is_promoted_crossing
+                    or (s.age >= 6 and s.max_world_disp_m < 1.5)
+                ):
+                    s.active = False
+            elif ov == 1:
+                if s.is_promoted_crossing:
+                    # Promoted zero-Doppler VRUs cross over road cells; only prune if stalled
+                    if w_spd < 0.50 and s.hits >= 6:
+                        s.active = False
+                elif (
+                    w_spd < 1.65
+                    or (s.hits <= 4 and w_spd < 2.2)
+                    or (s.age >= 6 and s.max_world_disp_m < 1.25)
+                ):
+                    s.active = False
 
         # 7. Emit TrackOutput snapshots (convert world velocity -> sensor-relative velocity for API parity)
         outputs: List[TrackOutput] = []

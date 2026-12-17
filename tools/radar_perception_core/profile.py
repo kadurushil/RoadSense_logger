@@ -192,3 +192,94 @@ class RadarSensorProfile:
         var_th = (sig_th_rad ** 2) * snr_scale
         var_vr = (self.sigma_vr_mps_floor ** 2) * snr_scale
         return var_r, var_th, var_vr
+
+
+@dataclass
+class SceneStructureProfile:
+    """
+    Calibrated 6-feature physics thresholds for the 5-class DOGMa SceneStructureAnalyzer
+    (BUILDING, WALL, FOLIAGE_CURB, ROAD_OBJECT/HARD_GUARD, POLE_EXEMPT).
+    Loaded from reports/phase2_benchmarks/scene_structure_profile.json when present.
+    """
+
+    version: str = "132c-v2"
+    calibrated_from: str = "session_20261216_165154"
+
+    # Hard inner safety gate around ego curved centerline (never suppresses road obstacles / VRUs)
+    hard_inner_gate_m: float = 2.2
+
+    # Independent Left & Right EMA-smoothed road corridor bounds
+    corridor_min_half_width_m: float = 2.2
+    corridor_max_half_width_m: float = 10.0
+    corridor_ema_alpha: float = 0.20
+
+    # Solid BUILDING / WALL thresholds (strict solid obstacle_cand_mask -> WALL never misclassified as foliage)
+    bldg_min_d_center_m: float = 2.5
+    bldg_min_l_min_m: float = 2.4
+    bldg_min_area_m2: float = 8.5
+    bldg_alt_l_maj_m: float = 4.5
+    bldg_alt_l_min_m: float = 2.6
+    # Building corner absorption (Scenario 2: S11405): short oblique stub near wall/building boundary
+    corner_min_d_center_m: float = 3.8
+    corner_min_hits: float = 2.4
+    corner_max_behind_free_frac: float = 0.25
+    corner_neighbor_radius_m: float = 3.5
+
+    wall_min_d_center_m: float = 2.3
+    wall_min_l_maj_m: float = 5.5
+    wall_min_eig_ratio: float = 4.5
+    wall_alt_l_maj_m: float = 7.5
+    wall_alt_max_l_min_m: float = 2.5
+    wall_band_min_span_y_m: float = 6.5
+    # Crossing-pedestrian wake guard (Scenario 7: W9404): block transverse road-crossing streaks from WALL
+    wake_guard_max_abs_x_m: float = 4.0
+    wake_guard_min_angle_to_road_deg: float = 55.0
+
+    # FOLIAGE_CURB thresholds (Scenario 1 S11285, Scenario 4 W4/W5 cam 16706..16748, Scenario 5 W9, Scenario 8 W11)
+    # Un-blindfolds sparse/dense foliage cells (lo >= 1.2, hits >= 1.2, snr <= 4.5) outside hard_inner_gate_m
+    foliage_min_log_odds: float = 1.2
+    foliage_min_hits: float = 1.2
+    foliage_max_excess_snr_db: float = 4.5
+    foliage_max_solid_hits: float = 3.1      # Solid masonry walls >= 3.28 hits/cell stay WALL, never FOLIAGE_CURB
+    foliage_min_d_center_m: float = 2.3
+    foliage_min_cells: int = 3
+    foliage_min_span_y_m: float = 2.5
+    foliage_ccl_dy_rad: int = 4              # Bridge 2.0 m longitudinal gaps between sparse trees
+    foliage_ccl_dx_rad: int = 3              # Bridge 1.5 m lateral branch stagger
+
+    # Range-adaptive POLE_EXEMPT rescue (Scenario 3: S12134, S12193, S11232 + 1209 ID 7082)
+    pole_near_snr_min_db: float = 6.8
+    pole_near_log_odds_min: float = 5.2
+    pole_mid_range_start_m: float = 12.0
+    pole_mid_snr_min_db: float = 7.5
+    pole_mid_log_odds_min: float = 3.8
+    pole_snr_var_max_db2: float = 45.0
+    pole_local_contrast_min_db: float = 2.8
+
+    # Boundary-zone weak fragment cleanup outside hard_inner_gate_m
+    suppress_weak_boundary_specks: bool = True
+    weak_boundary_max_cells: int = 2
+    weak_boundary_max_hits: float = 2.8
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {k: getattr(self, k) for k in self.__dataclass_fields__}
+
+    def save_json(self, path: str) -> None:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(self.to_dict(), f, indent=2)
+
+    @classmethod
+    def from_json(cls, path: str) -> "SceneStructureProfile":
+        with open(path, "r", encoding="utf-8") as f:
+            d: Dict[str, Any] = json.load(f)
+        valid = {k: d[k] for k in cls.__dataclass_fields__ if k in d}
+        return cls(**valid)
+
+    @classmethod
+    def load_default(cls) -> "SceneStructureProfile":
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        cand = os.path.join(repo_root, "reports", "phase2_benchmarks", "scene_structure_profile.json")
+        if os.path.isfile(cand):
+            return cls.from_json(cand)
+        return cls()
