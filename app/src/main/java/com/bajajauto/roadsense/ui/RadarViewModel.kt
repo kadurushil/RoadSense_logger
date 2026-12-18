@@ -1464,8 +1464,10 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                         // (Zero CPU cost when ONBOARD; auto-pauses at ThermalSeverity.CRITICAL; raw radar_frames.bin untouched).
                         val trkMode = DebugToggles.bevTrackerSourceMode
                         val wantDogma = DebugToggles.bevShowDogmaGrid
+                        val wantStructs = DebugToggles.bevShowSceneStructures
+                        val needCustom = trkMode.needsCustomEngine || wantDogma || wantStructs
                         val isThermalCritical = currentThermalSeverity == ThermalSeverity.CRITICAL
-                        if (isThermalCritical && (trkMode.needsCustomEngine || wantDogma)) {
+                        if (isThermalCritical && needCustom) {
                             if (!customThermalPausedLogged) {
                                 customThermalPausedLogged = true
                                 com.bajajauto.roadsense.logging.AppLogger.w(
@@ -1473,7 +1475,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                                     "Auto-pausing live C++17 custom tracker due to ThermalSeverity.CRITICAL (radar_frames.bin continues untouched)."
                                 )
                             }
-                        } else if (trkMode.needsCustomEngine || wantDogma) {
+                        } else if (needCustom) {
                             customThermalPausedLogged = false
                             val imuSt = imuManager.telemetryState.value
                             val degToRad = (Math.PI / 180.0).toFloat()
@@ -1817,14 +1819,21 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     fun cycleBevTrackerSourceMode() {
         val next = DebugToggles.bevTrackerSourceMode.next()
         DebugToggles.setBevTrackerSourceMode(next)
-        if (!next.needsCustomEngine && !DebugToggles.bevShowDogmaGrid) {
+        if (!next.needsCustomEngine && !DebugToggles.bevShowDogmaGrid && !DebugToggles.bevShowSceneStructures) {
             customPerceptionWorker.requestReset()
         }
     }
 
     fun setBevShowDogmaGrid(enabled: Boolean) {
         DebugToggles.setBevShowDogmaGrid(enabled)
-        if (!enabled && !DebugToggles.bevTrackerSourceMode.needsCustomEngine) {
+        if (!enabled && !DebugToggles.bevTrackerSourceMode.needsCustomEngine && !DebugToggles.bevShowSceneStructures) {
+            customPerceptionWorker.requestReset()
+        }
+    }
+
+    fun setBevShowSceneStructures(enabled: Boolean) {
+        DebugToggles.setBevShowSceneStructures(enabled)
+        if (!enabled && !DebugToggles.bevTrackerSourceMode.needsCustomEngine && !DebugToggles.bevShowDogmaGrid) {
             customPerceptionWorker.requestReset()
         }
     }

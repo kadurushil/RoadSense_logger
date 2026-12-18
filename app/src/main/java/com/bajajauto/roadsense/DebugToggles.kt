@@ -56,6 +56,7 @@ data class DebugToggleSnapshot(
     val bevConfirmedTracksOnly: Boolean = false,
     val bevTrackerSourceMode: TrackerSourceMode = TrackerSourceMode.ONBOARD,
     val bevShowDogmaGrid: Boolean = false,
+    val bevShowSceneStructures: Boolean = false,
     val fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.FUSED_DIAGNOSTIC,
     val hudOverlayMode: HudOverlayMode = HudOverlayMode.TRACKS_LOLLIPOP_80M,
     val canedgeVerboseLogs: Boolean = false,
@@ -190,6 +191,10 @@ object DebugToggles {
 
     @Volatile
     var bevShowDogmaGrid: Boolean = false
+        private set
+
+    @Volatile
+    var bevShowSceneStructures: Boolean = false
         private set
 
     @Volatile
@@ -412,6 +417,11 @@ object DebugToggles {
         publishState()
     }
 
+    fun setBevShowSceneStructures(enabled: Boolean) {
+        bevShowSceneStructures = enabled
+        publishState()
+    }
+
     fun resetDefaults() {
         masterDebugEnabled = DEFAULT_MASTER_DEBUG
         displayPacerVerboseLogs = true
@@ -441,6 +451,7 @@ object DebugToggles {
         bevConfirmedTracksOnly = false
         bevTrackerSourceMode = TrackerSourceMode.ONBOARD
         bevShowDogmaGrid = false
+        bevShowSceneStructures = false
         fusionDisplayMode = FusionDisplayMode.FUSED_DIAGNOSTIC
         hudOverlayMode = HudOverlayMode.TRACKS_LOLLIPOP_80M
         canedgeVerboseLogs = false
@@ -478,6 +489,7 @@ object DebugToggles {
             bevConfirmedTracksOnly = bevConfirmedTracksOnly,
             bevTrackerSourceMode = bevTrackerSourceMode,
             bevShowDogmaGrid = bevShowDogmaGrid,
+            bevShowSceneStructures = bevShowSceneStructures,
             fusionDisplayMode = fusionDisplayMode,
             hudOverlayMode = hudOverlayMode,
             canedgeVerboseLogs = canedgeVerboseLogs,

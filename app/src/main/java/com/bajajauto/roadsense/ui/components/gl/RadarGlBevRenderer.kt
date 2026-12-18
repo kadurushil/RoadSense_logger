@@ -43,6 +43,7 @@ data class BevRenderConfig(
     val confirmedTracksOnly: Boolean = false,
     val trackerSourceMode: TrackerSourceMode = TrackerSourceMode.ONBOARD,
     val showDogmaGrid: Boolean = false,
+    val showSceneStructures: Boolean = false,
     val fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.FUSED_DIAGNOSTIC,
     val enableTimingLog: Boolean = false,
     val enablePerfWindowLog: Boolean = false
@@ -401,6 +402,7 @@ class RadarGlBevRenderer(
             fusionDisplayMode = cfg.fusionDisplayMode,
             trackerSourceMode = cfg.trackerSourceMode,
             showDogmaGrid = cfg.showDogmaGrid,
+            showSceneStructures = cfg.showSceneStructures,
             customPerception = latestCustomPerceptionRef.get()
         )
 
@@ -561,6 +563,7 @@ class RadarGlBevRenderer(
             fusionDisplayMode = cfg.fusionDisplayMode,
             trackerSourceMode = cfg.trackerSourceMode,
             showDogmaGrid = cfg.showDogmaGrid,
+            showSceneStructures = cfg.showSceneStructures,
             customPerception = latestCustomPerceptionRef.get()
         )
 

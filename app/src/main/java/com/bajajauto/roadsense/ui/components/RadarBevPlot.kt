@@ -800,6 +800,13 @@ fun RadarBevPlot(
                             isLandscape = isLandscape,
                             onClick = { viewModel.setBevShowDogmaGrid(!debugState.bevShowDogmaGrid) }
                         )
+                        BevPanelActionChip(
+                            label = if (debugState.bevShowSceneStructures) "Struct ON" else "Struct OFF",
+                            active = debugState.bevShowSceneStructures,
+                            accentColor = Color(0xFF80CBC4),
+                            isLandscape = isLandscape,
+                            onClick = { viewModel.setBevShowSceneStructures(!debugState.bevShowSceneStructures) }
+                        )
                     }
                     BevPanelActionChip(
                         label = "Fus:${debugState.fusionDisplayMode.shortLabel}",

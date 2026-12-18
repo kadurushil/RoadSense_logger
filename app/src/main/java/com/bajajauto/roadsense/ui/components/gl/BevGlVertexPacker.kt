@@ -331,6 +331,7 @@ class BevGlVertexPacker(
         fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.RAW_RADAR,
         trackerSourceMode: TrackerSourceMode = TrackerSourceMode.ONBOARD,
         showDogmaGrid: Boolean = false,
+        showSceneStructures: Boolean = false,
         customPerception: CustomPerceptionSnapshot? = null
     ) {
         resetCounts()
@@ -592,6 +593,9 @@ class BevGlVertexPacker(
         if (showDogmaGrid && customPerception != null) {
             packCustomDogma2D(customPerception, originX, originY, scale, w, maxRangeMeters)
         }
+        if (showSceneStructures && customPerception != null) {
+            packCustomStructures(customPerception, is3D = false, originX = originX, originY = originY, scale = scale, maxRangeMeters = maxRangeMeters)
+        }
         if (showTracks && trackerSourceMode.needsCustomEngine && customPerception != null) {
             packCustomTracks2D(customPerception, originX, originY, scale, w, atlas, confirmedTracksOnly)
         }
@@ -637,6 +641,7 @@ class BevGlVertexPacker(
         fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.RAW_RADAR,
         trackerSourceMode: TrackerSourceMode = TrackerSourceMode.ONBOARD,
         showDogmaGrid: Boolean = false,
+        showSceneStructures: Boolean = false,
         customPerception: CustomPerceptionSnapshot? = null
     ) {
         resetCounts()
@@ -711,6 +716,9 @@ class BevGlVertexPacker(
         // 2c. Optional DOGMa Occupancy Grid + Smooth Average-Width Road Corridor (z = 0.02m)
         if (showDogmaGrid && customPerception != null) {
             packCustomDogma3D(customPerception, maxRangeMeters)
+        }
+        if (showSceneStructures && customPerception != null) {
+            packCustomStructures(customPerception, is3D = true, originX = 0f, originY = 0f, scale = 1f, maxRangeMeters = maxRangeMeters)
         }
 
         // 3. 3D Clusters (TLV 2) as translucent green ground hexagons at z = 0.08 m
@@ -1285,6 +1293,72 @@ class BevGlVertexPacker(
                 else -> { r = 1.0f; g = 0.68f; b = 0.16f }
             }
             pushFilledFootprint3D(cxM, cyM, zCell, 0.24f, 0.24f, 0f, r, g, b, a)
+        }
+    }
+
+    /**
+     * Packs DOGMa SceneClassifier footprints (`WALL`, `BUILDING`, `HARD_GUARD`, `ROAD_OBJECT`,
+     * `POLE_EXEMPT`, `FOLIAGE_CURB`) as light, low-opacity, borderless filled oriented rectangles.
+     */
+    private fun packCustomStructures(
+        snap: CustomPerceptionSnapshot,
+        is3D: Boolean,
+        originX: Float,
+        originY: Float,
+        scale: Float,
+        maxRangeMeters: Float
+    ) {
+        val structs = snap.structuresFlat
+        val stride = 10
+        val n = structs.size / stride
+        if (n <= 0) return
+
+        val zPlane = 0.025f
+        for (i in 0 until n) {
+            val off = i * stride
+            val label = structs[off].toInt()
+            val cx = structs[off + 2]
+            val cy = structs[off + 3]
+            if (cy < -2f || cy > maxRangeMeters * 1.15f) continue
+
+            val minHalf = if (label == 4) 0.45f else 0.25f
+            val halfMaj = maxOf(minHalf, structs[off + 4] * 0.5f)
+            val halfMin = maxOf(minHalf, structs[off + 5] * 0.5f)
+            val ang = structs[off + 6]
+            val ca = cos(ang)
+            val sa = sin(ang)
+            val ux = ca * halfMaj
+            val uy = sa * halfMaj
+            val vx = -sa * halfMin
+            val vy = ca * halfMin
+
+            val r: Float; val g: Float; val b: Float; val a: Float
+            when (label) {
+                0 -> { r = 0.67f; g = 0.28f; b = 0.96f; a = 0.16f } // BUILDING (violet)
+                1 -> { r = 0.96f; g = 0.26f; b = 0.36f; a = 0.15f } // WALL (crimson)
+                2 -> { r = 1.00f; g = 0.42f; b = 0.18f; a = 0.18f } // HARD_GUARD (orange-red)
+                3 -> { r = 1.00f; g = 0.68f; b = 0.16f; a = 0.15f } // ROAD_OBJECT (amber)
+                4 -> { r = 0.00f; g = 0.90f; b = 1.00f; a = 0.26f } // POLE_EXEMPT (cyan)
+                5 -> { r = 0.22f; g = 0.78f; b = 0.36f; a = 0.14f } // FOLIAGE_CURB (green)
+                else -> { r = 0.65f; g = 0.75f; b = 0.85f; a = 0.14f }
+            }
+
+            val x0 = cx - ux - vx; val y0 = cy - uy - vy
+            val x1 = cx + ux - vx; val y1 = cy + uy - vy
+            val x2 = cx + ux + vx; val y2 = cy + uy + vy
+            val x3 = cx - ux + vx; val y3 = cy - uy + vy
+
+            if (is3D) {
+                pushTriangle3D(x0, y0, zPlane, x1, y1, zPlane, x2, y2, zPlane, r, g, b, a)
+                pushTriangle3D(x0, y0, zPlane, x2, y2, zPlane, x3, y3, zPlane, r, g, b, a)
+            } else {
+                val sx0 = originX + x0 * scale; val sy0 = originY - y0 * scale
+                val sx1 = originX + x1 * scale; val sy1 = originY - y1 * scale
+                val sx2 = originX + x2 * scale; val sy2 = originY - y2 * scale
+                val sx3 = originX + x3 * scale; val sy3 = originY - y3 * scale
+                pushTriangle2D(sx0, sy0, sx1, sy1, sx2, sy2, r, g, b, a)
+                pushTriangle2D(sx0, sy0, sx2, sy2, sx3, sy3, r, g, b, a)
+            }
         }
     }
 

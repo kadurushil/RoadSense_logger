@@ -246,6 +246,7 @@ fun RadarGlBevView(
         confirmedTracksOnly = debugState.bevConfirmedTracksOnly,
         trackerSourceMode = debugState.bevTrackerSourceMode,
         showDogmaGrid = debugState.bevShowDogmaGrid,
+        showSceneStructures = debugState.bevShowSceneStructures,
         fusionDisplayMode = debugState.fusionDisplayMode,
         enableTimingLog = debugState.masterDebugEnabled && debugState.canvasTimingLogs,
         enablePerfWindowLog = debugState.uiPerfProfilingLogs || debugState.masterDebugEnabled

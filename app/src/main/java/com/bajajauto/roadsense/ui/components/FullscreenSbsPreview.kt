@@ -431,6 +431,13 @@ fun FullscreenSbsPreview(
                                     selectedFg = Color(0xFFCE93D8),
                                     onClick = { viewModel.setBevShowDogmaGrid(!debugState.bevShowDogmaGrid) }
                                 )
+                                SbsFloatingChip(
+                                    label = if (debugState.bevShowSceneStructures) "Struct ON" else "Struct OFF",
+                                    selected = debugState.bevShowSceneStructures,
+                                    selectedBg = Color(0xFF263238).copy(alpha = 0.85f),
+                                    selectedFg = Color(0xFF80CBC4),
+                                    onClick = { viewModel.setBevShowSceneStructures(!debugState.bevShowSceneStructures) }
+                                )
                             }
                             SbsFloatingChip(
                                 label = "Fus:${debugState.fusionDisplayMode.shortLabel}",
