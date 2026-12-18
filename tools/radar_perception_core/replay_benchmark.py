@@ -707,6 +707,7 @@ def _build_sceneanalyzer_scene_update(res: PerceptionFrameResult, utc_ns: int):
       Visualizes every PCA-classified structural shape evaluated by SceneStructureAnalyzer:
         - BUILDING (Purple translucent oriented cuboid + size/area label)
         - WALL / WALL_BAND (Crimson oriented cuboid + length/eig_ratio label)
+        - FOLIAGE_CURB (Forest-green oriented cuboid + F* persistent ID)
         - HARD_GUARD (Bright Amber-Gold cuboid protected inside <=2.2 m safety corridor)
         - ROAD_OBJECT (Emerald translucent cuboid for >=4-cell road obstacles kept)
         - POLE_EXEMPT (Gold pillar for bright metallic poles rescued off wall bands)
@@ -757,6 +758,12 @@ def _build_sceneanalyzer_scene_update(res: PerceptionFrameResult, utc_ns: int):
             cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.95, 0.20, 0.28, 0.42
             pfx = f"{det.sid} " if det.sid else ""
             tag = f"{pfx}{det.label} {det.l_maj_m:.1f}m (er={det.eig_ratio:.1f})"
+        elif det.label == "FOLIAGE_CURB":
+            cube.pose.position.z = 0.45
+            cube.size.z = 1.5
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.22, 0.78, 0.36, 0.40
+            pfx = f"{det.sid} " if det.sid else ""
+            tag = f"{pfx}FOLIAGE {det.l_maj_m:.1f}x{det.l_min_m:.1f}m"
         elif det.label == "HARD_GUARD":
             cube.pose.position.z = 0.55
             cube.size.z = 1.8

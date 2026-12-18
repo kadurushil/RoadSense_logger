@@ -34,7 +34,7 @@ STRUCT_SIZE = struct.calcsize(STRUCT_FMT)
 
 _TIER_NAMES = {0: "can_gyro", 1: "imu_ransac", 2: "pure_radar", 3: "zupt_locked"}
 _CLASS_NAMES = {0: "UNKNOWN", 1: "VEHICLE", 2: "VRU", 3: "STATIC_OBSTACLE"}
-_STRUCT_LABELS = {0: "BUILDING", 1: "WALL", 2: "HARD_GUARD", 3: "ROAD_OBJECT", 4: "POLE_EXEMPT"}
+_STRUCT_LABELS = {0: "BUILDING", 1: "WALL", 2: "HARD_GUARD", 3: "ROAD_OBJECT", 4: "POLE_EXEMPT", 5: "FOLIAGE_CURB"}
 
 
 @dataclass(frozen=True)
