@@ -500,6 +500,9 @@ On vehicles or logging sessions where factory calibration has not been performed
    - Automated straight-line off-diagonal cross-axis regression (see Section 8 above).
 6. **Hardware-Level Pre-Capture Time Sync for CANedge2 `[BACKLOG]`:**
    - Hardware NTP / GPS-PPS discipline on CANedge2 to eliminate post-hoc clock offset/drift regression.
+7. **Road-Scene Semantic Segmentation Auto-Labeler for DOGMa (`SegFormer` / `Mask2Former` on Cityscapes / Mapillary Vistas) `[BACKLOG]`:**
+   - **Motivation:** `yolo26n.pt` (COCO) only detects discrete "thing" classes (`car`, `truck`, `bus`, `motorcycle`, `bicycle`, `person`) and cannot label continuous roadside structures (`building`, `wall`, `fence`, `vegetation`/`foliage`, `pole`, `road`, `sidewalk`).
+   - **Architecture:** Run an offline GPU semantic segmentation pass in `tools/vision/` (inside `cv313`) to produce pixel-wise class masks (`road`, `sidewalk`, `building`, `wall`, `fence`, `pole`, `vegetation`, vehicles/VRUs). Project each occupied DOGMa grid cell $(c_x, c_y, z \approx 0.5\text{ m})$ into the camera image using calibrated `radar_camera_calib.json` extrinsics + `K` to auto-label thousands of frames for `calibrate_scene_priors.py` with zero manual point/box labeling.
 
 
 
