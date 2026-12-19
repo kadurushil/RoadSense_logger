@@ -19,7 +19,7 @@ A single classic tracker (such as TI's onboard GTRACK) struggles in cluttered ur
 RoadSense solves this by splitting perception into **two complementary estimators** that arbitrate each other every 20 Hz frame (`50 ms`), unified into a single non-overlapping object list:
 
 ```mermaid
-flowchart TB
+flowchart LR
     IN["Raw TI TLV 1 Point Cloud\n(xr, yr, zr, vr, snr_db) @ 20 Hz"] --> S0["Stage 0: EgoMotionEstimator\n(4-Tier Kinematics + ZUPT Lock)"]
     S0 --> S1["Stage 1: PointPhysicsPreprocessor\n(z_sign=-1, Excess SNR, world_vr, Multipath Tags)"]
 

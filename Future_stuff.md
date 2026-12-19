@@ -503,6 +503,9 @@ On vehicles or logging sessions where factory calibration has not been performed
 7. **Road-Scene Semantic Segmentation Auto-Labeler for DOGMa (`SegFormer` / `Mask2Former` on Cityscapes / Mapillary Vistas) `[BACKLOG]`:**
    - **Motivation:** `yolo26n.pt` (COCO) only detects discrete "thing" classes (`car`, `truck`, `bus`, `motorcycle`, `bicycle`, `person`) and cannot label continuous roadside structures (`building`, `wall`, `fence`, `vegetation`/`foliage`, `pole`, `road`, `sidewalk`).
    - **Architecture:** Run an offline GPU semantic segmentation pass in `tools/vision/` (inside `cv313`) to produce pixel-wise class masks (`road`, `sidewalk`, `building`, `wall`, `fence`, `pole`, `vegetation`, vehicles/VRUs). Project each occupied DOGMa grid cell $(c_x, c_y, z \approx 0.5\text{ m})$ into the camera image using calibrated `radar_camera_calib.json` extrinsics + `K` to auto-label thousands of frames for `calibrate_scene_priors.py` with zero manual point/box labeling.
+8. **Automated DOGMa Inverse-Sensor Parameter Sweep (`log_odds` & Ray-Carving Optimizer) `[BACKLOG]`:**
+   - **Motivation:** Current DOGMa inverse-sensor constants (`l_base = 1.45`, `l_slope = 0.14`, `clamp = [-3.0, +8.0]`, `ray_carve = -0.14`, `occ_mask >= 2.0`) were hand-engineered and validated empirically rather than mathematically optimized.
+   - **Architecture:** Leverage the fast C++17 `radar_perception.dll` (`~0.245 ms/frame`, `~5 s` per 21k-frame drive) to run an automated grid/Bayesian sweep over `(l_base, l_slope, lo_min, lo_max, ray_carve)` scored jointly against Vision YOLO26 stationary recall, `11/11` scenario scorecard purity, and false-positive clutter rate.
 
 
 
