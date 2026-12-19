@@ -58,6 +58,12 @@ RpcProfile SensorProfile::make_default_raw() {
     p.phone_yaw_sign = -1.0f;
     p.bpm_unambiguous_vel_mps = 15.18f;
     p.z_sign = -1.0f;
+
+    p.enable_semantic_promotion = 1;
+    p.pole_promote_max_d_center_m = 3.5f;
+    p.wall_promote_max_d_center_m = 2.2f;
+    p.in_path_half_width_m = 1.8f;
+    p.adjacent_lane_half_width_m = 4.2f;
     return p;
 }
 

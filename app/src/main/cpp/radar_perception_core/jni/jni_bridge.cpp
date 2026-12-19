@@ -16,7 +16,7 @@
 
 namespace {
 
-constexpr int32_t kTrackStrideFloats = 14;
+constexpr int32_t kTrackStrideFloats = 18;
 constexpr int32_t kStructStrideFloats = 10;
 constexpr int32_t kCellStrideFloats = 4;   // (x_m, y_m, class_id, occ_prob)
 constexpr int32_t kMetaLen = 15;
@@ -269,6 +269,10 @@ Java_com_bajajauto_roadsense_perception_RadarPerceptionNative_nativeProcessFrame
             dst[11] = static_cast<float>(t.num_points);
             dst[12] = t.excess_snr_mean;
             dst[13] = static_cast<float>(t.class_hint);
+            dst[14] = t.z;
+            dst[15] = static_cast<float>(t.semantic_source);
+            dst[16] = static_cast<float>(t.adas_zone);
+            dst[17] = static_cast<float>(t.class_confidence_pct);
         }
         env->SetFloatArrayRegion(out_tracks_flat, 0, n_tr * kTrackStrideFloats, packed_tr);
     }

@@ -532,13 +532,14 @@ void GtrackDynamicTracker::update(
                         on_boundary = (road_corridor->zone_grid[b_iy * RPC_GRID_NX + b_ix] == RPC_ZONE_ROAD_BOUNDARY);
                     }
                 }
-                const int32_t min_hits_conf = (sidelobe_suspect || rate_err > 1.35 || on_boundary) ? 6 : 4;
+                const int32_t min_hits_conf = on_boundary ? 8 : ((sidelobe_suspect || rate_err > 1.35) ? 6 : 4);
+                const double disp_req = on_boundary ? 1.80 : 0.60;
                 const bool hits_ok = (slot->hits >= min_hits_conf) ||
                                      (!sidelobe_suspect && !on_boundary && rate_err <= 1.35 &&
                                       slot->hits >= 3 && slot->max_world_disp_m >= 1.0);
                 const bool lat_ok = (std::fabs(vx_w) <= 2.2) ||
                                     (slot->hits >= 5 && std::fabs(vx_w) <= 6.5 && slot->dop_cons_dur_s >= 0.25);
-                if (hits_ok && lat_ok && p_exist >= 0.74 && slot->max_world_disp_m >= 0.60 && dop_consistent) {
+                if (hits_ok && lat_ok && p_exist >= 0.74 && slot->max_world_disp_m >= disp_req && dop_consistent) {
                     slot->state = RPC_TRACK_STATE_CONFIRMED;
                 }
             } else if (slot->state == RPC_TRACK_STATE_COASTED) {
@@ -796,7 +797,7 @@ void GtrackDynamicTracker::update(
             occ_log_odds, occ_hits, occ_cell_class
         );
         if (ov == 2) {
-            if (w_spd < 2.2 || (s.hits <= 5 && w_spd < 3.5) || s.is_promoted_crossing ||
+            if (w_spd < 2.2 || (s.hits <= 6 && w_spd < 5.5) || s.is_promoted_crossing ||
                 (s.age >= 6 && s.max_world_disp_m < 1.5)) {
                 s.active = false;
             }

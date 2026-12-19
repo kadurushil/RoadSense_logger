@@ -383,8 +383,6 @@ void StaticOccupancyGrid::update(
             continue;
         }
 
-        if (max_lo < 2.6) continue;
-
         const int b_idx = clamp_i(rint_to_int(cy_m) - 1, 0, RPC_N_Y_BINS - 1);
         const double xc_here = static_cast<double>(out_corridor.x_center_m[b_idx]);
         double min_d_c = std::numeric_limits<double>::infinity();
@@ -393,8 +391,10 @@ void StaticOccupancyGrid::update(
             const double d = std::fabs(grid_cell_center_x(ix) - xc_here);
             if (d < min_d_c) min_d_c = d;
         }
+        const bool in_path = (min_d_c <= SceneStructureAnalyzer::kHardInnerGateM);
+        if (max_lo < (in_path ? 2.0 : 2.6)) continue;
 
-        if (min_d_c > SceneStructureAnalyzer::kHardInnerGateM) {
+        if (!in_path) {
             const int c_iy = clamp_i(world_to_iy(cy_m), 0, RPC_GRID_NY - 1);
             const int c_ix = clamp_i(world_to_ix(cx_m), 0, RPC_GRID_NX - 1);
             const uint8_t z_here = out_corridor.zone_grid[c_iy * RPC_GRID_NX + c_ix];
@@ -410,7 +410,7 @@ void StaticOccupancyGrid::update(
             }
         }
 
-        if (sz == 1 && mean_ex_snr < -1.5) {
+        if (!in_path && sz == 1 && mean_ex_snr < -1.5) {
             cell_class_[cells[0]] = RPC_CLUTTER_NOISE;
             continue;
         }

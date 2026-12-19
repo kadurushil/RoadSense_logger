@@ -6,6 +6,7 @@
 #include "physics/physics_preprocessor.hpp"
 #include "profile/sensor_profile.hpp"
 #include "scene/road_corridor.hpp"
+#include "scene/track_promoter.hpp"
 #include "tracking/gtrack_manager.hpp"
 
 namespace rpc {
@@ -40,6 +41,7 @@ private:
     PointPhysicsPreprocessor preprocessor_;
     StaticOccupancyGrid occupancy_grid_;
     GtrackDynamicTracker dynamic_tracker_;
+    TrackPromoter track_promoter_;
 
     // Pre-allocated per-frame scratch buffers
     float zr_up_[RPC_MAX_POINTS];

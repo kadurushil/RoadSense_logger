@@ -14,6 +14,7 @@ set(RPC_CORE_SOURCES
     src/scene/connected_components.cpp
     src/scene/structure_classifier.cpp
     src/scene/road_corridor.cpp
+    src/scene/track_promoter.cpp
     src/grid/occupancy_grid.cpp
     src/tracking/polar_dbscan.cpp
     src/tracking/imm_ekf.cpp

@@ -57,6 +57,7 @@ extern "C" {
 /* Track ID namespaces */
 #define RPC_DYNAMIC_TID_START     1
 #define RPC_STATIC_TID_START      10001
+#define RPC_PROMOTED_TID_START    20001
 
 /* Ego-motion source tiers */
 #define RPC_EGO_TIER_CAN_GYRO     0
@@ -69,6 +70,20 @@ extern "C" {
 #define RPC_CLASS_VEHICLE         1
 #define RPC_CLASS_VRU             2
 #define RPC_CLASS_STATIC_OBSTACLE 3
+#define RPC_CLASS_PARKED_VEHICLE  4
+#define RPC_CLASS_STATIC_HAZARD   5
+#define RPC_CLASS_POLE            6
+#define RPC_CLASS_WALL_BARRIER    7
+
+/* Semantic origin of track output (Plan #136) */
+#define RPC_SEMANTIC_SOURCE_DYNAMIC_EKF    0
+#define RPC_SEMANTIC_SOURCE_DOGMA_STATIC   1
+#define RPC_SEMANTIC_SOURCE_SCENE_PROMOTED 2
+
+/* Curved ego-trajectory ADAS relevance zones (Plan #136) */
+#define RPC_ADAS_ZONE_IN_PATH       0
+#define RPC_ADAS_ZONE_ADJACENT_LANE 1
+#define RPC_ADAS_ZONE_OUTER_CONTEXT 2
 
 /* Scene structure labels */
 #define RPC_STRUCT_BUILDING       0
@@ -129,6 +144,13 @@ typedef struct RpcProfile {
     float phone_yaw_sign;
     float bpm_unambiguous_vel_mps;
     float z_sign;
+
+    /* Stage 2D: Semantic Static Promotion & ADAS Object Gate (Plan #136) */
+    int32_t enable_semantic_promotion;
+    float pole_promote_max_d_center_m;
+    float wall_promote_max_d_center_m;
+    float in_path_half_width_m;
+    float adjacent_lane_half_width_m;
 } RpcProfile;
 
 /**
@@ -184,6 +206,10 @@ typedef struct RpcTrackOutput {
     int32_t age_frames;
     int32_t hits;
     int32_t misses;
+    float z;
+    int32_t semantic_source;
+    int32_t adas_zone;
+    int32_t class_confidence_pct;
 } RpcTrackOutput;
 
 /**

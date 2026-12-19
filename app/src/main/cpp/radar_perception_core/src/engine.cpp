@@ -19,6 +19,7 @@ void RadarPerceptionEngine::reset() {
     ego_estimator_.reset();
     occupancy_grid_.reset();
     dynamic_tracker_.reset();
+    track_promoter_.reset();
     num_prev_dynamic_ = 0;
 }
 
@@ -171,16 +172,53 @@ int32_t RadarPerceptionEngine::process_frame(
         if (out->out_scene_zone) std::memcpy(out->out_scene_zone, annotations_.scene_zone, bbytes);
     }
 
-    int32_t out_t = 0;
-    const int32_t cap_t = (out->out_tracks != nullptr) ? out->tracks_capacity : 0;
-    for (int32_t i = 0; i < n_dynamic && out_t < cap_t; ++i) {
-        out->out_tracks[out_t++] = dynamic_tracks_[i];
-    }
-    for (int32_t i = 0; i < n_static && out_t < cap_t; ++i) {
+    // Filter static tracks and ROAD_OBJECT/HARD_GUARD structures overlapping active moving D* OBB
+    RpcTrackOutput filtered_stat[RPC_MAX_STATIC_TRACKS];
+    int32_t n_filtered_stat = 0;
+    for (int32_t i = 0; i < n_static; ++i) {
         const RpcTrackOutput& st = static_tracks_[i];
         const double st_pad = 0.65 + 0.5 * std::min(static_cast<double>(st.minor_size), 2.0);
         if (n_active_dyn == 0 || !overlaps_dyn_obb(static_cast<double>(st.x), static_cast<double>(st.y), st_pad)) {
-            out->out_tracks[out_t++] = st;
+            filtered_stat[n_filtered_stat++] = st;
+        }
+    }
+    if (n_active_dyn > 0 && corridor_.num_structures > 0) {
+        int32_t kept_s = 0;
+        for (int32_t i = 0; i < corridor_.num_structures; ++i) {
+            const RpcSceneStructure& s = corridor_.structures[i];
+            if ((s.label == RPC_STRUCT_ROAD_OBJECT || s.label == RPC_STRUCT_HARD_GUARD) &&
+                overlaps_dyn_obb(static_cast<double>(s.cx_m), static_cast<double>(s.cy_m), 0.65)) {
+                continue;
+            }
+            corridor_.structures[kept_s++] = s;
+        }
+        corridor_.num_structures = kept_s;
+    }
+
+    int32_t out_t = 0;
+    const int32_t cap_t = (out->out_tracks != nullptr) ? out->tracks_capacity : 0;
+    if (profile_.raw().enable_semantic_promotion != 0) {
+        track_promoter_.apply(
+            profile_.raw(),
+            dynamic_tracks_,
+            n_dynamic,
+            filtered_stat,
+            n_filtered_stat,
+            &corridor_,
+            n,
+            zr_up_,
+            annotations_,
+            ego,
+            out->out_tracks,
+            cap_t,
+            out_t
+        );
+    } else {
+        for (int32_t i = 0; i < n_dynamic && out_t < cap_t; ++i) {
+            out->out_tracks[out_t++] = dynamic_tracks_[i];
+        }
+        for (int32_t i = 0; i < n_filtered_stat && out_t < cap_t; ++i) {
+            out->out_tracks[out_t++] = filtered_stat[i];
         }
     }
     out->num_tracks = out_t;
