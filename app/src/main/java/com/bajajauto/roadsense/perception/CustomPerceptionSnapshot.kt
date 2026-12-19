@@ -34,8 +34,12 @@ data class CustomPerceptionSnapshot(
     val deltaYM: Float = 0f,
     val deltaYawRad: Float = 0f,
     val ransacInlierRatio: Float = 0f,
-    /** Class hint per track aligned 1:1 with [tracks] (0=UNKNOWN, 1=VEHICLE, 2=VRU, 3=STATIC_OBSTACLE). */
-    val trackClassHints: IntArray = IntArray(0)
+    /** Class hint per track aligned 1:1 with [tracks] (0=UNK, 1=VEH, 2=VRU, 4=PARKED, 5=HAZARD, 6=POLE, 7=BARRIER). */
+    val trackClassHints: IntArray = IntArray(0),
+    val trackAdasZones: IntArray = IntArray(0),
+    val trackSemanticSources: IntArray = IntArray(0),
+    val trackZs: FloatArray = FloatArray(0),
+    val trackClassConfidences: IntArray = IntArray(0)
 ) {
     val sourceTierLabel: String
         get() = when (sourceTier) {

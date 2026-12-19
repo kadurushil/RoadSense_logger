@@ -16,7 +16,7 @@ class RadarPerceptionNative(profileFloats: FloatArray? = null) : AutoCloseable {
     companion object {
         const val MAX_POINTS = 1024
         const val MAX_TRACKS = 128
-        const val TRACK_STRIDE = 14
+        const val TRACK_STRIDE = 18
         const val MAX_STRUCTURES = 64
         const val STRUCT_STRIDE = 10
         const val MAX_OCC_CELLS = 2048
@@ -163,11 +163,19 @@ class RadarPerceptionNative(profileFloats: FloatArray? = null) : AutoCloseable {
 
         val tracks = ArrayList<RadarTrack>(numTracks)
         val classHints = IntArray(numTracks)
+        val trackZs = FloatArray(numTracks)
+        val semanticSources = IntArray(numTracks)
+        val adasZones = IntArray(numTracks)
+        val classConfs = IntArray(numTracks)
         for (i in 0 until numTracks) {
             val off = i * TRACK_STRIDE
             val major = outTracksFlat[off + 5]
             val minor = outTracksFlat[off + 6]
             classHints[i] = outTracksFlat[off + 13].roundToInt()
+            trackZs[i] = outTracksFlat[off + 14]
+            semanticSources[i] = outTracksFlat[off + 15].roundToInt()
+            adasZones[i] = outTracksFlat[off + 16].roundToInt()
+            classConfs[i] = outTracksFlat[off + 17].roundToInt().coerceIn(0, 100)
             tracks.add(
                 RadarTrack(
                     tid = outTracksFlat[off + 0].roundToInt(),
@@ -220,7 +228,11 @@ class RadarPerceptionNative(profileFloats: FloatArray? = null) : AutoCloseable {
             deltaYM = outMetaFlat[12],
             deltaYawRad = outMetaFlat[13],
             ransacInlierRatio = outMetaFlat[14],
-            trackClassHints = classHints
+            trackClassHints = classHints,
+            trackAdasZones = adasZones,
+            trackSemanticSources = semanticSources,
+            trackZs = trackZs,
+            trackClassConfidences = classConfs
         )
     }
 

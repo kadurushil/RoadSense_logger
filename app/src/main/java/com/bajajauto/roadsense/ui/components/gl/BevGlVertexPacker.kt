@@ -1347,10 +1347,16 @@ class BevGlVertexPacker(
             val x1 = cx + ux - vx; val y1 = cy + uy - vy
             val x2 = cx + ux + vx; val y2 = cy + uy + vy
             val x3 = cx - ux + vx; val y3 = cy - uy + vy
+            val outAlpha = if (label == 4) 0.78f else 0.65f
 
             if (is3D) {
                 pushTriangle3D(x0, y0, zPlane, x1, y1, zPlane, x2, y2, zPlane, r, g, b, a)
                 pushTriangle3D(x0, y0, zPlane, x2, y2, zPlane, x3, y3, zPlane, r, g, b, a)
+                val zLine = zPlane + 0.004f
+                pushLine3D(x0, y0, zLine, x1, y1, zLine, r, g, b, outAlpha)
+                pushLine3D(x1, y1, zLine, x2, y2, zLine, r, g, b, outAlpha)
+                pushLine3D(x2, y2, zLine, x3, y3, zLine, r, g, b, outAlpha)
+                pushLine3D(x3, y3, zLine, x0, y0, zLine, r, g, b, outAlpha)
             } else {
                 val sx0 = originX + x0 * scale; val sy0 = originY - y0 * scale
                 val sx1 = originX + x1 * scale; val sy1 = originY - y1 * scale
@@ -1358,6 +1364,10 @@ class BevGlVertexPacker(
                 val sx3 = originX + x3 * scale; val sy3 = originY - y3 * scale
                 pushTriangle2D(sx0, sy0, sx1, sy1, sx2, sy2, r, g, b, a)
                 pushTriangle2D(sx0, sy0, sx2, sy2, sx3, sy3, r, g, b, a)
+                pushLine3D(sx0, sy0, 0f, sx1, sy1, 0f, r, g, b, outAlpha)
+                pushLine3D(sx1, sy1, 0f, sx2, sy2, 0f, r, g, b, outAlpha)
+                pushLine3D(sx2, sy2, 0f, sx3, sy3, 0f, r, g, b, outAlpha)
+                pushLine3D(sx3, sy3, 0f, sx0, sy0, 0f, r, g, b, outAlpha)
             }
         }
     }
@@ -1381,11 +1391,19 @@ class BevGlVertexPacker(
 
             val halfW = maxOf(6f, (t.minorSize * 0.5f) * scale)
             val halfL = maxOf(7f, (t.majorSize * 0.5f) * scale)
-            val r: Float; val g: Float; val b: Float
-            if (t.isStationary) {
-                r = 1.0f; g = 0.70f; b = 0.0f
-            } else {
-                r = 0.0f; g = 0.90f; b = 1.0f
+            val clsHint = if (i < snap.trackClassHints.size) snap.trackClassHints[i] else if (t.isStationary) 3 else 1
+            val r: Float; val g: Float; val b: Float; val pfx: Char; val clsTag: String
+            when (clsHint) {
+                6 -> { r = 1.00f; g = 0.90f; b = 0.12f; pfx = if (t.tid >= 20001) 'P' else 'S'; clsTag = "POLE" }
+                7 -> { r = 0.95f; g = 0.18f; b = 0.26f; pfx = if (t.tid >= 20001) 'W' else 'S'; clsTag = "BARR" }
+                4 -> { r = 1.00f; g = 0.45f; b = 0.08f; pfx = 'S'; clsTag = "PRK" }
+                2 -> { r = 1.00f; g = 0.25f; b = 0.75f; pfx = 'D'; clsTag = "VRU" }
+                3, 5 -> { r = 1.00f; g = 0.72f; b = 0.08f; pfx = 'S'; clsTag = "HAZ" }
+                else -> if (t.isStationary) {
+                    r = 1.00f; g = 0.72f; b = 0.08f; pfx = 'S'; clsTag = "HAZ"
+                } else {
+                    r = 0.00f; g = 0.90f; b = 1.00f; pfx = 'D'; clsTag = "VEH"
+                }
             }
             val a = if (t.isConfirmedOrCoasted) 0.95f else 0.45f
             val xL = tx - halfW; val xR = tx + halfW
@@ -1404,7 +1422,7 @@ class BevGlVertexPacker(
             }
 
             labelSb.setLength(0)
-            labelSb.append(if (t.isStationary) 'S' else 'D').append(t.tid)
+            labelSb.append(pfx).append(t.tid).append(' ').append(clsTag)
             pushCenteredText(
                 text = labelSb,
                 centerX = tx,
@@ -1433,14 +1451,21 @@ class BevGlVertexPacker(
 
             val halfW = (t.minorSize * 0.5f).coerceIn(0.4f, 3.0f)
             val halfL = (t.majorSize * 0.5f).coerceIn(0.45f, 7.0f)
-            val boxH = if (t.isStationary) 1.35f else 1.65f
-            val yawRad = (-t.orientationDeg * (Math.PI / 180.0)).toFloat()
-            val r: Float; val g: Float; val b: Float
-            if (t.isStationary) {
-                r = 1.0f; g = 0.70f; b = 0.0f
-            } else {
-                r = 0.0f; g = 0.90f; b = 1.0f
+            val clsHint = if (i < snap.trackClassHints.size) snap.trackClassHints[i] else if (t.isStationary) 3 else 1
+            val r: Float; val g: Float; val b: Float; val pfx: Char; val clsTag: String; val boxH: Float
+            when (clsHint) {
+                6 -> { r = 1.00f; g = 0.90f; b = 0.12f; pfx = if (t.tid >= 20001) 'P' else 'S'; clsTag = "POLE"; boxH = 2.60f }
+                7 -> { r = 0.95f; g = 0.18f; b = 0.26f; pfx = if (t.tid >= 20001) 'W' else 'S'; clsTag = "BARR"; boxH = 1.80f }
+                4 -> { r = 1.00f; g = 0.45f; b = 0.08f; pfx = 'S'; clsTag = "PRK"; boxH = 1.50f }
+                2 -> { r = 1.00f; g = 0.25f; b = 0.75f; pfx = 'D'; clsTag = "VRU"; boxH = 1.65f }
+                3, 5 -> { r = 1.00f; g = 0.72f; b = 0.08f; pfx = 'S'; clsTag = "HAZ"; boxH = 1.25f }
+                else -> if (t.isStationary) {
+                    r = 1.00f; g = 0.72f; b = 0.08f; pfx = 'S'; clsTag = "HAZ"; boxH = 1.25f
+                } else {
+                    r = 0.00f; g = 0.90f; b = 1.00f; pfx = 'D'; clsTag = "VEH"; boxH = 1.65f
+                }
             }
+            val yawRad = (-t.orientationDeg * (Math.PI / 180.0)).toFloat()
             val a = if (t.isConfirmedOrCoasted) 0.95f else 0.45f
 
             pushFilledFootprint3D(t.x, t.y, 0.05f, halfW, halfL, yawRad, r, g, b, a * 0.28f)
@@ -1457,7 +1482,7 @@ class BevGlVertexPacker(
 
             if (BevCameraController.projectWorldToScreen(t.x, t.y, boxH + 0.45f, mvp3d16, widthPx, heightPx, projXY)) {
                 labelSb.setLength(0)
-                labelSb.append(if (t.isStationary) 'S' else 'D').append(t.tid)
+                labelSb.append(pfx).append(t.tid).append(' ').append(clsTag)
                 pushCenteredText(
                     text = labelSb,
                     centerX = projXY[0],
