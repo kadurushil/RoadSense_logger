@@ -1,6 +1,7 @@
 # DOGMa Scene Classifier — Training, Calibration & Fine-Tuning Guide
 
 > **Location:** `intel/Classifier_Training/01_DOGMa_Scene_Classifier_Training_and_Calibration_Guide.md`  
+> **Navigation Hub:** [`00_CUSTOM_RADAR_PERCEPTION_MASTER_MIND_MAP.md`](00_CUSTOM_RADAR_PERCEPTION_MASTER_MIND_MAP.md)  
 > **Parent Roadmap:** [`130_plan_radar_characterization_and_custom_perception_tracker.md`](../Implementations/07_PERCEPTION_AND_VALIDATION/130_plan_radar_characterization_and_custom_perception_tracker.md) & Plan `#132C`  
 > **Active Manifest:** [`reports/phase2_benchmarks/scenario_manifest_20261216_165154.json`](../../reports/phase2_benchmarks/scenario_manifest_20261216_165154.json)  
 > **Last Updated:** 2026-12-17  

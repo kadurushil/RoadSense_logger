@@ -1,6 +1,7 @@
 # Radar Sensor Characterization & Classifier Training — Technical Deep-Dive
 
 > **Document Purpose:** Complete engineering guide explaining **how** the RoadSense radar physics profile (`radar_sensor_profile.json`) was empirically learned from real field data, how each parameter drives the custom tracker and multipath/clutter classifiers, and how to defend these numbers in a team review.  
+> **Navigation Hub:** [`00_CUSTOM_RADAR_PERCEPTION_MASTER_MIND_MAP.md`](00_CUSTOM_RADAR_PERCEPTION_MASTER_MIND_MAP.md)  
 > **Companion Documents:**  
 > - Runtime Tracker Architecture: [`Dual_Path_DOGMa_Tracker_Architecture_Deep_Dive.md`](Dual_Path_DOGMa_Tracker_Architecture_Deep_Dive.md)  
 > - Scene Analyzer Training & Pitch Guide: [`03_Scene_Analyzer_Classifier_Training_and_Presentation_Guide.md`](03_Scene_Analyzer_Classifier_Training_and_Presentation_Guide.md)  

@@ -1,6 +1,7 @@
 # RoadSense Dual-Path Radar Perception & DOGMa Architecture — Technical Study Guide
 
 > **Document Purpose:** End-to-end technical reference explaining how the RoadSense custom radar tracker works, how static and dynamic objects are separated using the Dynamic Occupancy Grid Map (DOGMa) + GTRACK IMM-EKF dual-path architecture, and how `TrackPromotionGate` turns raw radar detections into an ADAS-ready perception contract.  
+> **Navigation Hub:** [`00_CUSTOM_RADAR_PERCEPTION_MASTER_MIND_MAP.md`](00_CUSTOM_RADAR_PERCEPTION_MASTER_MIND_MAP.md)  
 > **Codebase Scope:**  
 > - **Python Reference:** `tools/radar_perception_core/`  
 > - **Shared C++17 Core:** `app/src/main/cpp/radar_perception_core/`  

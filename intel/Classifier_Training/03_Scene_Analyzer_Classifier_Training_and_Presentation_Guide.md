@@ -1,6 +1,7 @@
 # Scene Analyzer Classifier & Tracker Upgrade — Calibration & Team Presentation Guide
 
 > **Document Purpose:** Presentation-ready deep-dive explaining how the DOGMa `SceneStructureAnalyzer` and Stage 2D `TrackPromotionGate` were trained/calibrated, every exact threshold in `scene_structure_profile.json`, measured before/after field results, and the executive case for replacing the legacy onboard tracker.  
+> **Navigation Hub:** [`00_CUSTOM_RADAR_PERCEPTION_MASTER_MIND_MAP.md`](00_CUSTOM_RADAR_PERCEPTION_MASTER_MIND_MAP.md)  
 > **Companion Documents:**  
 > - Runtime Architecture: [`Dual_Path_DOGMa_Tracker_Architecture_Deep_Dive.md`](Dual_Path_DOGMa_Tracker_Architecture_Deep_Dive.md)  
 > - Radar Physics Characterization: [`02_Radar_Sensor_Characterization_and_Classifier_Training_Deep_Dive.md`](02_Radar_Sensor_Characterization_and_Classifier_Training_Deep_Dive.md)  

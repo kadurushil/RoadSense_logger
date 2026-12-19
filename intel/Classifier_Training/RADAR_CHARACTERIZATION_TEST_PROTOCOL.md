@@ -1,6 +1,7 @@
 # TI AWR1843BOOST Radar Point-Cloud Characterization Protocol (Plan #131)
 
-> **Purpose:** Standard, reproducible experimental protocol to empirically measure how our TI AWR1843BOOST (Custom MRR 3.125 Mbps) DSP observes real-world targets, clutter, multipath, and ego-motion—before locking parameters for our standalone custom perception tracker (`Phase 2`) and Android real-time engine (`Phase 3`).
+> **Purpose:** Standard, reproducible experimental protocol to empirically measure how our TI AWR1843BOOST (Custom MRR 3.125 Mbps) DSP observes real-world targets, clutter, multipath, and ego-motion—before locking parameters for our standalone custom perception tracker (`Phase 2`) and Android real-time engine (`Phase 3`).  
+> **Navigation Hub:** [`00_CUSTOM_RADAR_PERCEPTION_MASTER_MIND_MAP.md`](00_CUSTOM_RADAR_PERCEPTION_MASTER_MIND_MAP.md)
 
 ---
 
