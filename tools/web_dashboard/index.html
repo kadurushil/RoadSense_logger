@@ -753,6 +753,11 @@
 
         <div class="action-row">
           <button class="btn-primary" onclick="runSyncPipeline()">▶ Run Pipeline</button>
+          <button class="btn-secondary" id="pullSelectedBtn" style="border-color: rgba(16, 185, 129, 0.5); color: #6ee7b7;"
+            onclick="pullSelectedSessions()"
+            title="Pull & process only the checked sessions in the Device Sessions checklist">
+            ☑️ Pull Selected
+          </button>
           <button class="btn-secondary" style="border-color: rgba(6, 182, 212, 0.5); color: #67e8f9;"
             onclick="pullAllNewSessions()"
             title="Pull & process only new sessions not in logs/, D:\Work\Android_logs, or sync history">
@@ -2308,6 +2313,7 @@
         cb.onchange = () => {
           document.getElementById('syncSessionScope').value = 'custom';
           onSyncScopeChanged();
+          updatePullSelectedLabel();
         };
 
         const nameSpan = document.createElement('span');
@@ -2340,6 +2346,14 @@
         row.appendChild(badge);
         box.appendChild(row);
       });
+      updatePullSelectedLabel();
+    }
+
+    function updatePullSelectedLabel() {
+      const btn = document.getElementById('pullSelectedBtn');
+      if (!btn) return;
+      const cnt = document.querySelectorAll('.device-session-cb:checked').length;
+      btn.innerText = cnt > 0 ? `☑️ Pull Selected (${cnt})` : '☑️ Pull Selected';
     }
 
     function selectDeviceChecklistPreset(kind) {
@@ -2352,6 +2366,7 @@
       });
       document.getElementById('syncSessionScope').value = 'custom';
       onSyncScopeChanged();
+      updatePullSelectedLabel();
     }
 
     async function refreshDeviceSessions() {
@@ -2399,6 +2414,18 @@
     function pullAllNewSessions() {
       document.getElementById('syncSessionScope').value = 'new_only';
       onSyncScopeChanged();
+      runSyncPipeline();
+    }
+
+    function pullSelectedSessions() {
+      const scopeEl = document.getElementById('syncSessionScope');
+      if (scopeEl) scopeEl.value = 'custom';
+      onSyncScopeChanged();
+      const checked = Array.from(document.querySelectorAll('.device-session-cb:checked'));
+      if (checked.length === 0) {
+        alert('Check the sessions you want in the Device Sessions list above (click Refresh Device first if empty), then click Pull Selected.');
+        return;
+      }
       runSyncPipeline();
     }
 
