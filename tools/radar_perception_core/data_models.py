@@ -55,6 +55,17 @@ TRACK_STATE_DEAD = 5
 # Track ID namespaces
 DYNAMIC_TID_START = 1
 STATIC_TID_START = 10001
+PROMOTED_TID_START = 20001
+
+# Semantic origin of TrackOutput (Plan #136)
+SEMANTIC_SOURCE_DYNAMIC_EKF = 0
+SEMANTIC_SOURCE_DOGMA_STATIC = 1
+SEMANTIC_SOURCE_SCENE_PROMOTED = 2
+
+# Curved ego-trajectory ADAS relevance zones (Plan #136)
+ADAS_ZONE_IN_PATH = 0        # |d_lat| <= 1.8 m (direct FCW/AEB corridor)
+ADAS_ZONE_ADJACENT_LANE = 1  # 1.8 m < |d_lat| <= 4.2 m (cut-in / shoulder / pole zone)
+ADAS_ZONE_OUTER_CONTEXT = 2  # > 4.2 m (informational context)
 
 
 @dataclass(frozen=True)
@@ -124,11 +135,15 @@ class TrackOutput:
     confidence_pct: int     # [0..100]
     num_points: int
     excess_snr_mean: float
-    class_hint: str         # "VEHICLE" | "VRU" | "STATIC_OBSTACLE" | "UNKNOWN"
+    class_hint: str         # "VEHICLE" | "VRU" | "PARKED_VEHICLE" | "STATIC_HAZARD" | "POLE" | "WALL_BARRIER" | "UNKNOWN"
     age_frames: int
     hits: int
     misses: int
     point_indices: Tuple[int, ...] = ()
+    z: float = 0.0
+    semantic_source: int = SEMANTIC_SOURCE_DYNAMIC_EKF
+    adas_zone: int = ADAS_ZONE_OUTER_CONTEXT
+    class_confidence_pct: int = 0
 
     @property
     def is_confirmed_or_coasted(self) -> bool:

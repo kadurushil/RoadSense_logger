@@ -733,12 +733,13 @@ class GtrackDynamicTracker:
                         b_iy = int(math.floor((meas_y - 0.0) / 0.5))
                         if 0 <= b_iy < road_corridor.zone_grid.shape[0] and 0 <= b_ix < road_corridor.zone_grid.shape[1]:
                             on_boundary = int(road_corridor.zone_grid[b_iy, b_ix]) == ZONE_ROAD_BOUNDARY
-                    min_hits_conf = 6 if (sidelobe_suspect or rate_err > 1.35 or on_boundary) else 4
+                    min_hits_conf = 8 if on_boundary else (6 if (sidelobe_suspect or rate_err > 1.35) else 4)
+                    disp_req = 1.80 if on_boundary else 0.60
                     hits_ok = (slot.hits >= min_hits_conf) or (
                         not sidelobe_suspect and not on_boundary and rate_err <= 1.35 and slot.hits >= 3 and slot.max_world_disp_m >= 1.0
                     )
                     lat_ok = (abs(vx_w) <= 2.2) or (slot.hits >= 5 and abs(vx_w) <= 6.5 and slot.dop_cons_dur_s >= 0.25)
-                    if hits_ok and lat_ok and p_exist >= 0.74 and slot.max_world_disp_m >= 0.60 and dop_consistent:
+                    if hits_ok and lat_ok and p_exist >= 0.74 and slot.max_world_disp_m >= disp_req and dop_consistent:
                         slot.state = TRACK_STATE_CONFIRMED
                 elif slot.state == TRACK_STATE_COASTED:
                     slot.state = TRACK_STATE_CONFIRMED
@@ -954,7 +955,7 @@ class GtrackDynamicTracker:
             if ov == 2:
                 if (
                     w_spd < 2.2
-                    or (s.hits <= 5 and w_spd < 3.5)
+                    or (s.hits <= 6 and w_spd < 5.5)
                     or s.is_promoted_crossing
                     or (s.age >= 6 and s.max_world_disp_m < 1.5)
                 ):

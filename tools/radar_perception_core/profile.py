@@ -87,6 +87,13 @@ class RadarSensorProfile:
     # -1.0 flips raw DSP Z into canonical upward-positive Z-up (+m above radar mount).
     z_sign: float = -1.0
 
+    # Stage 2D: Semantic Static Promotion & ADAS Object Gate (Plan #136)
+    enable_semantic_promotion: bool = True
+    pole_promote_max_d_center_m: float = 3.5
+    wall_promote_max_d_center_m: float = 2.2
+    in_path_half_width_m: float = 1.8
+    adjacent_lane_half_width_m: float = 4.2
+
     @classmethod
     def from_json(cls, path: str) -> "RadarSensorProfile":
         with open(path, "r", encoding="utf-8") as f:

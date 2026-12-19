@@ -444,13 +444,33 @@ def _build_custom_tracks_scene_update(res: PerceptionFrameResult, utc_ns: int):
         cube.pose.orientation.w = math.cos(0.5 * yaw_flu)
         cube.size.x = max(0.8, float(t.major_size))
         cube.size.y = max(0.7, float(t.minor_size))
-        cube.size.z = 1.4 if not t.is_stationary else 1.2
-        if t.is_stationary:
-            # Amber for world-locked Static Obstacles
+        if t.class_hint == "POLE":
+            cube.size.z = 2.6
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 1.0, 0.90, 0.12, 0.82
+            prefix = "P" if t.tid >= 20001 else "S"
+        elif t.class_hint == "WALL_BARRIER":
+            cube.size.z = 1.8
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.95, 0.18, 0.26, 0.72
+            prefix = "W" if t.tid >= 20001 else "S"
+        elif t.class_hint == "PARKED_VEHICLE":
+            cube.size.z = 1.5
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 1.0, 0.45, 0.08, 0.75
+            prefix = "S"
+        elif t.is_stationary:
+            # Amber for world-locked Static Hazards
+            cube.size.z = 1.2
             cube.color.r, cube.color.g, cube.color.b, cube.color.a = 1.0, 0.72, 0.08, 0.65
+            prefix = "S"
+        elif t.class_hint == "VRU":
+            # Magenta for Vulnerable Road Users (pedestrians / cyclists)
+            cube.size.z = 1.6
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 1.0, 0.25, 0.75, 0.80
+            prefix = "D"
         else:
-            # Bright Cyan for Dynamic GTRACK tracks
+            # Bright Cyan for Dynamic GTRACK vehicles / moving tracks
+            cube.size.z = 1.4
             cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.0, 0.90, 1.0, 0.72
+            prefix = "D"
 
         txt = ent.texts.add()
         txt.pose.position.x = x_flu
@@ -460,8 +480,8 @@ def _build_custom_tracks_scene_update(res: PerceptionFrameResult, utc_ns: int):
         txt.font_size = 0.55
         txt.scale_invariant = False
         spd = math.hypot(t.vx, t.vy)
-        prefix = "S" if t.is_stationary else "D"
-        txt.text = f"{prefix}{t.tid} {spd:.1f}m/s ({t.confidence_pct}%)"
+        zone_tag = " [PATH]" if t.adas_zone == 0 else (" [ADJ]" if t.adas_zone == 1 else "")
+        txt.text = f"{prefix}{t.tid} {t.class_hint}{zone_tag} {spd:.1f}m/s ({t.confidence_pct}%)"
         txt.color.r, txt.color.g, txt.color.b, txt.color.a = 1.0, 1.0, 1.0, 0.95
 
     return su
@@ -958,6 +978,14 @@ def export_dual_tracker_mcap(
 
     n_align = min(len(radar_ts), len(results))
 
+    _custom_topics = {
+        "/radar/custom_tracks",
+        "/radar/custom_point_ownership",
+        "/radar/custom_occupancy_grid",
+        "/radar/road_corridor",
+        "/radar/sceneanalyzer",
+    }
+
     # --- Fast-Path: Zero-Copy Source Chunk Passthrough ---
     with open(source_mcap_path, "rb") as fin:
         data_end_off = _detect_data_end_offset(fin)
@@ -965,8 +993,12 @@ def export_dual_tracker_mcap(
         reader = make_reader(fin)
         summary = reader.get_summary()
 
+        has_existing_custom = (
+            summary is not None and any(ch.topic in _custom_topics for ch in summary.channels.values())
+        )
         can_fast_append = (
-            data_end_off is not None
+            not has_existing_custom
+            and data_end_off is not None
             and summary is not None
             and summary.statistics is not None
             and len(summary.chunk_indexes) > 0
@@ -1072,6 +1104,8 @@ def export_dual_tracker_mcap(
         for old_sid, sc in summary.schemas.items():
             schema_id_map[old_sid] = writer.register_schema(sc.name, sc.encoding, sc.data)
         for old_cid, ch in summary.channels.items():
+            if ch.topic in _custom_topics:
+                continue
             channel_id_map[old_cid] = writer.register_channel(
                 topic=ch.topic,
                 message_encoding=ch.message_encoding,
@@ -1136,6 +1170,8 @@ def export_dual_tracker_mcap(
             while inj_i < n_align and radar_ts[inj_i] <= msg.log_time:
                 _emit_frame(inj_i)
                 inj_i += 1
+            if ch.id not in channel_id_map:
+                continue
             writer.add_message(
                 channel_id_map[ch.id],
                 log_time=msg.log_time,

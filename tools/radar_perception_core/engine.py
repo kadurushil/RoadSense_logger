@@ -18,6 +18,7 @@ from .gtrack_dynamic_tracker import GtrackDynamicTracker
 from .occupancy_grid import StaticOccupancyGrid
 from .physics_preprocessor import PointPhysicsPreprocessor
 from .profile import RadarSensorProfile
+from .track_promoter import TrackPromotionGate
 from .data_models import EgoHint, PerceptionFrameResult, TRACK_STATE_CONFIRMED, TrackOutput
 
 
@@ -33,12 +34,14 @@ class RadarPerceptionEngine:
         self.preprocessor = PointPhysicsPreprocessor(self.profile)
         self.occupancy_grid = StaticOccupancyGrid(self.profile)
         self.dynamic_tracker = GtrackDynamicTracker(self.profile)
+        self.track_promoter = TrackPromotionGate(self.profile)
         self._prev_dyn_tracks: List[TrackOutput] = []
 
     def reset(self) -> None:
         self.ego_estimator.reset()
         self.occupancy_grid.reset()
         self.dynamic_tracker.reset()
+        self.track_promoter.reset()
         self._prev_dyn_tracks.clear()
 
     def process_frame(
@@ -176,7 +179,17 @@ class RadarPerceptionEngine:
                     if s.label not in ("ROAD_OBJECT", "HARD_GUARD") or not _overlaps_dyn_obb(s.cx_m, s.cy_m, 0.65)
                 ]
 
-        all_tracks = dynamic_tracks + static_tracks
+        if self.profile.enable_semantic_promotion:
+            all_tracks = self.track_promoter.apply(
+                dynamic_tracks=dynamic_tracks,
+                static_tracks=static_tracks,
+                road_corridor=road_corridor,
+                zr_up=zr_up,
+                annotations=annotations,
+                ego=ego,
+            )
+        else:
+            all_tracks = dynamic_tracks + static_tracks
 
         # Stage 2C: Refine 20 Hz Drivable Free-Space Corridor Length & Shoulder Carving
         if road_corridor is not None:

@@ -50,6 +50,10 @@ _CLASS_NAMES = {
     1: "VEHICLE",
     2: "VRU",
     3: "STATIC_OBSTACLE",
+    4: "PARKED_VEHICLE",
+    5: "STATIC_HAZARD",
+    6: "POLE",
+    7: "WALL_BARRIER",
 }
 
 _STRUCT_LABELS = {
@@ -99,6 +103,11 @@ class _RpcProfileC(ctypes.Structure):
         ("phone_yaw_sign", ctypes.c_float),
         ("bpm_unambiguous_vel_mps", ctypes.c_float),
         ("z_sign", ctypes.c_float),
+        ("enable_semantic_promotion", ctypes.c_int32),
+        ("pole_promote_max_d_center_m", ctypes.c_float),
+        ("wall_promote_max_d_center_m", ctypes.c_float),
+        ("in_path_half_width_m", ctypes.c_float),
+        ("adjacent_lane_half_width_m", ctypes.c_float),
     ]
 
 
@@ -151,6 +160,10 @@ class _RpcTrackOutputC(ctypes.Structure):
         ("age_frames", ctypes.c_int32),
         ("hits", ctypes.c_int32),
         ("misses", ctypes.c_int32),
+        ("z", ctypes.c_float),
+        ("semantic_source", ctypes.c_int32),
+        ("adas_zone", ctypes.c_int32),
+        ("class_confidence_pct", ctypes.c_int32),
     ]
 
 
@@ -323,6 +336,11 @@ def _profile_to_c(profile: RadarSensorProfile) -> _RpcProfileC:
     c.phone_yaw_sign = float(profile.phone_yaw_sign)
     c.bpm_unambiguous_vel_mps = float(profile.bpm_unambiguous_vel_mps)
     c.z_sign = float(profile.z_sign)
+    c.enable_semantic_promotion = 1 if profile.enable_semantic_promotion else 0
+    c.pole_promote_max_d_center_m = float(profile.pole_promote_max_d_center_m)
+    c.wall_promote_max_d_center_m = float(profile.wall_promote_max_d_center_m)
+    c.in_path_half_width_m = float(profile.in_path_half_width_m)
+    c.adjacent_lane_half_width_m = float(profile.adjacent_lane_half_width_m)
     return c
 
 
@@ -521,6 +539,10 @@ class NativeRadarPerceptionEngine:
                     hits=int(tc.hits),
                     misses=int(tc.misses),
                     point_indices=(),
+                    z=float(tc.z),
+                    semantic_source=int(tc.semantic_source),
+                    adas_zone=int(tc.adas_zone),
+                    class_confidence_pct=int(tc.class_confidence_pct),
                 )
             )
 

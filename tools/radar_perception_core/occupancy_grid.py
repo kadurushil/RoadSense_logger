@@ -410,13 +410,14 @@ class StaticOccupancyGrid:
             # 1) Hard Inner Safety Gate (<= 2.2m from ego centerline): ALWAYS kept as road obstacle!
             # 2) Soft Dynamic Road-Boundary Gate: drop clusters sitting in ZONE_BEYOND_STRUCTURE
             #    (behind a confirmed solid wall/building) or beyond +-7.5m on open roads.
-            max_lo = float(np.max(ws_c))
-            if max_lo < 2.6:
-                continue
             b_idx = int(np.clip(round(cy_m) - 1, 0, len(road_corridor.x_center_m) - 1))
             xc_here = float(road_corridor.x_center_m[b_idx])
             min_d_c = float(np.min(np.abs(xs_c - xc_here)))
-            if min_d_c > self.structure_analyzer.HARD_INNER_GATE_M:
+            in_path = min_d_c <= self.structure_analyzer.HARD_INNER_GATE_M
+            max_lo = float(np.max(ws_c))
+            if max_lo < (2.0 if in_path else 2.6):
+                continue
+            if not in_path:
                 c_iy = int(np.clip(math.floor((cy_m - self.Y_MIN) / self.CELL_SIZE), 0, self.NY - 1))
                 c_ix = int(np.clip(math.floor((cx_m - self.X_MIN) / self.CELL_SIZE), 0, self.NX - 1))
                 zone_here = int(road_corridor.zone_grid[c_iy, c_ix])
@@ -432,8 +433,8 @@ class StaticOccupancyGrid:
                     ):
                         continue
 
-            # Filter isolated single-cell weak specks
-            if len(comp) == 1 and mean_ex_snr < -1.5:
+            # Filter isolated single-cell weak specks (keep in-path low-reflection bikes/cars!)
+            if (not in_path) and len(comp) == 1 and mean_ex_snr < -1.5:
                 cy_i, cx_i = comp[0]
                 self.cell_class[cy_i, cx_i] = CLUTTER_NOISE
                 continue
