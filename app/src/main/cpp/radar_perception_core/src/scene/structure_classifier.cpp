@@ -82,7 +82,7 @@ void StructureClassifier::classify(
 
     // Fraction of radial probe points strictly behind (cx_m, cy_m) that look like free space
     // (solid buildings have low behind_free_frac; isolated vehicles/corners have high free space)
-    auto behind_free_frac = [log_odds, &t](double cx_m, double cy_m) -> double {
+    auto behind_free_frac = [log_odds](double cx_m, double cy_m) -> double {
         const double r_c = std::hypot(cx_m, cy_m);
         if (r_c < 1.0) return 1.0;
         const double ux = cx_m / r_c;
