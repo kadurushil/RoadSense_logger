@@ -40,8 +40,8 @@ from tools.radar_perception_core import (
     RadarPerceptionEngine,
     RadarSensorProfile,
 )
-from tools.radar_perception_core.ego_motion import EgoMotionEstimator
-from tools.radar_perception_core.physics_preprocessor import PointPhysicsPreprocessor
+from tools.radar_perception_core.ego.ego_motion import EgoMotionEstimator
+from tools.radar_perception_core.physics.physics_preprocessor import PointPhysicsPreprocessor
 
 
 class TestRadarPerceptionCore(unittest.TestCase):
@@ -1064,6 +1064,29 @@ class TestRadarPerceptionCore(unittest.TestCase):
 
         self.assertTrue(static_car_seen, "Stationary parked car should confirm as S* static track")
         self.assertEqual(false_dyn_confirmed, 0, f"Stationary wall/car produced {false_dyn_confirmed} confirmed D* frames!")
+
+    def test_custom_tuning_override_without_mutating_default(self) -> None:
+        from tools.radar_perception_core.tuning import DEFAULT_TUNING, TrackerTuning
+
+        custom = TrackerTuning(use_json_profiles=False)
+        custom.dbscan.eps_r_m = 4.25
+        custom.gtrack.max_dynamic_tracks = 16
+        custom.ego.zupt_stop_streak = 7
+        custom.grid.decay_log_odds = 0.90
+        custom.promoter.prom_confirm_hits = 6
+
+        engine = RadarPerceptionEngine(tuning=custom)
+        self.assertEqual(engine.dynamic_tracker.dbscan_tuning.eps_r_m, 4.25)
+        self.assertEqual(len(engine.dynamic_tracker._slots), 16)
+        self.assertEqual(engine.ego_estimator.tuning.zupt_stop_streak, 7)
+        self.assertEqual(engine.occupancy_grid.tuning.decay_log_odds, 0.90)
+        self.assertEqual(engine.track_promoter.tuning.prom_confirm_hits, 6)
+        # Ensure DEFAULT_TUNING was NOT mutated
+        self.assertEqual(DEFAULT_TUNING.dbscan.eps_r_m, 2.0)
+        self.assertEqual(DEFAULT_TUNING.gtrack.max_dynamic_tracks, 64)
+        self.assertEqual(DEFAULT_TUNING.ego.zupt_stop_streak, 3)
+        self.assertEqual(DEFAULT_TUNING.grid.decay_log_odds, 0.965)
+        self.assertEqual(DEFAULT_TUNING.promoter.prom_confirm_hits, 4)
 
 
 if __name__ == "__main__":

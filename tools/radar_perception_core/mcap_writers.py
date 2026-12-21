@@ -1,14 +1,21 @@
 """
-Shared Foxglove Protobuf & JSON MCAP channel builders for Custom Radar Perception (Plan #135).
+========================================================================================
+Foxglove Protobuf & JSON MCAP Channel Builders (`mcap_writers.py`)
+========================================================================================
 
-Single source of truth used by BOTH:
-  - `tools/convert_session_to_mcap.py` (single-pass live + PC C++17 MCAP conversion)
-  - `tools/radar_perception_core/replay_benchmark.py` (standalone benchmark & overlay MCAPs)
+WHAT THIS FILE DOES:
+  Provides the single shared set of Foxglove MCAP message builders for custom perception:
+    - `/radar/custom_tracks`         (`foxglove.SceneUpdate` cubes + text labels)
+    - `/radar/custom_occupancy_grid` (`foxglove.Grid` 2D occupancy + clutter classes)
+    - `/radar/custom_point_ownership`(`foxglove.PointCloud` with track_id/clutter/zone)
+    - `/radar/scene_structures`      (`foxglove.SceneUpdate` W*/B*/F* boxes & corridors)
 
-Coordinate Convention:
-  Radar ISO (+x right, +y fwd, +z up) -> Foxglove/ROS `radar_link` (+X fwd, +Y left, +Z up):
-    fx_fwd  =  y_iso
-    fy_left = -x_iso
+HOW IT WORKS:
+  Converts Radar ISO (`+x` right, `+y` fwd, `+z` up) into Foxglove/ROS `radar_link`
+  FLU (`+X = y_iso`, `+Y = -x_iso`, `+Z = z_iso`) and uses static entity IDs (Bug #13
+  fix) so Foxglove atomically replaces 3D tracks per frame with zero ghost trails.
+  Used by both `tools/convert_session_to_mcap.py` and `replay_benchmark.py`.
+========================================================================================
 """
 
 from __future__ import annotations

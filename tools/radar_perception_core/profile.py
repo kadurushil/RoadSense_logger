@@ -1,9 +1,31 @@
 """
-Sensor calibration profile loader and O(1) physics evaluators for AWR1843BOOST (Plan #132).
+========================================================================================
+Sensor Calibration & Empirical Scene-Structure Profiles (`profile.py`)
+========================================================================================
 
-Grounded in Phase 1 empirical characterization (501,583 real frames) + live DSP firmware
-verification (`D:\\GITLAB\\Radar_MRR_3TX_BPM_HWA`, `mss_main.c:1468` Range-CFAR SNR,
-`mrr_config_chirp_design_MRR120.h` dR=0.68m, dv=0.47m/s, minSNR=14dB).
+WHAT THIS FILE DOES:
+  Defines and loads hardware-grounded physics & scene-classification profiles:
+    - `RadarSensorProfile`: AWR1843BOOST chirp/antenna noise models, empirical -3.1 dB/dec
+      Range-CFAR SNR reference, 25-bin two-way azimuth gain LUT, Z-trust Gaussian decay,
+      multipath geometric gates, DSP Z-sign (-1.0), and BPM unambiguous velocity (15.18 m/s).
+    - `SceneStructureProfile`: 6-feature physics thresholds for the 5-class DOGMa
+      `StructureClassifier` (`BUILDING`, `WALL`, `FOLIAGE_CURB`, `POLE_EXEMPT`, `ROAD_OBJECT`).
+
+HOW IT WORKS:
+  - `load_default()` loads `reports/phase1_day0_baseline/radar_sensor_profile.json` and
+    `reports/phase2_benchmarks/scene_structure_profile.json` if present on disk.
+  - Set `TrackerTuning(use_json_profiles=False)` in `tuning.py` to bypass JSON files
+    and use the in-code defaults in this file.
+
+HOW THIS DIFFERS FROM / EXCELS OVER THE OLD ONBOARD TI TLV3 TRACKER:
+  - Old tracker: assumed uniform SNR across range/azimuth and trusted raw DSP Z at all
+    ranges (even though sigma_z = 0.38 + 0.115*R becomes pure noise beyond ~12 m and
+    dss_data_path.c outputs inverted -sin(el) Z).
+  - Custom tracker: compensates Range-CFAR & azimuth roll-off in O(1), weights Z by
+    range trust, and corrects Z-axis polarity before any classification.
+
+C++ MIRROR: `app/src/main/cpp/radar_perception_core/src/profile/sensor_profile.cpp`
+========================================================================================
 """
 
 from __future__ import annotations

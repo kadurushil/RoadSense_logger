@@ -1,13 +1,26 @@
 """
-Canonical data contracts for tools/radar_perception_core (Plan #132, Phase 2).
+========================================================================================
+Canonical Data Contracts & ID Namespaces (`data_models.py`)
+========================================================================================
 
-Coordinate Frame (Single-Source Radar ISO Convention):
+WHAT THIS FILE DOES:
+  Defines the immutable/typed data contracts passed between all pipeline stages and
+  external consumers (Foxglove MCAP writers, native C++ ctypes bridge, replay benchmark):
+    - Constants: `MOTION_*`, `MULTIPATH_*`, `CLUTTER_*`, `ZONE_*`, `TRACK_STATE_*`,
+      `SEMANTIC_SOURCE_*`, `ADAS_ZONE_*`, and TID namespaces (`1..9999` Dynamic,
+      `10001+` Static DOGMa, `20001+` Promoted Scene).
+    - Dataclasses: `EgoHint`, `EgoState`, `PointAnnotations`, `TrackOutput`,
+      `OccupancyGridSnapshot`, `SceneStructureDetection`, `RoadCorridorState`,
+      and `PerceptionFrameResult`.
+
+COORDINATE FRAME (Single-Source Radar ISO Convention):
   +x : Right lateral offset (meters)
   +y : Forward longitudinal range (meters)
   +z : Upward elevation above radar plane (meters)
-  azimuth = atan2(x, y) in radians (positive = right)
-  doppler < 0 approaching, > 0 receding (m/s)
-  yaw_rate > 0 counter-clockwise (left turn) in standard ISO z-up right-handed frame
+  azimuth = atan2(x, y) rad (+ = right); doppler < 0 approaching; yaw_rate > 0 CCW left.
+
+C++ MIRROR: `app/src/main/cpp/radar_perception_core/include/rpc_types.h`
+========================================================================================
 """
 
 from __future__ import annotations

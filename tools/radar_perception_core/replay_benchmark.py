@@ -1,21 +1,19 @@
 #!/usr/bin/env python3
 """
-Head-to-Head Replay Benchmark & Non-Destructive Foxglove Dual-Tracker MCAP Exporter (Plan #132).
+========================================================================================
+Head-to-Head Replay Benchmark & Foxglove MCAP Exporter (`replay_benchmark.py`)
+========================================================================================
 
-Compares `RadarPerceptionEngine` (Custom Dual-Path Tracker) directly against Onboard TLV 3
-tracks on identical Vision-matched RoadSense drives, computing:
-  - Standstill stationary tracks/frame
-  - Vision Recall across 0-20m, 20-40m, 40-70m (overall, moving, stationary)
-  - In-FOV Unmatched False Positive Rate (%)
-  - Short-lived Track Churn (< 10 frames) & Median Track Lifespan
-  - Range / Lateral MAE vs. Vision within 35 m
-  - Python per-frame CPU latency (P50 / P95 ms)
+WHAT THIS FILE DOES:
+  Replays recorded RoadSense drives through the Custom Dual-Path Tracker (`python` or
+  `native` C++17) and benchmarks it head-to-head against Onboard TI TLV 3 tracks using
+  Vision ground truth (Recall by range, In-FOV False Positives, Churn, MAE, P50/P95 ms).
+  Optionally exports `/radar/custom_*` channels into a copy of `*_with_vision.mcap`.
 
-Optionally injects 3 Foxglove channels into a copy of `*_with_vision.mcap` without modifying
-the source file:
-  - /radar/custom_tracks          (foxglove.SceneUpdate, static entity ID -> zero ghost tracks)
-  - /radar/custom_occupancy_grid  (foxglove.Grid, 2D world-locked occupancy + clutter class)
-  - /radar/custom_point_ownership (foxglove.PointCloud, raw points with ownership/class fields)
+HOW IT DIFFERS FROM THE OLD ONBOARD TLV3 TRACKER (METRICS BENCHMARKED):
+  Measures standstill stationary clutter, 0-70 m moving & stationary Vision recall,
+  short-lived track churn (<10 frames), and median track lifespan side-by-side.
+========================================================================================
 """
 
 from __future__ import annotations

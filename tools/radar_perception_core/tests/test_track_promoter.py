@@ -20,7 +20,7 @@ from tools.radar_perception_core.data_models import (
     TrackOutput,
 )
 from tools.radar_perception_core.profile import RadarSensorProfile
-from tools.radar_perception_core.track_promoter import TrackPromotionGate
+from tools.radar_perception_core.scene.track_promoter import TrackPromotionGate
 
 
 def _make_corridor() -> RoadCorridorState:

@@ -1,11 +1,16 @@
 """
-Cross-platform Python build helper for the shared C++17 Radar Perception Core (Plan #134).
+========================================================================================
+C++17 Native Shared Library Build Helper (`build_native.py`)
+========================================================================================
 
-Uses Python (never blocked by Windows PowerShell .ps1 ExecutionPolicy) to invoke CMake +
-MinGW g++ (or system compiler) and output `tools/radar_perception_core/bin/radar_perception.dll`.
+WHAT THIS FILE DOES:
+  Cross-platform Python wrapper around CMake + MinGW g++ (never blocked by PowerShell
+  `.ps1` execution policies) that compiles `app/src/main/cpp/radar_perception_core/`
+  into `tools/radar_perception_core/bin/radar_perception.dll`.
 
-Usage:
-    conda run -n roadsense-mcap python tools/radar_perception_core/build_native.py
+USAGE:
+  `conda run -n roadsense-mcap python tools/radar_perception_core/build_native.py`
+========================================================================================
 """
 
 from __future__ import annotations

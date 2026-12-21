@@ -1,10 +1,17 @@
 """
-Fast binary reader for Android live custom-tracker sidecars (`radar/custom_perception_live.bin`,
-RCPC v1 format, Plan #135).
+========================================================================================
+Android Live Custom-Tracker Sidecar Reader (`sidecar_reader.py`)
+========================================================================================
 
-Matches the exact Big-Endian byte layout written by
-`app/src/main/java/com/bajajauto/roadsense/recording/CustomPerceptionSessionRecorder.kt`.
-Gracefully tolerates truncated EOF if the phone stopped abruptly mid-write.
+WHAT THIS FILE DOES:
+  Decodes `radar/custom_perception_live.bin` (RCPC v1 Big-Endian binary sidecar logged
+  live on the Android phone by `CustomPerceptionSessionRecorder.kt`).
+
+HOW IT WORKS:
+  Parses the 16-byte file header (`RCPC`), 68-byte per-frame headers (`FRAM`), 48-byte
+  track records, and 40-byte structure records into `LiveCustomFrame` objects for MCAP
+  injection and PC-vs-Android parity comparison, tolerating truncated EOF gracefully.
+========================================================================================
 """
 
 from __future__ import annotations

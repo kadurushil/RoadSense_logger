@@ -1,10 +1,18 @@
 """
-Zero-Manual-Point-Labeling Scene Classifier Calibration & Scorecard Tool (Plan #132C).
+========================================================================================
+Scene Classifier Threshold Calibration & Scorecard Tool (`calibrate_scene_priors.py`)
+========================================================================================
 
-Reads a region-labeled Scenario Manifest (e.g. reports/phase2_benchmarks/scenario_manifest_20261216_165154.json),
-replays each scenario window through the upgraded 5-class Python DOGMa SceneStructureAnalyzer,
-exports reports/phase2_benchmarks/scene_structure_profile.json, and runs a per-scenario Pass/Fail scorecard
-with cross-validation on session_20261209_172815.
+WHAT THIS FILE DOES:
+  Empirically calibrates and scores the 5-class DOGMa `StructureClassifier` thresholds
+  (`BUILDING`, `WALL`, `FOLIAGE_CURB`, `POLE_EXEMPT`, `ROAD_OBJECT`) against region-
+  labeled Scenario Manifests without manual point-by-point labeling.
+
+HOW IT WORKS:
+  Replays labeled scenario windows through `RadarPerceptionEngine`, exports calibrated
+  thresholds to `reports/phase2_benchmarks/scene_structure_profile.json`, and prints
+  a per-scenario Pass/Fail scorecard with cross-validation.
+========================================================================================
 """
 
 from __future__ import annotations
