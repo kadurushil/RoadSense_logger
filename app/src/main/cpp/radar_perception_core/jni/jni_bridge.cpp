@@ -1,3 +1,24 @@
+/**
+ * ========================================================================================
+ * Android JNI Bridge (`jni/jni_bridge.cpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Connects Kotlin `com.bajajauto.roadsense.perception.RadarPerceptionNative` on Android
+ *   to the C API (`include/rpc_api.h`) using zero-per-frame-allocation scratch buffers.
+ *
+ * HOW IT WORKS:
+ *   - Each engine instance owns a heap-allocated `JniEngineBox` holding the opaque
+ *     `RpcEngineHandle*` plus pre-allocated output arrays (`tracks`, `structs`, `y_bins`,
+ *     `occ_prob`, `cell_class`) so worker threads never hit Android's 1 MB stack limit.
+ *   - Unpacks float-array `RpcProfile` overrides from Kotlin via `unpack_profile_array()`,
+ *     runs `rpc_engine_process_frame()`, and copies compact strided float outputs back
+ *     into caller-provided JVM arrays (`18` floats/track, `10` floats/struct, `4` floats/cell).
+ *
+ * NOTE: Not compiled into PC `radar_perception.dll`; built only via Android NDK CMake.
+ * ========================================================================================
+ */
+
 #include <jni.h>
 #include <android/log.h>
 

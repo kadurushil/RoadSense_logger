@@ -1,10 +1,41 @@
+/**
+ * ========================================================================================
+ * Stage 1B: Non-Destructive Multipath & Ghost Tagger Impl (`src/physics/multipath_tagger.cpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Tags every radar detection with a non-destructive `multipath_flag` and `clutter_hint`
+ *   so downstream stages can suppress ghosts from track birth without deleting real
+ *   side-by-side vehicles (unlike legacy destructive reflection filters).
+ *
+ * HOW IT WORKS (6 detectors + precedence rules):
+ *   0. Bad geometry mask (near bumper / behind / extreme azimuth) + BPM TX2 phase-inversion
+ *      elevation ghost check near integer folds of `bpm_unambiguous_vel_mps`.
+ *   1. Azimuth sidelobe: same range & Doppler, dimmer by `>= sidelobe_min_dsnr_db`, wide dAz.
+ *   2. Double-bounce: ghost at `~2*R` and `~2*vr` along the same azimuth ray.
+ *   3. Trailing wake: dim bounce behind a strong close reflector.
+ *   4. Mirror-wall: dynamic reflection mirrored across a detected left/right guardrail.
+ *   5. Parallel-wall bounce: `vr ~ 0` alley bounce adjacent to a wall or static anchors.
+ *   6. Beyond-structure suppression: dynamic returns inside `RPC_ZONE_BEYOND_STRUCTURE`.
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/physics/multipath_tagger.py`
+ * TUNING:        `include/tuning_params.hpp -> kTuning.physics`
+ * ========================================================================================
+ */
+
 #include "multipath_tagger.hpp"
+#include "tuning_params.hpp"
 #include "../math/scalar_utils.hpp"
 
 #include <cmath>
 
 namespace rpc {
 
+/**
+ * Populates `out_multipath_flag[0..n-1]` and `out_clutter_hint[0..n-1]` for one frame.
+ * Precedence: sidelobe overrides BPM ghost; double-bounce/wake/mirror/parallel-wall apply
+ * only when the point is still `RPC_MULTIPATH_NONE`.
+ */
 void tag_multipath_artifacts(
     int32_t n,
     const float* xr,
@@ -27,9 +58,12 @@ void tag_multipath_artifacts(
     uint8_t* out_clutter_hint
 ) {
     const RpcProfile& p = profile.raw();
+    const PhysicsTuning& t = kTuning.physics;
     const double v_u = static_cast<double>(p.bpm_unambiguous_vel_mps);
 
-    // 0) Near-bumper / out-of-FOV noise + 3-TX BPM-MIMO elevation phase-inversion ghost filter
+    // 0) Near-bumper / out-of-FOV noise mask + 3-TX BPM-MIMO elevation phase-inversion ghost filter.
+    // When BPM disambiguation mis-unwraps by +-k*15.18 m/s, TX2 phase flips 180 deg and throws
+    // the ghost to extreme |elevation| (>= 19..27 deg).
     for (int32_t i = 0; i < n; ++i) {
         out_multipath_flag[i] = RPC_MULTIPATH_NONE;
         const double x = static_cast<double>(xr[i]);
@@ -39,7 +73,11 @@ void tag_multipath_artifacts(
         const double azd = static_cast<double>(az_deg[i]);
 
         out_clutter_hint[i] =
-            (rr < 1.35 || y < 1.0 || std::fabs(azd) > 62.0) ? RPC_CLUTTER_NOISE : RPC_CLUTTER_OBJECT;
+            (rr < t.bad_geom_min_range_m ||
+             y < t.bad_geom_min_y_m ||
+             std::fabs(azd) > t.bad_geom_max_abs_az_deg)
+                ? RPC_CLUTTER_NOISE
+                : RPC_CLUTTER_OBJECT;
 
         const double r3 = std::sqrt(x * x + y * y + z * z);
         const double ratio = clamp_d(std::fabs(z) / ((r3 > 1e-3) ? r3 : 1e-3), 0.0, 1.0);
@@ -47,14 +85,16 @@ void tag_multipath_artifacts(
 
         const double wvr = static_cast<double>(world_vr[i]);
         const double k_fold = std::nearbyint(wvr / v_u);
-        const bool near_bpm_fold = (std::fabs(k_fold) >= 1.0) && (std::fabs(wvr - k_fold * v_u) <= 3.5);
-        if ((near_bpm_fold && abs_elev_deg >= 19.0) ||
-            (abs_elev_deg >= 27.0 && (z < -5.5 || z > 6.5))) {
+        const bool near_bpm_fold = (std::fabs(k_fold) >= 1.0) &&
+                                   (std::fabs(wvr - k_fold * v_u) <= t.bpm_fold_tol_mps);
+        if ((near_bpm_fold && abs_elev_deg >= t.bpm_ghost_fold_elev_deg) ||
+            (abs_elev_deg >= t.bpm_ghost_extreme_elev_deg &&
+             (z < t.bpm_ghost_z_low_m || z > t.bpm_ghost_z_high_m))) {
             out_multipath_flag[i] = RPC_MULTIPATH_BPM_GHOST;
         }
     }
 
-    // 1..3) Pairwise Sidelobe, Double-Bounce, Trailing Wake
+    // 1..3) Pairwise O(N^2) Sidelobe, Double-Bounce, Trailing Wake (N <= 256 -> <0.15 ms)
     if (n >= 2) {
         for (int32_t j = 0; j < n; ++j) {
             const double rj = static_cast<double>(range_m[j]);
@@ -73,10 +113,10 @@ void tag_multipath_artifacts(
                 const double vi = static_cast<double>(vr[i]);
                 const double azi = static_cast<double>(az_deg[i]);
                 const double si = static_cast<double>(snr_db[i]);
-                const double dsnr = si - sj;
+                const double dsnr = si - sj;  // >0 means source i is stronger than candidate ghost j
                 const double daz = std::fabs(azi - azj);
 
-                // 1) Azimuth sidelobe
+                // 1) Azimuth sidelobe: same range & Doppler, dimmer by >= 10.5 dB, separated in angle
                 if (!is_sl &&
                     dsnr >= static_cast<double>(p.sidelobe_min_dsnr_db) &&
                     daz > static_cast<double>(p.sidelobe_min_daz_deg) &&
@@ -85,9 +125,9 @@ void tag_multipath_artifacts(
                     is_sl = true;
                 }
 
-                // 2) Double-bounce
+                // 2) Double-bounce: ghost sits at ~2*R_i and ~2*v_i along the same azimuth ray
                 if (!is_db &&
-                    ri >= 2.5 && ri <= 35.0 &&
+                    ri >= t.double_bounce_min_r_m && ri <= t.double_bounce_max_r_m &&
                     dsnr >= static_cast<double>(p.double_bounce_min_dsnr_db) &&
                     daz < static_cast<double>(p.double_bounce_max_daz_deg) &&
                     std::fabs(rj - 2.0 * ri) < static_cast<double>(p.double_bounce_dr_m) &&
@@ -95,12 +135,12 @@ void tag_multipath_artifacts(
                     is_db = true;
                 }
 
-                // 3) Trailing wake
+                // 3) Trailing wake: dim road/underbody bounce behind a strong close reflector
                 if (!is_wk && exj < 0.0 &&
-                    ri >= 3.0 &&
+                    ri >= t.wake_min_r_m &&
                     dsnr >= static_cast<double>(p.wake_min_dsnr_db) &&
                     daz < static_cast<double>(p.wake_max_daz_deg) &&
-                    std::fabs(vi - vj) < 0.55) {
+                    std::fabs(vi - vj) < t.wake_max_dvr_mps) {
                     const double r_behind = rj - ri;
                     if (r_behind >= static_cast<double>(p.wake_behind_min_m) &&
                         r_behind <= static_cast<double>(p.wake_behind_max_m)) {
@@ -119,7 +159,7 @@ void tag_multipath_artifacts(
             }
         }
 
-        // 4) Mirror-wall ghost outside detected lateral guardrail
+        // 4) Mirror-wall ghost: dynamic target mirrored outside a detected lateral guardrail
         const float wall_xs[2] = {left_guardrail_x, right_guardrail_x};
         const bool wall_is_right[2] = {false, true};
         for (int w_idx = 0; w_idx < 2; ++w_idx) {
@@ -131,7 +171,8 @@ void tag_multipath_artifacts(
                 if (out_multipath_flag[j] != RPC_MULTIPATH_NONE) continue;
                 if (motion_class[j] != RPC_MOTION_DYNAMIC) continue;
                 const double xj = static_cast<double>(xr[j]);
-                const bool beyond = is_r ? (xj > wx + 0.6) : (xj < wx - 0.6);
+                const bool beyond = is_r ? (xj > wx + t.mirror_beyond_wall_pad_m)
+                                         : (xj < wx - t.mirror_beyond_wall_pad_m);
                 if (!beyond) continue;
 
                 const double yj = static_cast<double>(yr[j]);
@@ -140,13 +181,14 @@ void tag_multipath_artifacts(
 
                 for (int32_t i = 0; i < n; ++i) {
                     const double xi = static_cast<double>(xr[i]);
-                    const bool inside = is_r ? (xi < wx - 0.3) : (xi > wx + 0.3);
+                    const bool inside = is_r ? (xi < wx - t.mirror_inside_road_pad_m)
+                                             : (xi > wx + t.mirror_inside_road_pad_m);
                     if (!inside) continue;
                     const double x_mir = 2.0 * wx - xi;
-                    if (std::fabs(x_mir - xj) < 1.8 &&
-                        std::fabs(static_cast<double>(yr[i]) - yj) < 2.2 &&
-                        std::fabs(static_cast<double>(vr[i]) - vj) < 0.9 &&
-                        (static_cast<double>(snr_db[i]) - sj) >= 3.0) {
+                    if (std::fabs(x_mir - xj) < t.mirror_max_dx_m &&
+                        std::fabs(static_cast<double>(yr[i]) - yj) < t.mirror_max_dy_m &&
+                        std::fabs(static_cast<double>(vr[i]) - vj) < t.mirror_max_dvr_mps &&
+                        (static_cast<double>(snr_db[i]) - sj) >= t.mirror_min_dsnr_db) {
                         out_multipath_flag[j] = RPC_MULTIPATH_MIRROR_WALL;
                         break;
                     }
@@ -155,8 +197,8 @@ void tag_multipath_artifacts(
         }
     }
 
-    // 5) Parallel-wall vr ~ 0 double-bounce filter
-    if (ego_spd >= 2.0 && n > 0) {
+    // 5) Parallel-wall vr ~ 0 double-bounce (alley wall <-> ego body constant-length bounce)
+    if (ego_spd >= t.pwall_min_ego_spd_mps && n > 0) {
         const bool has_lw = is_finite_f(left_guardrail_x);
         const bool has_rw = is_finite_f(right_guardrail_x);
 
@@ -166,28 +208,28 @@ void tag_multipath_artifacts(
             const double yj = static_cast<double>(yr[j]);
             const double vj = static_cast<double>(vr[j]);
             const double abs_wvr_j = std::fabs(static_cast<double>(world_vr[j]));
-            if (yj < 1.2 || yj > 10.5 ||
-                std::fabs(xj) < 1.2 || std::fabs(xj) > 6.0 ||
-                std::fabs(vj) > 1.15 || abs_wvr_j < 1.6) {
+            if (yj < t.pwall_min_y_m || yj > t.pwall_max_y_m ||
+                std::fabs(xj) < t.pwall_min_abs_x_m || std::fabs(xj) > t.pwall_max_abs_x_m ||
+                std::fabs(vj) > t.pwall_max_abs_vr_mps || abs_wvr_j < t.pwall_min_abs_wvr_mps) {
                 continue;
             }
 
             bool adj_wall = (on_static_wall[j] != 0);
-            if (!adj_wall && has_lw && std::fabs(xj - static_cast<double>(left_guardrail_x)) <= 2.2) {
+            if (!adj_wall && has_lw && std::fabs(xj - static_cast<double>(left_guardrail_x)) <= t.pwall_wall_dist_m) {
                 adj_wall = true;
             }
-            if (!adj_wall && has_rw && std::fabs(xj - static_cast<double>(right_guardrail_x)) <= 2.2) {
+            if (!adj_wall && has_rw && std::fabs(xj - static_cast<double>(right_guardrail_x)) <= t.pwall_wall_dist_m) {
                 adj_wall = true;
             }
             if (!adj_wall && n >= 2) {
                 int32_t wall_nbrs = 0;
                 for (int32_t i = 0; i < n; ++i) {
                     if (motion_class[i] == RPC_MOTION_STATIC &&
-                        std::fabs(static_cast<double>(world_vr[i])) <= 0.72 &&
-                        static_cast<double>(range_m[i]) >= 1.5 &&
-                        std::fabs(static_cast<double>(xr[i]) - xj) <= 1.6 &&
-                        std::fabs(static_cast<double>(yr[i]) - yj) <= 2.2) {
-                        if (++wall_nbrs >= 2) {
+                        std::fabs(static_cast<double>(world_vr[i])) <= t.anchor_max_wvr_mps &&
+                        static_cast<double>(range_m[i]) >= t.anchor_min_range_m &&
+                        std::fabs(static_cast<double>(xr[i]) - xj) <= t.pwall_nbr_dx_m &&
+                        std::fabs(static_cast<double>(yr[i]) - yj) <= t.pwall_nbr_dy_m) {
+                        if (++wall_nbrs >= t.pwall_nbr_min_count) {
                             adj_wall = true;
                             break;
                         }
@@ -200,7 +242,7 @@ void tag_multipath_artifacts(
         }
     }
 
-    // 6) Plan #132B: Behind-wall / behind-building dynamic multipath suppression
+    // 6) Behind-wall / behind-building dynamic multipath suppression
     for (int32_t i = 0; i < n; ++i) {
         if (out_multipath_flag[i] == RPC_MULTIPATH_NONE &&
             motion_class[i] == RPC_MOTION_DYNAMIC &&

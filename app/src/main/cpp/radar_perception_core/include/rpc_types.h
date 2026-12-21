@@ -1,6 +1,33 @@
 #ifndef RPC_TYPES_H
 #define RPC_TYPES_H
 
+/**
+ * ========================================================================================
+ * C ABI Data Structures & Constants (`include/rpc_types.h`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Defines every fixed-size POD struct, enum/macro constant, and array capacity shared
+ *   across the C++17 core, Android JNI bridge, and PC ctypes (`native_engine.py`) wrapper.
+ *
+ * HOW IT WORKS:
+ *   - Pure C99/C11-compatible header (`extern "C"`) with zero STL or platform types.
+ *   - All buffers are bounded by compile-time `RPC_MAX_*` constants so both PC and Android
+ *     execute with zero per-frame heap allocation and fixed ABI struct layouts.
+ *   - Track IDs are partitioned by semantic origin:
+ *       * `1..10000`     (`RPC_DYNAMIC_TID_START`)  -> Dynamic IMM-EKF tracks
+ *       * `10001..20000` (`RPC_STATIC_TID_START`)   -> DOGMa static objects
+ *       * `20001+`       (`RPC_PROMOTED_TID_START`) -> Scene-promoted poles / barriers
+ *
+ * VS. OLD ONBOARD TI TLV3 TRACKER:
+ *   The legacy TI MRR120 TLV3 output carried only `(tid, x, y, vx, vy)` with no confidence,
+ *   class, covariance, semantic source, ADAS zone, occupancy grid, or scene structure list.
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/native_engine.py` (`ctypes.Structure` mirrors)
+ *                `tools/radar_perception_core/data_models.py`
+ * ========================================================================================
+ */
+
 #include <stdint.h>
 
 #ifdef __cplusplus

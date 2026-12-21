@@ -1,5 +1,25 @@
 #pragma once
 
+/**
+ * ========================================================================================
+ * Stage 2A-2b & 2C: Curved Road Corridor & Free-Space (`src/scene/road_corridor.hpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Builds the live curved ego road centerline, wall-bounded corridor rails, 160x120 BEV
+ *   `zone_grid` (`DRIVABLE_ROAD`, `ROAD_BOUNDARY`, `BEYOND_STRUCTURE`), and Stage 2C
+ *   obstacle-carved drivable free-space envelope (`x_left_free_m`, `x_right_free_m`,
+ *   `drivable_length_m`, `blocked_by`).
+ *
+ * VS. OLD ONBOARD TI TLV3 TRACKER:
+ *   Provides a 20 Hz curved drivable envelope and behind-wall zone prior that blocks
+ *   mirror ghosts while opening within 3 frames at intersections/alleys.
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/scene/road_corridor.py`
+ * TUNING:        `include/tuning_params.hpp -> kTuning.scene`
+ * ========================================================================================
+ */
+
 #include "rpc_types.h"
 #include "connected_components.hpp"
 #include "structure_classifier.hpp"
@@ -27,7 +47,7 @@ struct RoadCorridorBuf {
 
 /**
  * Stage 2A-2b: Dynamic Road Corridor Ray-Cast, 2D Zone Grid & 50ms Warped Prior.
- * 1:1 mirror of tools/radar_perception_core/road_corridor.py.
+ * 1:1 mirror of tools/radar_perception_core/scene/road_corridor.py.
  */
 class SceneStructureAnalyzer {
 public:

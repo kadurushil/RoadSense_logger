@@ -1,5 +1,27 @@
 #pragma once
 
+/**
+ * ========================================================================================
+ * Stage 2B: GTRACK Point-to-Track Manager & Lifecycle (`src/tracking/gtrack_manager.hpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Manages the fixed 64-slot Dynamic Target Tracker (`D1..9999`) with zero heap allocation:
+ *   predicts tracks via `imm_ekf`, allocates raw points directly via 3-DOF polar Mahalanobis
+ *   gating BEFORE DBSCAN, rejects angle-FFT wall sidelobes via `dR/dt` vs. Doppler check,
+ *   enforces Bayesian existence & physical displacement confirmation, merges duplicates,
+ *   clusters unclaimed points via `polar_dbscan`, ingests `S* -> D*` VRU promotions, and
+ *   prunes static overlaps via `static_arbitration`.
+ *
+ * VS. OLD ONBOARD TI TLV3 TRACKER:
+ *   Direct point-to-track allocation retains 1-point far targets seamlessly for 15+ frames
+ *   without dropping/re-spawning, while rejecting BPM/FFT sidelobe ghosts.
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/tracking/gtrack_manager.py`
+ * TUNING:        `include/tuning_params.hpp -> kTuning.gtrack`, `kTuning.imm`, `kTuning.dbscan`
+ * ========================================================================================
+ */
+
 #include "rpc_types.h"
 #include "imm_ekf.hpp"
 #include "polar_dbscan.hpp"
@@ -12,10 +34,6 @@
 
 namespace rpc {
 
-/**
- * Stage 2B-3: Fixed-Pool GTRACK Point-to-Track Allocator, Lifecycle & Birth Manager.
- * 1:1 mirror of tools/radar_perception_core/gtrack_dynamic_tracker.py.
- */
 class GtrackDynamicTracker {
 public:
     explicit GtrackDynamicTracker(const SensorProfile& profile);
@@ -50,11 +68,13 @@ private:
         int32_t state = RPC_TRACK_STATE_TENTATIVE;
         ImmEkfState imm;
 
+        // Bayesian existence log-odds & world-warped birth anchor (displacement guard)
         double log_odds_exist = 0.0;
         double birth_x_warped = 0.0;
         double birth_y_warped = 0.0;
         double max_world_disp_m = 0.0;
 
+        // Extent, SNR & lifecycle counters
         double major_size = 1.6;
         double minor_size = 1.2;
         double orientation_deg = 0.0;
@@ -67,6 +87,7 @@ private:
         int32_t stationary_streak = 0;
         int32_t promoted_no_dyn_streak = 0;
 
+        // Sensor-frame Doppler vs. geometric dR/dt consistency accumulator
         double prev_meas_r = -1.0;
         double prev_meas_vr = 0.0;
         int32_t steps_since_hit = 0;
@@ -88,22 +109,11 @@ private:
         double vr_birth
     );
 
-    static int32_t classify_static_overlap(
-        double px,
-        double py,
-        const RoadCorridorBuf* road_corridor,
-        const RpcTrackOutput* static_tracks,
-        int32_t num_static_tracks,
-        const float* occ_log_odds,
-        const float* occ_hits,
-        const uint8_t* occ_cell_class
-    );
-
     const SensorProfile& profile_;
     DynamicSlot slots_[RPC_MAX_DYNAMIC_TRACKS];
     int32_t next_tid_ = RPC_DYNAMIC_TID_START;
 
-    // Pre-allocated scratch for point allocation & Polar DBSCAN
+    // Pre-allocated scratch buffers (zero heap allocation)
     PolarDbscanOutput dbscan_out_;
     int32_t slot_pt_head_[RPC_MAX_DYNAMIC_TRACKS];
     int32_t dyn_pt_next_[RPC_MAX_POINTS];

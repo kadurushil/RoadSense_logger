@@ -1,3 +1,25 @@
+/**
+ * ========================================================================================
+ * Stage 2B-2: 2D Polar + Doppler DBSCAN Impl (`src/tracking/polar_dbscan.cpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Clusters unallocated dynamic radar points in range-adaptive 2D polar + Doppler space
+ *   `(range, azimuth, world_vr)` to seed new tentative tracks without using noisy elevation Z.
+ *
+ * HOW IT WORKS:
+ *   1. Precomputes range-adaptive angular epsilon `max(min_az_rad, atan2(veh_width_m, R))`
+ *      so close cars do not shatter and far cars stay separable.
+ *   2. Marks core points whose elliptical normalized distance `(dr^2 + dth^2 + dvr^2) <= 1`
+ *      covers at least `min_pts` neighbors.
+ *   3. Expands clusters via iterative BFS using fixed stack queues (zero heap allocation).
+ *   4. Optionally emits 1-point clusters for bright isolated far-field vehicles/motorcycles.
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/tracking/polar_dbscan.py`
+ * TUNING:        `include/tuning_params.hpp -> kTuning.dbscan`
+ * ========================================================================================
+ */
+
 #include "polar_dbscan.hpp"
 #include "../math/scalar_utils.hpp"
 
@@ -7,6 +29,10 @@
 
 namespace rpc {
 
+/**
+ * Runs 2D elliptical polar+Doppler DBSCAN on `n` unallocated dynamic points.
+ * Writes flat cluster slices into `out.member_indices` via `cluster_offset` and `cluster_size`.
+ */
 void run_polar_dbscan_2d(
     int32_t n,
     const float* range_m,
@@ -33,12 +59,14 @@ void run_polar_dbscan_2d(
     const double inv_eps_r = 1.0 / eps_r_m;
     const double inv_eps_vr = 1.0 / eps_vr_mps;
 
+    // Precompute range-adaptive angular neighborhood eps_theta(R)
     double eps_th[RPC_MAX_POINTS];
     for (int32_t i = 0; i < n; ++i) {
         const double ri = static_cast<double>(range_m[i]);
         eps_th[i] = std::max(min_az_rad, std::atan2(veh_width_m, std::max(ri, 2.0)));
     }
 
+    // Elliptical polar+Doppler distance test (ZERO Z-axis usage!)
     auto are_neighbors = [&](int32_t i, int32_t j) -> bool {
         const double dr = (static_cast<double>(range_m[i]) - static_cast<double>(range_m[j])) * inv_eps_r;
         const double dth_raw = wrap_angle(static_cast<double>(azimuth_rad[i]) - static_cast<double>(azimuth_rad[j]));
@@ -48,9 +76,10 @@ void run_polar_dbscan_2d(
         return (dr * dr + dth * dth + dvr * dvr) <= 1.0;
     };
 
+    // Identify core points (neighbor count including self >= min_pts)
     uint8_t is_core[RPC_MAX_POINTS]{};
     for (int32_t i = 0; i < n; ++i) {
-        int32_t cnt = 1;  // self
+        int32_t cnt = 1;
         for (int32_t j = 0; j < n; ++j) {
             if (i == j) continue;
             if (are_neighbors(i, j)) {
@@ -60,6 +89,7 @@ void run_polar_dbscan_2d(
         is_core[i] = (cnt >= min_pts) ? 1 : 0;
     }
 
+    // Standard BFS cluster expansion over fixed stack queue
     uint8_t visited[RPC_MAX_POINTS]{};
     int32_t queue[RPC_MAX_POINTS];
     int32_t total_stored = 0;

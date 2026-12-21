@@ -1,3 +1,23 @@
+/**
+ * ========================================================================================
+ * Sensor Noise & Antenna Physics Profile Impl (`src/profile/sensor_profile.cpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Implements calibrated AWR1843BOOST default parameters (`make_default_raw()`),
+ *   empirical 25-point azimuth two-way gain lookup (-60° to +60° in 5° steps),
+ *   CFAR Excess SNR, Gaussian Z-trust decay, and polar variance calculation.
+ *
+ * HOW IT WORKS:
+ *   - `lookup_two_way_gain_db()` linearly interpolates the gain LUT with edge clamping.
+ *   - `compute_excess_snr_db()` subtracts expected range-CFAR threshold and azimuth loss.
+ *   - `polar_measurement_variances()` scales base sigmas with SNR and off-boresight angle
+ *     so weak / steep-angle detections automatically get larger Kalman `R` matrices.
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/profile.py`
+ * ========================================================================================
+ */
+
 #include "sensor_profile.hpp"
 #include "../math/scalar_utils.hpp"
 

@@ -15,9 +15,11 @@ set(RPC_CORE_SOURCES
     src/scene/structure_classifier.cpp
     src/scene/road_corridor.cpp
     src/scene/track_promoter.cpp
+    src/grid/static_tracker.cpp
     src/grid/occupancy_grid.cpp
     src/tracking/polar_dbscan.cpp
     src/tracking/imm_ekf.cpp
+    src/tracking/static_arbitration.cpp
     src/tracking/gtrack_manager.cpp
     src/engine.cpp
     src/rpc_api.cpp

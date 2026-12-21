@@ -42,7 +42,7 @@ Raw TLV 1 Point Cloud (xr, yr, zr, vr, snr_db) + Optional EgoHint (CAN / 200 Hz 
 
 | Stage | Python File | C++17 Mirror (`app/src/main/cpp/radar_perception_core/`) | Purpose |
 | :--- | :--- | :--- | :--- |
-| **Tuning** | [`tuning.py`](tuning.py) | `include/tuning_params.hpp` *(Phase 2)* | **Single source of truth** for all tunable parameters & ranges |
+| **Tuning** | [`tuning.py`](tuning.py) | `include/tuning_params.hpp` | **Single source of truth** for all tunable parameters & ranges |
 | **Facade** | [`engine.py`](engine.py) | `src/engine.cpp` | Top-level orchestrator (`RadarPerceptionEngine`) |
 | **Contracts** | [`data_models.py`](data_models.py) | `include/rpc_types.h` | ISO frame, ID namespaces (`D1..`, `S10001+`, `P20001+`), dataclasses |
 | **Profiles** | [`profile.py`](profile.py) | `src/profile/sensor_profile.cpp` | Hardware SNR LUT, Z-trust & JSON profile loaders |
@@ -51,14 +51,14 @@ Raw TLV 1 Point Cloud (xr, yr, zr, vr, snr_db) + Optional EgoHint (CAN / 200 Hz 
 | **Stage 1** | [`physics/multipath_tagger.py`](physics/multipath_tagger.py) | `src/physics/multipath_tagger.cpp` | 6 non-destructive multipath & BPM/wall-bounce detectors |
 | **Stage 1** | [`physics/physics_preprocessor.py`](physics/physics_preprocessor.py) | `src/physics/physics_preprocessor.cpp` | Excess SNR, lever-arm `world_vr`, motion gates & FFT veto |
 | **Stage 2A** | [`grid/occupancy_grid.py`](grid/occupancy_grid.py) | `src/grid/occupancy_grid.cpp` | 7-channel 2D DOGMa occupancy grid, ego warp & carve-out |
-| **Stage 2A** | [`grid/static_tracker.py`](grid/static_tracker.py) | `src/grid/static_tracker.cpp` *(Phase 2)* | Static obstacle CCL, guardrails, S10001+ & VRU promotion |
+| **Stage 2A** | [`grid/static_tracker.py`](grid/static_tracker.py) | `src/grid/static_tracker.cpp` | Static obstacle CCL, guardrails, S10001+ & VRU promotion |
 | **Stage 2A-2** | [`scene/connected_components.py`](scene/connected_components.py) | `src/scene/connected_components.cpp` | Shared `extract_ccl`, 2x2 PCA, shadow & OBB geometry |
 | **Stage 2A-2** | [`scene/structure_classifier.py`](scene/structure_classifier.py) | `src/scene/structure_classifier.cpp` | 5-class mask-first classifier, pole rescue & `W*/B*/F*` IDs |
 | **Stage 2C** | [`scene/road_corridor.py`](scene/road_corridor.py) | `src/scene/road_corridor.cpp` | Curved centerline, ray-cast corridor, zone grid & free-space |
 | **Stage 2D** | [`scene/track_promoter.py`](scene/track_promoter.py) | `src/scene/track_promoter.cpp` | Semantic enrichment, ADAS zones & `P20001+` promotion |
 | **Stage 2B** | [`tracking/polar_dbscan.py`](tracking/polar_dbscan.py) | `src/tracking/polar_dbscan.cpp` | 2D elliptical polar+Doppler range-adaptive DBSCAN |
 | **Stage 2B** | [`tracking/imm_ekf.py`](tracking/imm_ekf.py) | `src/tracking/imm_ekf.cpp` | 6D 2-model CV/CA IMM-EKF + Joseph-form polar update |
-| **Stage 2B** | [`tracking/static_arbitration.py`](tracking/static_arbitration.py) | `src/tracking/static_arbitration.cpp` *(Phase 2)* | DOGMa static-vs-dynamic birth gate & Stage 6B pruner |
+| **Stage 2B** | [`tracking/static_arbitration.py`](tracking/static_arbitration.py) | `src/tracking/static_arbitration.cpp` | DOGMa static-vs-dynamic birth gate & Stage 6B pruner |
 | **Stage 2B** | [`tracking/gtrack_manager.py`](tracking/gtrack_manager.py) | `src/tracking/gtrack_manager.cpp` | 64-slot GTRACK allocation, sidelobe kill, lifecycle & merge |
 | **Tooling** | [`native_engine.py`](native_engine.py), [`build_native.py`](build_native.py), [`mcap_writers.py`](mcap_writers.py), [`sidecar_reader.py`](sidecar_reader.py), [`calibrate_scene_priors.py`](calibrate_scene_priors.py), [`replay_benchmark.py`](replay_benchmark.py), [`verify_refactor_parity.py`](verify_refactor_parity.py) | — | Native DLL ctypes wrapper, CMake builder, Foxglove writers, sidecar decoder, calibration, benchmarking & parity check |
 

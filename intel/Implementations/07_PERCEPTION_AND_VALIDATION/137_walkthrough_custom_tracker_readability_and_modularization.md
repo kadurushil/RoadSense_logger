@@ -1,91 +1,80 @@
-# Walkthrough — Plan #137 Phase 1: Python Custom Radar Tracker Readability & Modularization
+# Walkthrough — Plan #137: Custom Radar Tracker Readability & Modularization (Phase 1 & Phase 2)
 
 ## Summary
 
-Refactored `tools/radar_perception_core/` for manual readability and single-file tuning with **zero behavioral changes**, verified to **100% exact parity (`abs_tol=1e-12`) across all 16,192 real-drive frames** of `session_20261210_150621` (plus all 36 unit & native C++ parity tests).
+Completed both **Phase 1 (Python)** and **Phase 2 (C++17 native core)** readability and modularization refactors with **zero behavioral changes**, verified to **100% exact numerical parity (`abs_tol=1e-12`) across all 16,192 real-drive frames** of `session_20261210_150621` on both backends.
+
+- **Phase 1 (Python):** Committed on branch `Vision` at `730e641` (`refactor(radar-tracker): modularize Python perception core and centralize tuning`).
+- **Phase 2 (C++17):** Complete, built, parity-verified, and tested — **uncommitted** awaiting your review/confirmation.
 
 ---
 
-## Changes Made
+## Phase 1 — Python Core (`tools/radar_perception_core/`) [Committed: `730e641`]
 
-### 1. Pre/Post Refactor Parity Verification Tool
-- **Created** [verify_refactor_parity.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/verify_refactor_parity.py)
-  - Replays a real session through either `--backend python` or `--backend native` with aligned VCU CAN wheel speeds.
-  - Dumps/compares per-frame SHA-256 hashes of all `PointAnnotations` arrays, `zone_grid`, corridor arrays, and periodic `OccupancyGridSnapshot`s, plus exact field-by-field checks on `EgoState`, all `TrackOutput` objects, and all `SceneStructureDetection` objects (`abs_tol=1e-12`, NaN-normalized).
-  - Pre-refactor baselines saved in scratch for both Python and C++ native (ready for Phase 2):
-    - `baseline_python_session_20261210_150621.json.gz` (9.98 MB, 16,192 frames)
-    - `baseline_native_session_20261210_150621.json.gz` (9.91 MB, 16,192 frames)
-
-### 2. Single-Source Centralized Tuning File
-- **Created** [tuning.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/tuning.py) (`566` lines)
-  - Holds every tunable algorithm constant, threshold, gate, EMA alpha, noise sigma, and lifecycle parameter in one place via `TrackerTuning` and `DEFAULT_TUNING`, organized by pipeline stage:
-    - `EgoMotionTuning`
-    - `PhysicsTuning`
-    - `OccupancyGridTuning`
-    - `SceneAnalyzerTuning`
-    - `PolarDbscanTuning`
-    - `ImmEkfTuning`
-    - `GtrackTuning`
-    - `TrackPromoterTuning`
-    - `EngineArbitrationTuning`
-  - Includes `use_json_profiles: bool = True` toggle to optionally bypass `radar_sensor_profile.json` and `scene_structure_profile.json` during rapid experiments.
-
-### 3. Clean Subpackages (Option A — No Duplicate Flat Files)
-Deleted the 7 old flat monoliths (`ego_motion.py`, `physics_preprocessor.py`, `occupancy_grid.py`, `road_corridor.py`, `polar_dbscan.py`, `gtrack_dynamic_tracker.py`, `track_promoter.py`) and replaced them with focused subpackages mirroring `app/src/main/cpp/radar_perception_core/src/`:
-
-| Subpackage | Module | Lines | Responsibility |
-| :--- | :--- | :---: | :--- |
-| **Root** | [tuning.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/tuning.py) | 566 | Single-source centralized tuning dataclasses |
-| **Root** | [engine.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/engine.py) | 222 | Orchestrator (`RadarPerceptionEngine(profile, tuning)`) |
-| **Root** | [\_\_init\_\_.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/__init__.py) | 79 | Re-exports public API, `TrackerTuning`, `DEFAULT_TUNING`, & stage classes |
-| **`ego/`** | [doppler_ransac.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/ego/doppler_ransac.py) | 102 | Deterministic 2-point Doppler RANSAC |
-| **`ego/`** | [ego_motion.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/ego/ego_motion.py) | 235 | Tiered CAN/IMU/RANSAC fusion, watchdogs & ZUPT lock |
-| **`physics/`** | [multipath_tagger.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/physics/multipath_tagger.py) | 217 | All 6 non-destructive geometric multipath detectors |
-| **`physics/`** | [physics_preprocessor.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/physics/physics_preprocessor.py) | 204 | Polar kinematics, Excess SNR, motion gates & FFT-leak veto |
-| **`grid/`** | [occupancy_grid.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/grid/occupancy_grid.py) | 323 | 7-channel DOGMa grid, ego warp, carve-out & semantic masks |
-| **`grid/`** | [static_tracker.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/grid/static_tracker.py) | 383 | Static obstacle CCL, guardrails, S10001+ & VRU promotion |
-| **`scene/`** | [connected_components.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/scene/connected_components.py) | 140 | Shared `extract_ccl`, PCA, behind-free shadow, & OBB helpers |
-| **`scene/`** | [structure_classifier.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/scene/structure_classifier.py) | 401 | 5-class mask-first classifier, pole rescue, wall NMS & W*/B*/F* IDs |
-| **`scene/`** | [road_corridor.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/scene/road_corridor.py) | 464 | Curved centerline, corridor ray-cast, zone grid & free-space |
-| **`scene/`** | [track_promoter.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/scene/track_promoter.py) | 352 | Stage 2D semantic enrichment & ADAS relevance promotion |
-| **`tracking/`** | [polar_dbscan.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/tracking/polar_dbscan.py) | 95 | 2D polar + Doppler range-adaptive DBSCAN |
-| **`tracking/`** | [imm_ekf.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/tracking/imm_ekf.py) | 216 | 6D 2-model CV/CA IMM-EKF linear algebra & ego compensation |
-| **`tracking/`** | [static_arbitration.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/tracking/static_arbitration.py) | 125 | DOGMa static-vs-dynamic overlap, birth gate & Stage 6B pruner |
-| **`tracking/`** | [gtrack_manager.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/tracking/gtrack_manager.py) | 717 | Polar Mahalanobis allocation, lifecycle, coasting, merge & birth |
-
-`replay_benchmark.py` (`1,193` lines) and `app/src/main/cpp/radar_perception_core/` were left untouched as agreed.
-
-### 4. Tests Updated & Added
-- Updated direct submodule imports in [test_perception_core.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/tests/test_perception_core.py) and [test_track_promoter.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/tests/test_track_promoter.py).
-- Added `test_custom_tuning_override_without_mutating_default` verifying that passing a custom `TrackerTuning` overrides stage parameters cleanly without mutating `DEFAULT_TUNING`.
+- **Parity Tool:** Created [verify_refactor_parity.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/verify_refactor_parity.py) and captured pre-refactor golden baselines in scratch (`baseline_python_session_20261210_150621.json.gz`, `baseline_native_session_20261210_150621.json.gz`).
+- **Centralized Tuning:** Created [tuning.py](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/tuning.py) with inline explanations and `[range: ...]`/`[clamp: ...]` comments on every parameter, plus `use_json_profiles: bool = True`.
+- **Clean Subpackages (Option A):** Replaced 7 flat monoliths with `ego/`, `physics/`, `grid/`, `scene/`, `tracking/` subpackages mirroring C++ 1:1.
+- **Documentation:** Added README-style headers to all `.py` files and created [tools/radar_perception_core/README.md](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/tools/radar_perception_core/README.md).
+- **Verified:**
+  - Real-log Python parity (`16,192` frames, `40,647` tracks, `98,625` structs, `1,620` grids): **100% EXACT MATCH (`abs_tol=1e-12`, `103.87s`)**.
+  - Unit tests: `Ran 36 tests — OK (skipped=1)`.
+  - JVM tests (`./gradlew testDebugUnitTest`): `BUILD SUCCESSFUL in 20s`.
 
 ---
 
-## Validation Results
+## Phase 2 — C++17 Native Core (`app/src/main/cpp/radar_perception_core/`) [Uncommitted]
 
-### 1. Real-Log 100% Parity Check (`session_20261210_150621`)
+### 1. Single-Source Compile-Time Tuning
+- **Created** [tuning_params.hpp](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/app/src/main/cpp/radar_perception_core/include/tuning_params.hpp) (`592` lines)
+  - Mirrors `tuning.py` via `inline constexpr TrackerTuning kTuning{};` (zero runtime overhead):
+    - `EgoMotionTuning`, `PhysicsTuning`, `OccupancyGridTuning`, `SceneAnalyzerTuning`, `PolarDbscanTuning`, `ImmEkfTuning`, `GtrackTuning`, `TrackPromoterTuning`, `EngineArbitrationTuning`.
+  - Every parameter line carries an inline explanation and `[range: ...]`/`[clamp: ...]`, with exact `float`/`double` types matching original C++ literals.
+
+### 2. Modular Extractions (1:1 Python ↔ C++ Parity)
+- **Created** [static_tracker.hpp](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/app/src/main/cpp/radar_perception_core/src/grid/static_tracker.hpp) / [static_tracker.cpp](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/app/src/main/cpp/radar_perception_core/src/grid/static_tracker.cpp)
+  - Extracted static obstacle CCL, residual guardrails, two-tier safety gate, persistent `S10001+` tracking, and perpendicular zero-Doppler VRU cross-cell promotion out of `occupancy_grid.cpp` (`-412` net lines trimmed in `occupancy_grid.cpp`).
+- **Created** [static_arbitration.hpp](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/app/src/main/cpp/radar_perception_core/src/tracking/static_arbitration.hpp) / [static_arbitration.cpp](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/app/src/main/cpp/radar_perception_core/src/tracking/static_arbitration.cpp)
+  - Extracted DOGMa static-vs-dynamic overlap classification, birth gating, and Stage 6B dominance pruning out of `gtrack_manager.cpp`.
+- **Updated** [CMakeLists.txt](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/app/src/main/cpp/radar_perception_core/CMakeLists.txt) to compile the two new `.cpp` units.
+
+### 3. Tuning Wiring, Comments & Centralized README
+- Wired every stage to `kTuning.*` (`doppler_ransac`, `ego_motion`, `multipath_tagger`, `physics_preprocessor`, `occupancy_grid`, `static_tracker`, `structure_classifier`, `road_corridor`, `track_promoter`, `polar_dbscan`, `imm_ekf`, `static_arbitration`, `gtrack_manager`, `engine`).
+- Added standardized README-style top headers (**WHAT**, **HOW**, **VS. OLD ONBOARD TI TLV3 TRACKER**, **PYTHON MIRROR**, **TUNING**) across all C++ headers, sources, and utilities (`include/rpc_types.h`, `include/rpc_api.h`, `src/rpc_api.cpp`, `src/profile/sensor_profile.*`, `src/math/matrix_ops.hpp`, `src/math/scalar_utils.hpp`, `src/grid/grid_constants.hpp`, `jni/jni_bridge.cpp`).
+- Fixed minor comment references (`native_bridge.py` → `native_engine.py`, `types.py` → `data_models.py`) and replaced `D*/S*` inside the `/** ... */` block comment in [track_promoter.hpp](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/app/src/main/cpp/radar_perception_core/src/scene/track_promoter.hpp#L10) to eliminate the premature `*/` comment close.
+- **Created** [app/src/main/cpp/radar_perception_core/README.md](file:///c:/Users/rakadu1.AHEAD/AndroidStudioProjects/RoadSense/app/src/main/cpp/radar_perception_core/README.md) documenting the zero-GC ~1.35 MB fixed workspace, pipeline flow, 1:1 C++ ↔ Python map, comparison vs. legacy TI TLV3, `tuning_params.hpp` guide, and build/parity commands.
+
+*Diff summary:* 35 tracked files modified (`+1136 / -983`) + 6 new C++ files/README (`tuning_params.hpp`, `static_tracker.hpp/.cpp`, `static_arbitration.hpp/.cpp`, `README.md`). Unrelated untracked `intel/Custom_tracker_Overview.svg` was left untouched.
+
+---
+
+## Phase 2 Validation Results
+
+### 1. Native C++17 Shared Library Build
 ```text
-[Parity] Running backend=python on D:\Work\Android_logs\DECEMBER\session_20261210_150621 (max_frames=0, grid_stride=10)...
-[+] Direct VCU CAN wheel speed aligned: VCU_Info3=16,192/16,192, VCU_Info1 fallback=0/16,192
-[Parity] Done in 103.87s | frames=16,192 | tracks=40,647 | structs=98,625 | grids=1,620 | wheel_speeds=True
-[PASS] 100% EXACT MATCH across all 16,192 frames (tracks=40,647, structs=98,625, grids=1,620, abs_tol=1e-12).
+[ 22%] Linking CXX shared library radar_perception.dll
+[100%] Built target radar_perception
+[build_native] SUCCESS -> C:\Users\rakadu1.AHEAD\AndroidStudioProjects\RoadSense\tools\radar_perception_core\bin\radar_perception.dll (457,111 bytes)
 ```
+Zero compile errors, zero warnings.
 
-### 2. Full Unit & Native C++ Parity Suite
+### 2. Real-Log 100% Native Parity Check (`session_20261210_150621`)
 ```text
-Ran 36 tests in 1.836s
+[Parity] Running backend=native on D:\Work\Android_logs\DECEMBER\session_20261210_150621 (max_frames=0, grid_stride=10)...
+[+] Direct VCU CAN wheel speed aligned: VCU_Info3=16,192/16,192, VCU_Info1 fallback=0/16,192
+[Parity] Done in 11.54s | frames=16,192 | tracks=39,993 | structs=97,886 | grids=1,620 | wheel_speeds=True
+[PASS] 100% EXACT MATCH across all 16,192 frames (tracks=39,993, structs=97,886, grids=1,620, abs_tol=1e-12).
+```
+*(Slightly faster than the pre-refactor `11.73s` baseline.)*
+
+### 3. Full Unit & Native C++ Parity Suite
+```text
+Ran 36 tests in 1.911s
 OK (skipped=1)
 ```
-*(The 1 skipped test is the optional `session_20261209_172815` path check inside `logs/`.)*
-
-### 3. External Caller Import Smoke Check
-```text
-ALL IMPORTS OK | default dbscan eps_r_m = 2.0
-```
-Verified `tools.radar_perception_core`, `replay_benchmark`, `mcap_writers`, `native_engine`, and `calibrate_scene_priors`.
+*(The 1 skipped test is the optional `logs/session_20261209_172815` check.)*
 
 ---
 
-## Next Steps (Optional / Phase 2)
-- **Optional Python trim:** `tracking/gtrack_manager.py` is currently `717` lines (down from `1,014`). If you want it even smaller (~350 lines), we can extract `point_allocation.py` and `doppler_consistency.py` later.
-- **Phase 2 (C++ Mirroring):** Mirror `tuning.py` into `app/src/main/cpp/radar_perception_core/include/tuning_params.hpp`, split `static_tracker.cpp` / `static_arbitration.cpp` to match Python 1:1, rebuild `radar_perception.dll`, and verify 100% parity against the already-captured `baseline_native_session_20261210_150621.json.gz`.
+## Next Steps
+- Review the uncommitted Phase 2 C++ diff and let me know when you'd like to commit it (e.g., via `/auto-commit`).
+- Optional follow-up: split `tools/radar_perception_core/replay_benchmark.py` (`1,193` lines) or trim `gtrack_manager.py`/`.cpp` further if desired.

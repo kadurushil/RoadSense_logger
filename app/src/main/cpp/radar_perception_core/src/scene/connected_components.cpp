@@ -1,3 +1,25 @@
+/**
+ * ========================================================================================
+ * Shared 2D Grid Connected-Components & PCA Impl (`src/scene/connected_components.cpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Provides zero-allocation 2D BEV grid connected-component labeling (`extract_ccl_grid`)
+ *   and closed-form 2x2 PCA oriented-bounding-box extraction (`compute_component_pca`),
+ *   shared by `StructureClassifier` and `StaticObjectTracker`.
+ *
+ * HOW IT WORKS:
+ *   - `extract_ccl_grid()` runs an iterative BFS using caller-owned `CclWorkspace` arrays
+ *     (`visited`, `queue`, `cells`, `comp_offset`, `comp_size`) with configurable
+ *     anisotropic search radius `(dy_rad, dx_rad)` to bridge sparse radar gaps.
+ *   - `compute_component_pca()` computes centroid, regularized 2x2 covariance eigenvalues
+ *     (`+0.04 m^2` floor), principal angle, oriented extents `(l_maj_m, l_min_m)`,
+ *     eigenvalue elongation ratio, and distance to the curved road centerline.
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/scene/connected_components.py`
+ * ========================================================================================
+ */
+
 #include "connected_components.hpp"
 #include "../grid/grid_constants.hpp"
 #include "../math/scalar_utils.hpp"
@@ -9,6 +31,11 @@
 
 namespace rpc {
 
+/**
+ * Iterative BFS connected-component labeling over binary `mask[RPC_GRID_CELLS]`.
+ * Neighborhood is a box `[cy-dy_rad..cy+dy_rad] x [cx-dx_rad..cx+dx_rad]` clamped to bounds.
+ * Packed cell indices are written contiguously into `ws.cells` sliced by `comp_offset`/`comp_size`.
+ */
 void extract_ccl_grid(
     const uint8_t* mask,
     int dy_rad,
@@ -66,6 +93,10 @@ void extract_ccl_grid(
     }
 }
 
+/**
+ * Computes centroid, oriented bounding box (`l_maj_m`, `l_min_m`, `angle_rad`), area,
+ * elongation ratio (`l1 / l2`), and signed/min lateral distance to curved centerline `kappa_ema`.
+ */
 PcaStats compute_component_pca(
     const int32_t* cell_indices,
     int32_t count,
@@ -79,6 +110,7 @@ PcaStats compute_component_pca(
     double sum_dlat = 0.0;
     double min_d_center = std::numeric_limits<double>::infinity();
 
+    // Pass 1: accumulate centroid (x, y) and lateral offset to curved centerline
     for (int32_t k = 0; k < count; ++k) {
         const int32_t idx = cell_indices[k];
         const int iy = idx / RPC_GRID_NX;
@@ -101,6 +133,7 @@ PcaStats compute_component_pca(
     double sum_xx = 0.0;
     double sum_yy = 0.0;
     double sum_xy = 0.0;
+    // Pass 2: accumulate 2x2 centered position covariance (sum_xx, sum_yy, sum_xy)
     for (int32_t k = 0; k < count; ++k) {
         const int32_t idx = cell_indices[k];
         const int iy = idx / RPC_GRID_NX;
@@ -112,6 +145,7 @@ PcaStats compute_component_pca(
         sum_xy += dx * dy;
     }
 
+    // Regularize 2x2 covariance (+0.04 m^2) so 1-cell clusters stay well-conditioned
     const double cxx = sum_xx * inv_n + 0.04;
     const double cyy = sum_yy * inv_n + 0.04;
     const double cxy = sum_xy * inv_n;
@@ -130,6 +164,7 @@ PcaStats compute_component_pca(
     double v_min = std::numeric_limits<double>::infinity();
     double v_max = -std::numeric_limits<double>::infinity();
 
+    // Project every cell into the PCA eigen-frame (u = major, v = minor) for tight OBB spans
     for (int32_t k = 0; k < count; ++k) {
         const int32_t idx = cell_indices[k];
         const int iy = idx / RPC_GRID_NX;

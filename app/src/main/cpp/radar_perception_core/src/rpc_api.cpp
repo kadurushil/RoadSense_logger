@@ -1,3 +1,22 @@
+/**
+ * ========================================================================================
+ * C ABI Trampoline Implementation (`src/rpc_api.cpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Bridges the exported `extern "C"` functions in `include/rpc_api.h` to the internal C++
+ *   `rpc::RadarPerceptionEngine` and `rpc::SensorProfile` classes.
+ *
+ * HOW IT WORKS:
+ *   - Wraps `rpc::RadarPerceptionEngine` inside `struct RpcEngineHandle`.
+ *   - Uses `new (std::nothrow)` in `rpc_engine_create()` so allocation failure returns
+ *     `nullptr` safely across the C/JNI/ctypes boundary instead of throwing.
+ *   - Guards every entry point against null handles or null output pointers.
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/native_engine.py`
+ * ========================================================================================
+ */
+
 #include "rpc_api.h"
 #include "engine.hpp"
 #include "profile/sensor_profile.hpp"

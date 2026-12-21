@@ -1,5 +1,32 @@
 #pragma once
 
+/**
+ * ========================================================================================
+ * Stage 2A-2a: 5-Class DOGMa Scene Classifier (`src/scene/structure_classifier.hpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Segments static DOGMa occupancy cells into strictly disjoint single-owner masks:
+ *   `BUILDING`, `WALL`, `FOLIAGE_CURB`, `POLE_EXEMPT`, and `HARD_GUARD` / `ROAD_OBJECT`,
+ *   with ego-warped persistent structure IDs (`B1..`, `W1..`, `F1..`).
+ *
+ * HOW IT WORKS:
+ *   1. Step 2A: Isotropic CCL + PCA + crossing-pedestrian wake guard.
+ *   2. Step 2B: Column-band walls + building corner shadow absorption.
+ *   3. Step 2C: Range-adaptive deterministic `POLE_EXEMPT` rescue (compactness, wide-body
+ *      car-corner veto, and local wall SNR contrast check).
+ *   4. Step 2C-2: Dedicated `FOLIAGE_CURB` pass (`hits <= 3.1` safety cap).
+ *   5. Step 2D: Parallel-wall NMS merge, persistent IDs & OBB priority deduplication.
+ *
+ * VS. OLD ONBOARD TI TLV3 TRACKER:
+ *   Legacy tracker could not distinguish walls, buildings, foliage, or poles — roadside
+ *   clutter bled into lanes and spawned flickering boxes.
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/scene/structure_classifier.py`
+ * TUNING:        `include/tuning_params.hpp -> kTuning.scene`
+ * ========================================================================================
+ */
+
 #include "rpc_types.h"
 #include "connected_components.hpp"
 

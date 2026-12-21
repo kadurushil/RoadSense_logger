@@ -1,4 +1,30 @@
+/**
+ * ========================================================================================
+ * Stage 2A-2: 5-Class Mask-First Structure Classifier Impl (`src/scene/structure_classifier.cpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Partitions occupied DOGMa cells into strict single-owner semantic masks and emits
+ *   deduplicated `RpcSceneStructure` detections with persistent ego-warped IDs:
+ *   `BUILDING`, `WALL`, `FOLIAGE_CURB`, `POLE_EXEMPT`, `HARD_GUARD`, and `ROAD_OBJECT`.
+ *
+ * HOW IT WORKS:
+ *   - Step 2A:   Isotropic CCL -> disjoint `bldg_mask` / `wall_mask` (with crossing-pedestrian
+ *                wake guard to avoid turning transverse wakes into walls).
+ *   - Step 2B:   Longitudinal column-band wall sweep for thin roadside barriers/curbs.
+ *   - Step 2B-2: Absorbs building corner fragments adjacent to walls with no free space behind.
+ *   - Step 2C:   Range-adaptive `POLE_EXEMPT` rescue (bright, compact, locally high-contrast).
+ *   - Step 2C-2: Dedicated `FOLIAGE_CURB` pass so sparse trees/hedges stay separate from walls.
+ *   - Step 2D:   Ego-warps prior centroids to preserve `W/B/F` IDs, merges parallel wall
+ *                fragments, enforces OBB priority overlap guard, and updates `cell_class`.
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/scene/structure_classifier.py`
+ * TUNING:        `include/tuning_params.hpp -> kTuning.scene`
+ * ========================================================================================
+ */
+
 #include "structure_classifier.hpp"
+#include "tuning_params.hpp"
 #include "../grid/grid_constants.hpp"
 #include "../math/scalar_utils.hpp"
 
@@ -8,6 +34,7 @@
 
 namespace rpc {
 
+/** Clears persistent structure slots and resets wall/building/foliage ID counters to 1. */
 void StructureClassifier::reset() {
     num_prev_structs_ = 0;
     next_wall_id_ = 1;
@@ -15,6 +42,11 @@ void StructureClassifier::reset() {
     next_foliage_id_ = 1;
 }
 
+/**
+ * Classifies one frame's occupancy grid masks into disjoint architectural structures.
+ * Writes `out_wall_mask`, `out_bldg_mask`, `out_foliage_curb_mask`, `out_structs`,
+ * left/right wall X samples, and updates `cell_class` labels in place.
+ */
 void StructureClassifier::classify(
     const uint8_t* obstacle_cand_mask,
     const float* log_odds,
@@ -36,6 +68,7 @@ void StructureClassifier::classify(
     double* out_right_walls,
     int32_t& out_num_right_walls
 ) {
+    const SceneAnalyzerTuning& t = kTuning.scene;
     std::memset(out_wall_mask, 0, RPC_GRID_CELLS);
     std::memset(out_bldg_mask, 0, RPC_GRID_CELLS);
     std::memset(out_foliage_curb_mask, 0, RPC_GRID_CELLS);
@@ -47,53 +80,56 @@ void StructureClassifier::classify(
         return corridor_center_x(kappa_ema, y_m);
     };
 
-    auto behind_free_frac = [log_odds](double cx_m, double cy_m) -> double {
+    // Fraction of radial probe points strictly behind (cx_m, cy_m) that look like free space
+    // (solid buildings have low behind_free_frac; isolated vehicles/corners have high free space)
+    auto behind_free_frac = [log_odds, &t](double cx_m, double cy_m) -> double {
         const double r_c = std::hypot(cx_m, cy_m);
         if (r_c < 1.0) return 1.0;
         const double ux = cx_m / r_c;
         const double uy = cy_m / r_c;
         int free_cnt = 0;
         int tot_cnt = 0;
-        const double drs[5] = {1.5, 2.0, 2.5, 3.0, 3.5};
         for (int k = 0; k < 5; ++k) {
-            const double bx = cx_m + ux * drs[k];
-            const double by = cy_m + uy * drs[k];
+            const double bx = cx_m + ux * t.behind_free_radii_m[k];
+            const double by = cy_m + uy * t.behind_free_radii_m[k];
             const int bix = static_cast<int>(std::floor((bx - kGridXMin) * kGridInvCellSize));
             const int biy = static_cast<int>(std::floor((by - kGridYMin) * kGridInvCellSize));
             if (grid_in_bounds(biy, bix)) {
                 ++tot_cnt;
-                if (log_odds[biy * RPC_GRID_NX + bix] < -0.15f) ++free_cnt;
+                if (log_odds[biy * RPC_GRID_NX + bix] < t.behind_free_lo_thresh) ++free_cnt;
             }
         }
         return (tot_cnt > 0) ? (static_cast<double>(free_cnt) / static_cast<double>(tot_cnt)) : 0.0;
     };
 
     // Step 2A: Classify candidate isotropic CCL components into disjoint bldg_mask / wall_mask
-    extract_ccl_grid(obstacle_cand_mask, 2, 2, ccl_ws);
+    extract_ccl_grid(obstacle_cand_mask, t.step2a_ccl_dy_rad, t.step2a_ccl_dx_rad, ccl_ws);
     for (int32_t c = 0; c < ccl_ws.num_components; ++c) {
         const int32_t sz = ccl_ws.comp_size[c];
-        if (sz < 4) continue;
+        if (sz < t.step2a_min_cells) continue;
         const int32_t* cells = ccl_ws.cells + ccl_ws.comp_offset[c];
         const PcaStats pca = compute_component_pca(cells, sz, kappa_ema);
         if (pca.min_d_center_m <= kHardInnerGateM) continue;
 
-        // Crossing-pedestrian wake guard (Scenario 7: W9404): block transverse decaying wakes near road center
+        // Crossing-pedestrian wake guard: block transverse decaying wakes near road center
         const double road_ang = std::atan2(1.0, -kappa_ema * pca.cy_m);
         const double raw_d_ang = std::fmod(std::fabs((pca.angle_rad - road_ang) * kRadToDeg), 180.0);
         const double delta_road_ang_deg = std::min(raw_d_ang, 180.0 - raw_d_ang);
         double hit_sum = 0.0;
         for (int32_t k = 0; k < sz; ++k) hit_sum += static_cast<double>(hits[cells[k]]);
         const double comp_hits = hit_sum / static_cast<double>(sz);
-        if (std::fabs(pca.cx_m) <= 4.0 && delta_road_ang_deg >= 55.0 && comp_hits < 3.0) {
+        if (std::fabs(pca.cx_m) <= t.wake_guard_max_abs_x_m &&
+            delta_road_ang_deg >= t.wake_guard_min_ang_deg &&
+            comp_hits < t.wake_guard_max_hits) {
             continue;
         }
 
-        const bool is_building = (pca.min_d_center_m >= 2.5) &&
-                                 ((pca.l_min_m >= 2.4 && pca.area_m2 >= 8.5) ||
-                                  (pca.l_maj_m >= 4.5 && pca.l_min_m >= 2.6));
-        const bool is_wall = (!is_building) && (pca.min_d_center_m >= 2.3) &&
-                             ((pca.l_maj_m >= 5.5 && pca.eig_ratio >= 4.5) ||
-                              (pca.l_maj_m >= 7.5 && pca.l_min_m <= 2.5));
+        const bool is_building = (pca.min_d_center_m >= t.bldg_min_d_center_m) &&
+                                 ((pca.l_min_m >= t.bldg_min_l_min_m && pca.area_m2 >= t.bldg_min_area_m2) ||
+                                  (pca.l_maj_m >= t.bldg_alt_l_maj_m && pca.l_min_m >= t.bldg_alt_l_min_m));
+        const bool is_wall = (!is_building) && (pca.min_d_center_m >= t.wall_min_d_center_m) &&
+                             ((pca.l_maj_m >= t.wall_min_l_maj_m && pca.eig_ratio >= t.wall_min_eig_ratio) ||
+                              (pca.l_maj_m >= t.wall_alt_l_maj_m && pca.l_min_m <= t.wall_alt_max_l_min_m));
 
         if (is_building) {
             for (int32_t k = 0; k < sz; ++k) out_bldg_mask[cells[k]] = 1;
@@ -116,8 +152,8 @@ void StructureClassifier::classify(
     int32_t ys_hit[RPC_GRID_NY];
     for (int ix = 1; ix < RPC_GRID_NX - 1; ++ix) {
         const double cx_band = grid_cell_center_x(ix);
-        if (std::fabs(cx_band) < kHardInnerGateM || std::fabs(cx_band) > 16.0) continue;
-        if (col_counts[ix - 1] + col_counts[ix] + col_counts[ix + 1] < 4) continue;
+        if (std::fabs(cx_band) < kHardInnerGateM || std::fabs(cx_band) > t.col_band_max_abs_x_m) continue;
+        if (col_counts[ix - 1] + col_counts[ix] + col_counts[ix + 1] < t.col_band_min_hits) continue;
 
         int32_t n_hits = 0;
         for (int iy = 0; iy < RPC_GRID_NY; ++iy) {
@@ -126,9 +162,9 @@ void StructureClassifier::classify(
                 ys_hit[n_hits++] = iy;
             }
         }
-        if (n_hits >= 4) {
+        if (n_hits >= t.col_band_min_hits) {
             const double span_y_band = static_cast<double>(ys_hit[n_hits - 1] - ys_hit[0]) * kGridCellSize;
-            if (span_y_band >= 6.5) {
+            if (span_y_band >= t.col_band_min_span_y_m) {
                 for (int32_t h = 0; h < n_hits; ++h) {
                     const int iy_h = ys_hit[h];
                     const double y_m = grid_cell_center_y(iy_h);
@@ -156,17 +192,17 @@ void StructureClassifier::classify(
         rem_outer_[i] = (obstacle_cand_mask[i] != 0 && !is_wb) ? 1 : 0;
     }
     if (any_wb) {
-        const int r_cells = std::max(1, static_cast<int>(std::lround(3.5 * kGridInvCellSize)));
-        extract_ccl_grid(rem_outer_, 2, 2, ccl_ws);
+        const int r_cells = std::max(1, static_cast<int>(std::lround(t.corner_neighbor_radius_m * kGridInvCellSize)));
+        extract_ccl_grid(rem_outer_, t.step2a_ccl_dy_rad, t.step2a_ccl_dx_rad, ccl_ws);
         for (int32_t c = 0; c < ccl_ws.num_components; ++c) {
             const int32_t sz = ccl_ws.comp_size[c];
-            if (sz < 2) continue;
+            if (sz < t.corner_min_cells) continue;
             const int32_t* cells = ccl_ws.cells + ccl_ws.comp_offset[c];
             const PcaStats pca = compute_component_pca(cells, sz, kappa_ema);
-            if (pca.min_d_center_m < 3.8) continue;
+            if (pca.min_d_center_m < t.corner_min_d_center_m) continue;
             double h_sum = 0.0;
             for (int32_t k = 0; k < sz; ++k) h_sum += static_cast<double>(hits[cells[k]]);
-            if (h_sum / static_cast<double>(sz) < 2.4) continue;
+            if (h_sum / static_cast<double>(sz) < t.corner_min_hits) continue;
 
             const int c_iy = clamp_i(static_cast<int>(std::floor((pca.cy_m - kGridYMin) * kGridInvCellSize)), 0, RPC_GRID_NY - 1);
             const int c_ix = clamp_i(static_cast<int>(std::floor((pca.cx_m - kGridXMin) * kGridInvCellSize)), 0, RPC_GRID_NX - 1);
@@ -184,7 +220,7 @@ void StructureClassifier::classify(
                     }
                 }
             }
-            if (near_wb && behind_free_frac(pca.cx_m, pca.cy_m) <= 0.25) {
+            if (near_wb && behind_free_frac(pca.cx_m, pca.cy_m) <= t.corner_max_behind_free_frac) {
                 for (int32_t k = 0; k < sz; ++k) out_bldg_mask[cells[k]] = 1;
             }
         }
@@ -193,15 +229,15 @@ void StructureClassifier::classify(
     // Step 2C: Range-Adaptive Deterministic POLE_EXEMPT Rescue (Plan #132C Part 1 & 2)
     int32_t base_pole_count = 0;
     for (int iy = 0; iy < RPC_GRID_NY; ++iy) {
-        const bool is_mid = (grid_cell_center_y(iy) >= 12.0);
+        const bool is_mid = (grid_cell_center_y(iy) >= t.pole_mid_range_start_m);
         const int row = iy * RPC_GRID_NX;
         for (int ix = 0; ix < RPC_GRID_NX; ++ix) {
             const int i = row + ix;
-            const bool var_ok = (snr_var == nullptr || snr_var[i] < 45.0f);
+            const bool var_ok = (snr_var == nullptr || snr_var[i] < t.pole_snr_var_max_db2);
             const bool near_cand = (!is_mid) && (out_wall_mask[i] != 0) && (out_bldg_mask[i] == 0) &&
-                                   (snr_mean[i] >= 6.8f) && (log_odds[i] >= 5.2f) && var_ok;
+                                   (snr_mean[i] >= t.pole_near_snr_min_db) && (log_odds[i] >= t.pole_near_lo_min) && var_ok;
             const bool mid_cand = is_mid && (out_wall_mask[i] != 0 || obstacle_cand_mask[i] != 0) &&
-                                  (out_bldg_mask[i] == 0) && (snr_mean[i] >= 7.5f) && (log_odds[i] >= 3.8f) && var_ok;
+                                  (out_bldg_mask[i] == 0) && (snr_mean[i] >= t.pole_mid_snr_min_db) && (log_odds[i] >= t.pole_mid_lo_min) && var_ok;
             const bool cand = near_cand || mid_cand;
             base_pole_cand_[i] = cand ? 1 : 0;
             if (cand) ++base_pole_count;
@@ -211,33 +247,33 @@ void StructureClassifier::classify(
     std::memset(bright_pole_exempt_, 0, sizeof(bright_pole_exempt_));
     if (base_pole_count > 0) {
         for (int iy = 0; iy < RPC_GRID_NY; ++iy) {
-            const bool is_mid = (grid_cell_center_y(iy) >= 12.0);
+            const bool is_mid = (grid_cell_center_y(iy) >= t.pole_mid_range_start_m);
             const int row = iy * RPC_GRID_NX;
             for (int ix = 0; ix < RPC_GRID_NX; ++ix) {
                 if (base_pole_cand_[row + ix] == 0) continue;
 
-                // 1) Compactness in Y (+-3 cells = +-1.5m) and X (+-2 cells = +-1.0m)
+                // 1) Compactness in Y and X
                 int y_cnt = 0;
-                const int y0_c = std::max(0, iy - 3);
-                const int y1_c = std::min(RPC_GRID_NY - 1, iy + 3);
+                const int y0_c = std::max(0, iy - t.pole_compact_y_rad);
+                const int y1_c = std::min(RPC_GRID_NY - 1, iy + t.pole_compact_y_rad);
                 for (int ny = y0_c; ny <= y1_c; ++ny) {
                     y_cnt += base_pole_cand_[ny * RPC_GRID_NX + ix];
                 }
-                if (y_cnt > 2) continue;
+                if (y_cnt > t.pole_compact_max_cnt) continue;
 
                 int x_cnt = 0;
-                const int x0_c = std::max(0, ix - 2);
-                const int x1_c = std::min(RPC_GRID_NX - 1, ix + 2);
+                const int x0_c = std::max(0, ix - t.pole_compact_x_rad);
+                const int x1_c = std::min(RPC_GRID_NX - 1, ix + t.pole_compact_x_rad);
                 for (int nx = x0_c; nx <= x1_c; ++nx) {
                     x_cnt += base_pole_cand_[row + nx];
                 }
-                if (x_cnt > 2) continue;
+                if (x_cnt > t.pole_compact_max_cnt) continue;
 
-                // 2) Attached non-wall road body veto in +-1.5m Y, +-0.5m X
-                const int y0_b = std::max(0, iy - 3);
-                const int y1_b = std::min(RPC_GRID_NY - 1, iy + 3);
-                const int x0_w = std::max(0, ix - 1);
-                const int x1_w = std::min(RPC_GRID_NX - 1, ix + 1);
+                // 2) Attached non-wall road body veto
+                const int y0_b = std::max(0, iy - t.pole_body_y_rad);
+                const int y1_b = std::min(RPC_GRID_NY - 1, iy + t.pole_body_y_rad);
+                const int x0_w = std::max(0, ix - t.pole_wall_nbr_x_rad);
+                const int x1_w = std::min(RPC_GRID_NX - 1, ix + t.pole_wall_nbr_x_rad);
                 int non_wall_cnt = 0;
                 for (int ny = y0_b; ny <= y1_b; ++ny) {
                     const int nrow = ny * RPC_GRID_NX;
@@ -248,11 +284,11 @@ void StructureClassifier::classify(
                         }
                     }
                 }
-                if (non_wall_cnt >= 3) continue;
+                if (non_wall_cnt >= t.pole_wide_body_min_cells) continue;
 
-                // 3) Local wall contrast: peak SNR >= mean(neighbor non-pole wall) + 2.8 dB
-                const int y0_w = std::max(0, iy - 5);
-                const int y1_w = std::min(RPC_GRID_NY - 1, iy + 5);
+                // 3) Local wall contrast check
+                const int y0_w = std::max(0, iy - t.pole_wall_nbr_y_rad);
+                const int y1_w = std::min(RPC_GRID_NY - 1, iy + t.pole_wall_nbr_y_rad);
                 double nbr_sum = 0.0;
                 int nbr_cnt = 0;
                 for (int ny = y0_w; ny <= y1_w; ++ny) {
@@ -267,7 +303,7 @@ void StructureClassifier::classify(
                 }
                 if (nbr_cnt > 0) {
                     const double nbr_snr = nbr_sum / static_cast<double>(nbr_cnt);
-                    if (static_cast<double>(snr_mean[row + ix]) - nbr_snr < 2.8) continue;
+                    if (static_cast<double>(snr_mean[row + ix]) - nbr_snr < t.pole_local_contrast_min_db) continue;
                 } else if (out_wall_mask[row + ix] != 0 || !is_mid) {
                     continue;
                 }
@@ -297,12 +333,12 @@ void StructureClassifier::classify(
                 continue;
             }
             const double xm = grid_cell_center_x(ix);
-            if (std::fabs(xm - xc_y) <= 2.3) {
+            if (std::fabs(xm - xc_y) <= t.foliage_min_d_center_m) {
                 foliage_cand_[i] = 0;
                 continue;
             }
-            const bool soft_fol = (log_odds[i] >= 1.2f) && (hits[i] >= 1.2f) &&
-                                  (hits[i] <= 3.1f) && (snr_mean[i] <= 4.5f);
+            const bool soft_fol = (log_odds[i] >= t.foliage_min_lo) && (hits[i] >= t.foliage_min_hits) &&
+                                  (hits[i] <= t.foliage_max_solid_hits) && (snr_mean[i] <= t.foliage_max_snr_db);
             const bool is_fol = soft_fol ||
                                 (cell_class[i] == RPC_CLUTTER_FOLIAGE) ||
                                 (foliage_mask != nullptr && foliage_mask[i] != 0);
@@ -311,10 +347,10 @@ void StructureClassifier::classify(
         }
     }
     if (any_fol_cand) {
-        extract_ccl_grid(foliage_cand_, 4, 3, ccl_ws);
+        extract_ccl_grid(foliage_cand_, t.foliage_ccl_dy_rad, t.foliage_ccl_dx_rad, ccl_ws);
         for (int32_t c = 0; c < ccl_ws.num_components; ++c) {
             const int32_t sz = ccl_ws.comp_size[c];
-            if (sz < 3) continue;
+            if (sz < t.foliage_min_cells) continue;
             const int32_t* cells = ccl_ws.cells + ccl_ws.comp_offset[c];
             int y0_f = RPC_GRID_NY, y1_f = 0;
             for (int32_t k = 0; k < sz; ++k) {
@@ -323,7 +359,7 @@ void StructureClassifier::classify(
                 if (iy > y1_f) y1_f = iy;
             }
             const double span_y = static_cast<double>(y1_f - y0_f + 1) * kGridCellSize;
-            if (span_y >= 2.5 || sz >= 6) {
+            if (span_y >= t.foliage_min_span_y_m || sz >= t.foliage_fallback_min_cells) {
                 for (int32_t k = 0; k < sz; ++k) out_foliage_curb_mask[cells[k]] = 1;
             }
         }
@@ -360,9 +396,10 @@ void StructureClassifier::classify(
     PrevStructSlot next_prev[RPC_MAX_STRUCTURES];
     int32_t num_next_prev = 0;
 
+    // Associates structure centroid with ego-warped prior slot of matching label for stable IDs
     auto assign_sid = [&](int32_t lbl, double cx_m, double cy_m) -> int32_t {
         int32_t best_idx = -1;
-        double best_d = 4.5;
+        double best_d = t.sid_assoc_max_dist_m;
         for (int32_t i = 0; i < num_prev_structs_; ++i) {
             if (warped_prev[i].label != lbl || used_prev[i] != 0) continue;
             const double d = std::hypot(cx_m - warped_prev[i].cx_m, cy_m - warped_prev[i].cy_m);
@@ -395,10 +432,10 @@ void StructureClassifier::classify(
     };
 
     // 1) Buildings
-    extract_ccl_grid(out_bldg_mask, 2, 2, ccl_ws);
+    extract_ccl_grid(out_bldg_mask, t.step2a_ccl_dy_rad, t.step2a_ccl_dx_rad, ccl_ws);
     for (int32_t c = 0; c < ccl_ws.num_components; ++c) {
         const int32_t sz = ccl_ws.comp_size[c];
-        if (sz < 4) continue;
+        if (sz < t.bldg_emit_min_cells) continue;
         const PcaStats pca = compute_component_pca(ccl_ws.cells + ccl_ws.comp_offset[c], sz, kappa_ema);
         const int32_t sid = assign_sid(RPC_STRUCT_BUILDING, pca.cx_m, pca.cy_m);
         RpcSceneStructure det{};
@@ -421,15 +458,14 @@ void StructureClassifier::classify(
         }
     }
 
-    // 2) Walls (dy_rad=4, dx_rad=2 + parallel-wall fragment merge)
-    extract_ccl_grid(out_wall_mask, 4, 2, ccl_ws);
-    // Assign each valid wall component to a merged group index
+    // 2) Walls (parallel-wall fragment merge)
+    extract_ccl_grid(out_wall_mask, t.wall_ccl_dy_rad, t.wall_ccl_dx_rad, ccl_ws);
     int32_t comp_group[kMaxCclComponents];
     int32_t num_groups = 0;
     for (int32_t c = 0; c < ccl_ws.num_components; ++c) {
         comp_group[c] = -1;
         const int32_t sz = ccl_ws.comp_size[c];
-        if (sz < 3) continue;
+        if (sz < t.wall_emit_min_cells) continue;
         const int32_t* cells = ccl_ws.cells + ccl_ws.comp_offset[c];
         int32_t y0_c = RPC_GRID_NY, y1_c = -1;
         double xsum_c = 0.0;
@@ -445,9 +481,9 @@ void StructureClassifier::classify(
         int32_t target_g = -1;
         for (int32_t g = 0; g < num_groups; ++g) {
             const double mxm = merged_xsum_[g] / static_cast<double>(merged_size_[g]);
-            if (std::fabs(xm_c - mxm) <= 3.0 &&
-                y0_c <= merged_y1_[g] + 5 &&
-                y1_c >= merged_y0_[g] - 5) {
+            if (std::fabs(xm_c - mxm) <= t.wall_nms_max_dx_cells &&
+                y0_c <= merged_y1_[g] + t.wall_nms_dy_pad_cells &&
+                y1_c >= merged_y0_[g] - t.wall_nms_dy_pad_cells) {
                 target_g = g;
                 break;
             }
@@ -506,10 +542,10 @@ void StructureClassifier::classify(
     }
 
     // 2B) Foliage Curbs (FOLIAGE_CURB -> persistent F1, F2, ...)
-    extract_ccl_grid(out_foliage_curb_mask, 4, 3, ccl_ws);
+    extract_ccl_grid(out_foliage_curb_mask, t.foliage_ccl_dy_rad, t.foliage_ccl_dx_rad, ccl_ws);
     for (int32_t c = 0; c < ccl_ws.num_components; ++c) {
         const int32_t sz = ccl_ws.comp_size[c];
-        if (sz < 3) continue;
+        if (sz < t.foliage_min_cells) continue;
         const PcaStats pca = compute_component_pca(ccl_ws.cells + ccl_ws.comp_offset[c], sz, kappa_ema);
         const int32_t sid = assign_sid(RPC_STRUCT_FOLIAGE_CURB, pca.cx_m, pca.cy_m);
         RpcSceneStructure det{};
@@ -533,7 +569,7 @@ void StructureClassifier::classify(
     }
 
     // 3) Isolated Bright Metallic Poles (POLE_EXEMPT)
-    extract_ccl_grid(bright_pole_exempt_, 1, 1, ccl_ws);
+    extract_ccl_grid(bright_pole_exempt_, t.pole_ccl_rad, t.pole_ccl_rad, ccl_ws);
     for (int32_t c = 0; c < ccl_ws.num_components; ++c) {
         const int32_t sz = ccl_ws.comp_size[c];
         const int32_t* cells = ccl_ws.cells + ccl_ws.comp_offset[c];
@@ -561,10 +597,10 @@ void StructureClassifier::classify(
     }
 
     // 4) Disjoint Road Objects & Hard-Guarded Shoulder Vehicles
-    extract_ccl_grid(road_obj_mask_, 2, 2, ccl_ws);
+    extract_ccl_grid(road_obj_mask_, t.step2a_ccl_dy_rad, t.step2a_ccl_dx_rad, ccl_ws);
     for (int32_t c = 0; c < ccl_ws.num_components; ++c) {
         const int32_t sz = ccl_ws.comp_size[c];
-        if (sz < 4) continue;
+        if (sz < t.road_obj_min_cells) continue;
         const PcaStats pca = compute_component_pca(ccl_ws.cells + ccl_ws.comp_offset[c], sz, kappa_ema);
         RpcSceneStructure det{};
         det.label = (pca.min_d_center_m <= kHardInnerGateM) ? RPC_STRUCT_HARD_GUARD : RPC_STRUCT_ROAD_OBJECT;
@@ -602,12 +638,13 @@ void StructureClassifier::classify(
         return (u <= 0.5f * box.l_maj_m + pad) && (v <= 0.5f * box.l_min_m + pad);
     };
     auto boxes_overlap = [&](const RpcSceneStructure& a, const RpcSceneStructure& b) -> bool {
-        if (point_in_obb(b.cx_m, b.cy_m, a, 0.25f) || point_in_obb(a.cx_m, a.cy_m, b, 0.25f)) {
+        if (point_in_obb(b.cx_m, b.cy_m, a, t.obb_overlap_pad_m) ||
+            point_in_obb(a.cx_m, a.cy_m, b, t.obb_overlap_pad_m)) {
             return true;
         }
         const float ca = std::cos(b.angle_rad);
         const float sa = std::sin(b.angle_rad);
-        const float hu = 0.35f * b.l_maj_m;
+        const float hu = t.obb_major_probe_frac * b.l_maj_m;
         return point_in_obb(b.cx_m + hu * ca, b.cy_m + hu * sa, a, 0.0f) &&
                point_in_obb(b.cx_m - hu * ca, b.cy_m - hu * sa, a, 0.0f);
     };

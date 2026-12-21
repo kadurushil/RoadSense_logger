@@ -1,5 +1,28 @@
 #pragma once
 
+/**
+ * ========================================================================================
+ * Fixed-Size Zero-Allocation Linear Algebra (`src/math/matrix_ops.hpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Provides inline stack-allocated matrix/vector math (`Vec6`, `Mat6`, `Vec3`, `Mat3`,
+ *   `Mat3x6`, `Mat6x3`) for the 6-state IMM-EKF and 3D polar Mahalanobis gating.
+ *
+ * HOW IT WORKS:
+ *   - Zero heap allocations, zero Eigen/BLAS dependencies, pure `double` precision.
+ *   - Includes symmetrization, matrix multiply/transpose helpers, and closed-form 3x3
+ *     Cholesky/inverse/log-determinant helpers for Kalman innovation covariance `S`.
+ *   - Designed so embedded MCU/DSP targets (Cortex-R4F / C674x) can compile this verbatim.
+ *
+ * VS. OLD ONBOARD TI TLV3 TRACKER:
+ *   Avoids dynamic allocations and `float32` ill-conditioning when fusing tight polar
+ *   Doppler variance (~0.1 m²/s²) with large far-range cross-range covariance (~10 m²).
+ *
+ * PYTHON MIRROR: NumPy vector/matrix ops in `tools/radar_perception_core/tracking/imm_ekf.py`
+ * ========================================================================================
+ */
+
 #include <cmath>
 #include <cstring>
 

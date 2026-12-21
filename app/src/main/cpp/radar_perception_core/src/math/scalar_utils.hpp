@@ -1,5 +1,26 @@
 #pragma once
 
+/**
+ * ========================================================================================
+ * Shared Scalar Math & Geometry Utilities (`src/math/scalar_utils.hpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Centralizes inline scalar math constants, clamping, angle wrapping, numerically stable
+ *   sigmoid, finiteness guards, C1 road-centerline curve evaluation, ego-frame warping,
+ *   and Python-compatible IEEE round-half-to-even (`rint_to_int`) helpers.
+ *
+ * HOW IT WORKS:
+ *   - `corridor_center_x()` switches from parabolic (`-0.5 * k * y^2`) to tangent-linear
+ *     beyond `y_ref = 30.0 m` so curvature estimates never blow up at 80 m range.
+ *   - `warp_xy_forward()` applies exact SE(2) rigid transform from previous sensor frame
+ *     to current frame using precomputed `(dx, dy, cos_dyaw, sin_dyaw)`.
+ *   - `rint_to_int()` uses `std::nearbyint()` to match NumPy `np.rint()` bit-for-bit.
+ *
+ * PYTHON MIRROR: Shared helpers across `tools/radar_perception_core/`
+ * ========================================================================================
+ */
+
 #include <cmath>
 #include <cstdint>
 

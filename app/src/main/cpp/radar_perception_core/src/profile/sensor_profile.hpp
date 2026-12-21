@@ -1,5 +1,33 @@
 #pragma once
 
+/**
+ * ========================================================================================
+ * Sensor Noise & Antenna Physics Profile (`src/profile/sensor_profile.hpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Wraps `RpcProfile` and evaluates calibrated AWR1843BOOST physics models:
+ *   two-way azimuth gain LUT, range-CFAR Excess SNR, elevation Z trust weight, and
+ *   range/SNR-dependent polar measurement variances `(var_r, var_theta, var_vr)`.
+ *
+ * HOW IT WORKS:
+ *   - Holds empirical sensor constants loaded from `RpcProfile` (or calibrated defaults
+ *     from `make_default_raw()`).
+ *   - Clamps two-way azimuth gain LUT entries to `<= 0 dB` so off-boresight compensation
+ *     never artificially attenuates SNR.
+ *   - Feeds adaptive variances into Stage 1 (physics filter), Stage 2A (DOGMa grid),
+ *     Stage 2B (Polar DBSCAN & IMM-EKF), and `track_promoter`.
+ *
+ * VS. OLD ONBOARD TI TLV3 TRACKER:
+ *   The legacy TI tracker assumed constant isotropic measurement noise and ignored
+ *   AWR1843 azimuth gain roll-off, CFAR range floors, and elevation collapse beyond 12 m.
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/profile.py`
+ * TUNING:        `include/tuning_params.hpp` (algorithmic gates); `make_default_raw()`
+ *                in `sensor_profile.cpp` (empirical sensor physics constants)
+ * ========================================================================================
+ */
+
 #include "rpc_types.h"
 
 namespace rpc {

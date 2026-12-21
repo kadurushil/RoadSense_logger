@@ -1,4 +1,30 @@
+/**
+ * ========================================================================================
+ * Top-Level Perception Pipeline Orchestrator Impl (`src/engine.cpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Wires all 5 radar perception stages together for one 20 Hz frame inside a single
+ *   zero-per-frame-heap-allocation `RadarPerceptionEngine` instance (~1.35 MB fixed state).
+ *
+ * HOW IT WORKS (per-frame execution order):
+ *   - Stage 0:    `ego_estimator_.update()` -> tiered CAN/IMU/RANSAC ego velocity & ZUPT.
+ *   - Sign fix:   Applies `z_sign` so TI DSP inverted elevation becomes +Z up.
+ *   - Stage 1:    `preprocessor_.process()` -> Excess SNR, `world_vr`, FFT veto & multipath tags.
+ *   - Stage 2A:   Builds predicted dynamic OBB footprints from previous frame for carve-out,
+ *                 then runs `occupancy_grid_.update()` (DOGMa grid + Scene + S10001+ + VRU seeds).
+ *   - Stage 2B:   `dynamic_tracker_.update()` (GTRACK alloc, IMM-EKF, Polar DBSCAN, arbitration).
+ *   - Part A OBB: Suppresses static tracks & `ROAD_OBJECT`/`HARD_GUARD` overlapping moving D1.. OBBs.
+ *   - Stage 2D:   `track_promoter_.apply()` (semantic enrichment, ADAS zones, P20001+ promotion).
+ *   - Stage 2C:   `compute_drivable_freespace()` (obstacle-carved 60-bin corridor).
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/engine.py`
+ * TUNING:        `include/tuning_params.hpp -> kTuning.arbitration`
+ * ========================================================================================
+ */
+
 #include "engine.hpp"
+#include "tuning_params.hpp"
 #include "math/scalar_utils.hpp"
 
 #include <algorithm>
@@ -15,6 +41,7 @@ RadarPerceptionEngine::RadarPerceptionEngine(const RpcProfile* profile)
       occupancy_grid_(profile_),
       dynamic_tracker_(profile_) {}
 
+/** Resets every stateful subsystem (ego EMA, DOGMa grid, tracks, promoter, cached D1.. list). */
 void RadarPerceptionEngine::reset() {
     ego_estimator_.reset();
     occupancy_grid_.reset();
@@ -23,6 +50,10 @@ void RadarPerceptionEngine::reset() {
     num_prev_dynamic_ = 0;
 }
 
+/**
+ * Executes the complete 5-stage pipeline on one TLV1 point cloud frame.
+ * Returns 0 on success, -1 if `out` is null, -2 if `num_points < 0`, -3 if input arrays are null.
+ */
 int32_t RadarPerceptionEngine::process_frame(
     int32_t num_points,
     const float* xr,
@@ -64,17 +95,20 @@ int32_t RadarPerceptionEngine::process_frame(
     );
 
     // Build predicted moving D* OBB footprints from previous frame for Dynamic-First DOGMa carve-out
+    const EngineArbitrationTuning& arb = kTuning.arbitration;
     const float dt_clamped = clamp_f(dt_s, 0.005f, 0.25f);
     DynamicFootprint dyn_fps[RPC_MAX_DYNAMIC_TRACKS];
     int32_t num_dyn_fps = 0;
     for (int32_t i = 0; i < num_prev_dynamic_; ++i) {
         const RpcTrackOutput& d = prev_dynamic_tracks_[i];
-        if ((d.state == RPC_TRACK_STATE_CONFIRMED || d.state == RPC_TRACK_STATE_COASTED) && d.hits >= 4) {
+        if ((d.state == RPC_TRACK_STATE_CONFIRMED || d.state == RPC_TRACK_STATE_COASTED) && d.hits >= arb.min_dyn_hits) {
             const double wspd = std::hypot(
                 static_cast<double>(d.vx) + static_cast<double>(ego.vx_right_mps),
                 static_cast<double>(d.vy) + static_cast<double>(ego.vy_fwd_mps)
             );
-            const double min_w = (d.class_hint == RPC_CLASS_VRU && d.major_size < 1.8f) ? 0.65 : 1.50;
+            const double min_w = (d.class_hint == RPC_CLASS_VRU && d.major_size < arb.vru_max_major_m)
+                                     ? arb.min_wspd_vru_mps
+                                     : arb.min_wspd_vehicle_mps;
             if (wspd >= min_w) {
                 dyn_fps[num_dyn_fps++] = DynamicFootprint{
                     d.x + d.vx * dt_clamped,
@@ -122,12 +156,14 @@ int32_t RadarPerceptionEngine::process_frame(
     int32_t n_active_dyn = 0;
     for (int32_t i = 0; i < n_dynamic; ++i) {
         const RpcTrackOutput& d = dynamic_tracks_[i];
-        if ((d.state == RPC_TRACK_STATE_CONFIRMED || d.state == RPC_TRACK_STATE_COASTED) && d.hits >= 4) {
+        if ((d.state == RPC_TRACK_STATE_CONFIRMED || d.state == RPC_TRACK_STATE_COASTED) && d.hits >= arb.min_dyn_hits) {
             const double wspd = std::hypot(
                 static_cast<double>(d.vx) + static_cast<double>(ego.vx_right_mps),
                 static_cast<double>(d.vy) + static_cast<double>(ego.vy_fwd_mps)
             );
-            const double min_w = (d.class_hint == RPC_CLASS_VRU && d.major_size < 1.8f) ? 0.65 : 1.50;
+            const double min_w = (d.class_hint == RPC_CLASS_VRU && d.major_size < arb.vru_max_major_m)
+                                     ? arb.min_wspd_vru_mps
+                                     : arb.min_wspd_vehicle_mps;
             if (wspd >= min_w) {
                 active_dyn_idx[n_active_dyn++] = i;
             }
@@ -177,7 +213,7 @@ int32_t RadarPerceptionEngine::process_frame(
     int32_t n_filtered_stat = 0;
     for (int32_t i = 0; i < n_static; ++i) {
         const RpcTrackOutput& st = static_tracks_[i];
-        const double st_pad = 0.65 + 0.5 * std::min(static_cast<double>(st.minor_size), 2.0);
+        const double st_pad = arb.static_overlap_pad_m + 0.5 * std::min(static_cast<double>(st.minor_size), arb.static_overlap_minor_cap_m);
         if (n_active_dyn == 0 || !overlaps_dyn_obb(static_cast<double>(st.x), static_cast<double>(st.y), st_pad)) {
             filtered_stat[n_filtered_stat++] = st;
         }
@@ -187,7 +223,7 @@ int32_t RadarPerceptionEngine::process_frame(
         for (int32_t i = 0; i < corridor_.num_structures; ++i) {
             const RpcSceneStructure& s = corridor_.structures[i];
             if ((s.label == RPC_STRUCT_ROAD_OBJECT || s.label == RPC_STRUCT_HARD_GUARD) &&
-                overlaps_dyn_obb(static_cast<double>(s.cx_m), static_cast<double>(s.cy_m), 0.65)) {
+                overlaps_dyn_obb(static_cast<double>(s.cx_m), static_cast<double>(s.cy_m), arb.struct_overlap_pad_m)) {
                 continue;
             }
             corridor_.structures[kept_s++] = s;
@@ -240,7 +276,7 @@ int32_t RadarPerceptionEngine::process_frame(
         const RpcSceneStructure& s = corridor_.structures[i];
         if (n_active_dyn > 0 &&
             (s.label == RPC_STRUCT_ROAD_OBJECT || s.label == RPC_STRUCT_HARD_GUARD) &&
-            overlaps_dyn_obb(static_cast<double>(s.cx_m), static_cast<double>(s.cy_m), 0.65)) {
+            overlaps_dyn_obb(static_cast<double>(s.cx_m), static_cast<double>(s.cy_m), arb.struct_overlap_pad_m)) {
             continue;
         }
         out->out_structures[n_struct_out++] = s;

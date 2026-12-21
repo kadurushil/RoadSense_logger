@@ -1,5 +1,24 @@
 #pragma once
 
+/**
+ * ========================================================================================
+ * DOGMa Occupancy Grid Geometry Constants (`src/grid/grid_constants.hpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Defines the physical BEV metric bounds (`X: [-30, +30] m`, `Y: [0, 80] m`, `0.5 m`
+ *   cells -> `120 x 160 = 19,200` cells) and inline world <-> grid index conversions.
+ *
+ * HOW IT WORKS:
+ *   - Row-major flattened indexing: `idx = iy * RPC_GRID_NX + ix`.
+ *   - `world_to_ix()` / `world_to_iy()` use `std::floor((coord - min) * inv_cell_size)`.
+ *   - Shared by `occupancy_grid.*`, `static_tracker.*`, `connected_components.*`,
+ *     `structure_classifier.*`, `road_corridor.*`, and `track_promoter.*`.
+ *
+ * PYTHON MIRROR: Grid constants in `tools/radar_perception_core/grid/occupancy_grid.py`
+ * ========================================================================================
+ */
+
 #include "rpc_types.h"
 
 #include <cmath>

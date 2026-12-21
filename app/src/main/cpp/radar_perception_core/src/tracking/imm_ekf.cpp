@@ -1,4 +1,29 @@
+/**
+ * ========================================================================================
+ * Stage 2B-1: 6D 2-Model CV/CA IMM-EKF Impl (`src/tracking/imm_ekf.cpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Implements the 6-state `[px, py, vx, vy, ax, ay]` Interacting Multiple Model Extended
+ *   Kalman Filter blending Model 0 (Constant Velocity) and Model 1 (Constant Acceleration)
+ *   with exact nonlinear polar measurement updates `(r, theta, vr)` in `double` precision.
+ *
+ * HOW IT WORKS:
+ *   - `build_F_Q()`: constructs discrete transition `F` and process noise `Q` per model.
+ *   - `ego_compensate_state()`: transforms position, velocity, accel & covariance by
+ *     current frame SE(2) ego motion (`R6 * P * R6^T`), skipped at ZUPT standstill.
+ *   - `imm_ekf_predict()`: Markov mixing -> per-model prediction -> Gaussian moment fusion.
+ *   - `imm_ekf_update_polar()`: computes analytical 3x6 polar Jacobian `H`, innovation
+ *     covariance `S`, Joseph-form covariance update (guaranteed PSD), Bayesian model
+ *     probability update (clamped `[mu_min, mu_max]` to prevent mode lock), and returns NIS.
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/tracking/imm_ekf.py`
+ * TUNING:        `include/tuning_params.hpp -> kTuning.imm`
+ * ========================================================================================
+ */
+
 #include "imm_ekf.hpp"
+#include "tuning_params.hpp"
 #include "../math/scalar_utils.hpp"
 
 #include <algorithm>
@@ -7,25 +32,26 @@
 namespace rpc {
 
 namespace {
-constexpr double kPiTrans[2][2] = {{0.94, 0.06}, {0.10, 0.90}};
 
+// Builds 6x6 state transition F and process noise Q for model 0 (CV) or model 1 (CA).
 void build_F_Q(int model_id, double dt, Mat6& F, Mat6& Q) {
+    const ImmEkfTuning& t = kTuning.imm;
     const double dt2 = 0.5 * dt * dt;
     F = mat6_eye();
     Q = mat6_zero();
     F.m[0][2] = dt;
     F.m[1][3] = dt;
 
-    constexpr int ix[3] = {0, 2, 4};
-    constexpr int iy[3] = {1, 3, 5};
+    constexpr int ix[3] = {0, 2, 4};  // Lateral block indices: [px, vx, ax]
+    constexpr int iy[3] = {1, 3, 5};  // Longitudinal block indices: [py, vy, ay]
 
     if (model_id == 0) {
-        // CV model
-        F.m[4][4] = 0.4;
-        F.m[5][5] = 0.4;
-        const double q_ax = 0.55 * 0.55;
-        const double q_ay = 1.20 * 1.20;
-        const double Gx[3] = {dt2, dt, 0.2};
+        // Model 0: Constant Velocity (rapidly damps acceleration toward zero)
+        F.m[4][4] = t.cv_accel_decay;
+        F.m[5][5] = t.cv_accel_decay;
+        const double q_ax = t.cv_sa_lat * t.cv_sa_lat;
+        const double q_ay = t.cv_sa_lon * t.cv_sa_lon;
+        const double Gx[3] = {dt2, dt, t.cv_g_accel};
         for (int a = 0; a < 3; ++a) {
             for (int b = 0; b < 3; ++b) {
                 const double g = Gx[a] * Gx[b];
@@ -34,15 +60,15 @@ void build_F_Q(int model_id, double dt, Mat6& F, Mat6& Q) {
             }
         }
     } else {
-        // CA model
+        // Model 1: Constant Acceleration (gentle jerk process noise)
         F.m[0][4] = dt2;
         F.m[1][5] = dt2;
         F.m[2][4] = dt;
         F.m[3][5] = dt;
-        F.m[4][4] = 0.92;
-        F.m[5][5] = 0.92;
-        const double q_jx = 0.65 * 0.65;
-        const double q_jy = 1.80 * 1.80;
+        F.m[4][4] = t.ca_accel_decay;
+        F.m[5][5] = t.ca_accel_decay;
+        const double q_jx = t.ca_sj_lat * t.ca_sj_lat;
+        const double q_jy = t.ca_sj_lon * t.ca_sj_lon;
         const double dt3 = (dt * dt * dt) / 6.0;
         const double Gj[3] = {dt3, dt2, dt};
         for (int a = 0; a < 3; ++a) {
@@ -55,11 +81,13 @@ void build_F_Q(int model_id, double dt, Mat6& F, Mat6& Q) {
     }
 }
 
+// Rotates & translates 6D track state and covariance by ego motion (skipped at standstill).
 void ego_compensate_state(Vec6& x, Mat6& P, const RpcEgoState& ego) {
     if (ego.is_standstill != 0) return;
     const double c = std::cos(static_cast<double>(ego.delta_yaw_rad));
     const double s = std::sin(static_cast<double>(ego.delta_yaw_rad));
 
+    // Block-diagonal 6x6 rotation matrix: R6 = diag(R2, R2, R2) for [pos, vel, acc]
     Mat6 R6 = mat6_zero();
     for (int blk = 0; blk < 6; blk += 2) {
         R6.m[blk][blk] = c;
@@ -81,24 +109,34 @@ void ego_compensate_state(Vec6& x, Mat6& P, const RpcEgoState& ego) {
     x.v[4] = ax * c + ay * s;
     x.v[5] = -ax * s + ay * c;
 
+    // P_new = R6 * P * R6^T
     Mat6 RP = mat6_mul(R6, P);
     P = mat6_mul_transpose_b(RP, R6);
 }
 }  // namespace
 
+/** Initializes both CV and CA models identically with diagonal prior covariance `init_p0_diag`. */
 void imm_ekf_init(ImmEkfState& st, double px, double py, double vx, double vy) {
+    const ImmEkfTuning& t = kTuning.imm;
     Vec6 x0{{px, py, vx, vy, 0.0, 0.0}};
-    Mat6 P0 = mat6_diag(0.7, 0.7, 2.5, 2.0, 1.0, 1.8);
+    Mat6 P0 = mat6_diag(
+        t.init_p0_diag[0], t.init_p0_diag[1], t.init_p0_diag[2],
+        t.init_p0_diag[3], t.init_p0_diag[4], t.init_p0_diag[5]
+    );
     st.x_fused = x0;
     st.P_fused = P0;
     st.x_models[0] = x0;
     st.x_models[1] = x0;
     st.P_models[0] = P0;
     st.P_models[1] = P0;
-    st.mu[0] = 0.65;
-    st.mu[1] = 0.35;
+    st.mu[0] = t.init_mu_cv;
+    st.mu[1] = t.init_mu_ca;
 }
 
+/**
+ * Evaluates nonlinear polar measurement model `h(x) = [r, atan2(px, py), vr]` and its exact
+ * analytical 3x6 Jacobian `H = dh/dx` accounting for bumper-mounted sensor velocity `(v_sens_x, v_sens_y)`.
+ */
 void imm_ekf_polar_h_and_H(
     const Vec6& x,
     double v_sens_x,
@@ -133,6 +171,7 @@ void imm_ekf_polar_h_and_H(
     H_out.m[2][3] = py / r;
 }
 
+/** Fuses CV and CA state/covariance pairs via Gaussian moment matching weighted by `st.mu`. */
 void imm_ekf_fuse(ImmEkfState& st) {
     const double w0 = st.mu[0];
     const double w1 = st.mu[1];
@@ -156,17 +195,24 @@ void imm_ekf_fuse(ImmEkfState& st) {
     st.P_fused = mat6_symmetrize(Pf);
 }
 
+/** Performs one IMM interaction (mixing), per-model CV/CA prediction, ego compensation, and fusion. */
 void imm_ekf_predict(ImmEkfState& st, double dt, const RpcEgoState& ego) {
+    const ImmEkfTuning& t = kTuning.imm;
+    const double pi_trans[2][2] = {
+        {t.pi_cv_to_cv, 1.0 - t.pi_cv_to_cv},
+        {1.0 - t.pi_ca_to_ca, t.pi_ca_to_ca}
+    };
+
     // 1. IMM interaction / mixing
     double c_bar[2];
-    c_bar[0] = std::max(kPiTrans[0][0] * st.mu[0] + kPiTrans[1][0] * st.mu[1], 1e-6);
-    c_bar[1] = std::max(kPiTrans[0][1] * st.mu[0] + kPiTrans[1][1] * st.mu[1], 1e-6);
+    c_bar[0] = std::max(pi_trans[0][0] * st.mu[0] + pi_trans[1][0] * st.mu[1], 1e-6);
+    c_bar[1] = std::max(pi_trans[0][1] * st.mu[0] + pi_trans[1][1] * st.mu[1], 1e-6);
 
     Vec6 x_mix[2];
     Mat6 P_mix[2];
     for (int j = 0; j < 2; ++j) {
-        const double w0 = (kPiTrans[0][j] * st.mu[0]) / c_bar[j];
-        const double w1 = (kPiTrans[1][j] * st.mu[1]) / c_bar[j];
+        const double w0 = (pi_trans[0][j] * st.mu[0]) / c_bar[j];
+        const double w1 = (pi_trans[1][j] * st.mu[1]) / c_bar[j];
         Vec6 xm{};
         for (int i = 0; i < 6; ++i) {
             xm.v[i] = w0 * st.x_models[0].v[i] + w1 * st.x_models[1].v[i];
@@ -208,6 +254,7 @@ void imm_ekf_predict(ImmEkfState& st, double dt, const RpcEgoState& ego) {
     imm_ekf_fuse(st);
 }
 
+/** Updates both models with polar measurement `(r, th, vr)` using Joseph-form covariance; returns blended NIS. */
 double imm_ekf_update_polar(
     ImmEkfState& st,
     const Vec3& z_polar,
@@ -215,6 +262,7 @@ double imm_ekf_update_polar(
     double v_sens_x,
     double v_sens_y
 ) {
+    const ImmEkfTuning& t = kTuning.imm;
     double likelihoods[2] = {1e-12, 1e-12};
     double nis_models[2] = {0.0, 0.0};
 
@@ -230,7 +278,6 @@ double imm_ekf_update_polar(
         Mat3 S_inv{};
         double det_S = 1e-6;
         if (!mat3_inv(S, S_inv, det_S)) {
-            // Diagonal fallback if degenerate
             det_S = 1e-6;
             for (int d = 0; d < 3; ++d) {
                 S_inv.m[d][d] = (std::fabs(S.m[d][d]) > 1e-9) ? (1.0 / S.m[d][d]) : 0.0;
@@ -250,14 +297,15 @@ double imm_ekf_update_polar(
         likelihoods[j] = std::exp(-0.5 * std::min(nis, 30.0)) / std::sqrt(det_S);
     }
 
+    // Bayesian model probability update with clamping to avoid mode lock-in
     double post[2] = {
         st.mu[0] * std::max(likelihoods[0], 1e-12),
         st.mu[1] * std::max(likelihoods[1], 1e-12)
     };
     const double post_sum = post[0] + post[1];
     if (post_sum > 0.0) {
-        st.mu[0] = clamp_d(post[0] / post_sum, 0.02, 0.98);
-        st.mu[1] = clamp_d(post[1] / post_sum, 0.02, 0.98);
+        st.mu[0] = clamp_d(post[0] / post_sum, t.mu_min, t.mu_max);
+        st.mu[1] = clamp_d(post[1] / post_sum, t.mu_min, t.mu_max);
         const double m_sum = st.mu[0] + st.mu[1];
         st.mu[0] /= m_sum;
         st.mu[1] /= m_sum;

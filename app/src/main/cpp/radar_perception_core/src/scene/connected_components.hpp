@@ -1,5 +1,23 @@
 #pragma once
 
+/**
+ * ========================================================================================
+ * Stage 2A-2: 2D Grid CCL & 2x2 PCA Geometry (`src/scene/connected_components.hpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Provides zero-allocation BFS connected-component labeling (`extract_ccl_grid`) and
+ *   closed-form 2x2 PCA shape analysis (`compute_component_pca`) over the 160x120 grid.
+ *
+ * HOW IT WORKS:
+ *   - Uses flat packed cell indices (`iy * RPC_GRID_NX + ix`) and a single contiguous
+ *     `CclWorkspace` buffer (~240 KB) reused every frame with zero heap allocations.
+ *   - Computes eigenvalues/angle analytically (no Eigen/LAPACK dependency).
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/scene/connected_components.py`
+ * ========================================================================================
+ */
+
 #include "rpc_types.h"
 
 #include <cstdint>

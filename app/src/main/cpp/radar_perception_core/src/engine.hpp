@@ -1,5 +1,29 @@
 #pragma once
 
+/**
+ * ========================================================================================
+ * Top-Level Dual-Path Radar Perception Engine (`src/engine.hpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Orchestrates the complete 20 Hz pipeline with ZERO per-frame heap allocation
+ *   (~1.35 MB fixed workspace per engine instance):
+ *     Stage 0  (`src/ego/`)      -> Tiered Ego-Motion + Grade-Safe ZUPT Standstill Lock
+ *     Stage 1  (`src/physics/`)  -> Physics Preprocessor + 6-Detector Multipath Tagger
+ *     Stage 2A (`src/grid/`)     -> Double-Buffered 2D DOGMa Grid + Static S* Tracker
+ *     Stage 2B (`src/tracking/`) -> Polar Mahalanobis GTRACK + 6D IMM-EKF + Polar DBSCAN
+ *     Stage 2D (`src/scene/`)    -> Semantic Track Promotion & ADAS Relevance Gate
+ *     Stage 2C (`src/scene/`)    -> Obstacle-Carved 20 Hz Drivable Free-Space Corridor
+ *
+ * VS. OLD ONBOARD TI TLV3 TRACKER:
+ *   Replaces stateless single-path clustering with a dual-path Dynamic/Static world,
+ *   Dynamic-First OBB carve-out, zero-overlap mutual exclusion, and semantic classes.
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/engine.py`
+ * TUNING:        `include/tuning_params.hpp -> kTuning.arbitration`
+ * ========================================================================================
+ */
+
 #include "rpc_types.h"
 #include "ego/ego_motion.hpp"
 #include "grid/occupancy_grid.hpp"

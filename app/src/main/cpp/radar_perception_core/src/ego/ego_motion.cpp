@@ -1,5 +1,30 @@
+/**
+ * ========================================================================================
+ * Stage 0-B: Tiered Ego-Motion Fusion & ZUPT Impl (`src/ego/ego_motion.cpp`)
+ * ========================================================================================
+ *
+ * WHAT THIS FILE DOES:
+ *   Fuses VCU CAN wheel speed (preferred), legacy TLV5 CAN speed, CAN/phone gyro yaw
+ *   rate, GNSS speed, and 0 ms-lag Doppler RANSAC into a filtered `RpcEgoState` with
+ *   per-frame displacements `(delta_x_m, delta_y_m, delta_yaw_rad)` and standstill lock.
+ *
+ * HOW IT WORKS:
+ *   1. Always executes `estimate_doppler_ransac()` to feed watchdogs and zero-lag blend.
+ *   2. Watchdog 1 flags frozen/stuck CAN speed when stationary anchors contradict it.
+ *   3. Watchdog 2 flags silent stuck-zero CAN yaw when phone gyro confirms turning.
+ *   4. Selects tier (`CAN_GYRO` -> `IMU_RANSAC` -> `PURE_RADAR`), applies asymmetric EMA
+ *      smoothing, and enforces yaw deadbands to reject windshield vibration.
+ *   5. Runs hysteresis-based Grade-Safe ZUPT (never trusts raw accel magnitude on slopes)
+ *      and slowly learns phone gyro zero-bias while verified motionless.
+ *
+ * PYTHON MIRROR: `tools/radar_perception_core/ego/ego_motion.py`
+ * TUNING:        `include/tuning_params.hpp -> kTuning.ego`
+ * ========================================================================================
+ */
+
 #include "ego_motion.hpp"
 #include "doppler_ransac.hpp"
+#include "tuning_params.hpp"
 #include "../math/scalar_utils.hpp"
 
 #include <cmath>
@@ -8,6 +33,7 @@
 namespace rpc {
 
 namespace {
+// Constructs an all-NaN hint when caller passes nullptr (degrades cleanly to pure radar RANSAC).
 RpcEgoHint make_empty_hint() {
     const float nan_f = std::numeric_limits<float>::quiet_NaN();
     RpcEgoHint h{};
@@ -28,6 +54,7 @@ EgoMotionEstimator::EgoMotionEstimator(const SensorProfile& profile)
     reset();
 }
 
+/** Resets EMA states, gyro bias estimate, ZUPT hysteresis streaks, and CAN watchdogs. */
 void EgoMotionEstimator::reset() {
     vx_filt_ = 0.0;
     vy_filt_ = 0.0;
@@ -44,6 +71,10 @@ void EgoMotionEstimator::reset() {
     can_spd_watchdog_stuck_ = false;
 }
 
+/**
+ * Updates ego-motion estimate for one radar frame of duration `dt_s` (clamped [5 ms, 250 ms]).
+ * `ego_hint` may be nullptr, in which case estimation degrades cleanly to pure-radar RANSAC.
+ */
 RpcEgoState EgoMotionEstimator::update(
     int32_t num_points,
     const float* xr,
@@ -52,10 +83,12 @@ RpcEgoState EgoMotionEstimator::update(
     float dt_s,
     const RpcEgoHint* ego_hint
 ) {
+    const EgoMotionTuning& t = kTuning.ego;
     const RpcEgoHint hint = (ego_hint != nullptr) ? *ego_hint : make_empty_hint();
     const double dt = clamp_d(static_cast<double>(dt_s), 0.005, 0.25);
 
-    const RansacResult ran = estimate_doppler_ransac(num_points, xr, yr, vr);
+    // Always run Doppler RANSAC so watchdogs & zero-lag CAN blending work on every frame
+    const RansacResult ran = estimate_doppler_ransac(num_points, xr, yr, vr, t.ransac_inlier_thresh_mps);
     const double vx_r = ran.vx_right_mps;
     const double vy_r = ran.vy_fwd_mps;
     const double inl_ratio = ran.inlier_ratio;
@@ -65,39 +98,46 @@ RpcEgoState EgoMotionEstimator::update(
     const bool has_phone_yaw = is_finite_f(hint.phone_yaw_rate_radps);
     const bool has_gnss = is_finite_f(hint.gnss_speed_mps);
 
+    // Resolve external CAN speed (prefer direct VCU wheel speed over lagged TLV5 echo)
     double ext_spd = std::numeric_limits<double>::quiet_NaN();
     if (has_wheel_spd) {
         const double w_mag = std::fabs(static_cast<double>(hint.wheel_speed_mps));
-        ext_spd = (vy_r < -0.45 && inl_ratio >= 0.45) ? -w_mag : w_mag;
+        // Unsigned wheel speed: flip sign negative when RANSAC strongly confirms reverse motion
+        ext_spd = (vy_r < t.wheel_reverse_vy_thresh_mps && inl_ratio >= t.wheel_reverse_min_inlier)
+                      ? -w_mag
+                      : w_mag;
     } else if (has_tlv5_spd) {
         ext_spd = static_cast<double>(hint.can_speed_mps);
     }
 
-    // Count stationary roadside anchor points (|vr| <= 0.50 m/s) & check IMU stillness
+    // Count stationary roadside anchors (|vr| <= zero_vr_thresh_mps) & check IMU stillness
     int32_t zero_vr_cnt = 0;
     for (int32_t i = 0; i < num_points; ++i) {
-        if (std::fabs(static_cast<double>(vr[i])) <= 0.50) {
+        if (std::fabs(static_cast<double>(vr[i])) <= t.zero_vr_thresh_mps) {
             ++zero_vr_cnt;
         }
     }
     const bool imu_still = is_finite_f(hint.phone_gyro_norm_radps) &&
-                           std::fabs(static_cast<double>(hint.phone_gyro_norm_radps)) < 0.06;
+                           std::fabs(static_cast<double>(hint.phone_gyro_norm_radps)) < t.imu_still_gyro_radps;
 
-    // Watchdog for frozen/stuck CAN speed (guard against oncoming truck hijacking RANSAC at standstill)
+    // Watchdog 1: Frozen/stuck CAN speed (protects against oncoming truck hijacking RANSAC at stop)
     if (is_finite_d(ext_spd)) {
-        const bool legit_zero = (std::fabs(ext_spd) < 0.25) && (imu_still || zero_vr_cnt >= 4);
+        const bool legit_zero = (std::fabs(ext_spd) < t.can_legit_zero_spd_mps) &&
+                                (imu_still || zero_vr_cnt >= t.zero_vr_min_anchors);
         if (legit_zero) {
             can_spd_stuck_streak_ = 0;
             can_spd_watchdog_stuck_ = false;
-        } else if (has_can_spd_prev_ && std::fabs(ext_spd - can_spd_prev_) < 1e-4) {
-            if (inl_ratio >= 0.50 && num_points >= 8 && std::fabs(vy_r - ext_spd) > 0.85) {
+        } else if (has_can_spd_prev_ && std::fabs(ext_spd - can_spd_prev_) < t.can_spd_stuck_eps_mps) {
+            if (inl_ratio >= t.can_spd_stuck_min_inlier &&
+                num_points >= t.can_spd_stuck_min_pts &&
+                std::fabs(vy_r - ext_spd) > t.can_spd_stuck_diff_mps) {
                 ++can_spd_stuck_streak_;
-                if (can_spd_stuck_streak_ >= 10) {
+                if (can_spd_stuck_streak_ >= t.can_spd_stuck_streak) {
                     can_spd_watchdog_stuck_ = true;
                 }
             }
         } else {
-            if (!can_spd_watchdog_stuck_ || std::fabs(vy_r - ext_spd) <= 0.65) {
+            if (!can_spd_watchdog_stuck_ || std::fabs(vy_r - ext_spd) <= t.can_spd_recover_diff_mps) {
                 can_spd_stuck_streak_ = 0;
                 can_spd_watchdog_stuck_ = false;
             }
@@ -111,15 +151,16 @@ RpcEgoState EgoMotionEstimator::update(
 
     const bool has_can_spd = is_finite_d(ext_spd) && (!can_spd_watchdog_stuck_);
 
-    // Watchdog for silent stuck CAN IMU yaw rate
+    // Watchdog 2: Silent stuck-zero CAN IMU yaw rate during actual turns
     if (has_can_spd && is_finite_f(hint.can_yaw_rate_radps)) {
-        if (std::fabs(static_cast<double>(hint.can_yaw_rate_radps)) > 1e-3) {
+        if (std::fabs(static_cast<double>(hint.can_yaw_rate_radps)) > t.can_yaw_active_eps_radps) {
             can_yaw_zero_moving_streak_ = 0;
             can_yaw_watchdog_stuck_ = false;
-        } else if (std::fabs(ext_spd) > 1.0 && has_phone_yaw &&
-                   std::fabs(static_cast<double>(hint.phone_yaw_rate_radps)) > 0.06) {
+        } else if (std::fabs(ext_spd) > t.can_yaw_stuck_min_spd_mps &&
+                   has_phone_yaw &&
+                   std::fabs(static_cast<double>(hint.phone_yaw_rate_radps)) > t.can_yaw_stuck_phone_min_radps) {
             ++can_yaw_zero_moving_streak_;
-            if (can_yaw_zero_moving_streak_ >= 8) {
+            if (can_yaw_zero_moving_streak_ >= t.can_yaw_stuck_streak) {
                 can_yaw_watchdog_stuck_ = true;
             }
         }
@@ -130,22 +171,23 @@ RpcEgoState EgoMotionEstimator::update(
                              (!can_yaw_watchdog_stuck_) &&
                              is_finite_f(hint.can_yaw_rate_radps);
 
-    const bool ransac_strong = (num_points >= 8) && (inl_ratio >= 0.48);
+    // Tier selection & zero-lag complementary RANSAC blending
+    const bool ransac_strong = (num_points >= t.ransac_strong_min_pts) && (inl_ratio >= t.ransac_strong_min_inlier);
     double raw_vx = 0.0;
     double raw_vy = 0.0;
     double raw_yaw = 0.0;
     int32_t tier = RPC_EGO_TIER_PURE_RADAR;
 
     if (has_can_spd) {
-        if (ransac_strong && std::fabs(vy_r - ext_spd) <= 1.5) {
-            const double w_ran = has_wheel_spd ? 0.55 : 0.70;
+        if (ransac_strong && std::fabs(vy_r - ext_spd) <= t.ransac_blend_max_diff_mps) {
+            const double w_ran = has_wheel_spd ? t.ransac_blend_wheel_weight : t.ransac_blend_tlv5_weight;
             raw_vy = w_ran * vy_r + (1.0 - w_ran) * ext_spd;
         } else {
             raw_vy = ext_spd;
         }
         raw_vx = 0.0;
         if (has_can_yaw) {
-            raw_yaw = -static_cast<double>(hint.can_yaw_rate_radps);
+            raw_yaw = -static_cast<double>(hint.can_yaw_rate_radps);  // CW+ CAN gyro -> CCW+ Radar ISO
         } else if (has_phone_yaw) {
             raw_yaw = static_cast<double>(profile_.raw().phone_yaw_sign) *
                       (static_cast<double>(hint.phone_yaw_rate_radps) - phone_yaw_bias_);
@@ -154,42 +196,43 @@ RpcEgoState EgoMotionEstimator::update(
         }
         tier = RPC_EGO_TIER_CAN_GYRO;
     } else if (has_phone_yaw) {
-        raw_vx = (inl_ratio >= 0.35) ? vx_r : (vx_filt_ * 0.8);
-        raw_vy = (inl_ratio >= 0.35) ? vy_r : (vy_filt_ * 0.9);
+        raw_vx = (inl_ratio >= t.ransac_fallback_min_inlier) ? vx_r : (vx_filt_ * t.ransac_fallback_vx_decay);
+        raw_vy = (inl_ratio >= t.ransac_fallback_min_inlier) ? vy_r : (vy_filt_ * t.ransac_fallback_vy_decay);
         raw_yaw = static_cast<double>(profile_.raw().phone_yaw_sign) *
                   (static_cast<double>(hint.phone_yaw_rate_radps) - phone_yaw_bias_);
         tier = RPC_EGO_TIER_IMU_RANSAC;
     } else {
-        raw_vx = (inl_ratio >= 0.35) ? vx_r : (vx_filt_ * 0.8);
-        raw_vy = (inl_ratio >= 0.35) ? vy_r : (vy_filt_ * 0.9);
+        raw_vx = (inl_ratio >= t.ransac_fallback_min_inlier) ? vx_r : (vx_filt_ * t.ransac_fallback_vx_decay);
+        raw_vy = (inl_ratio >= t.ransac_fallback_min_inlier) ? vy_r : (vy_filt_ * t.ransac_fallback_vy_decay);
         raw_yaw = 0.0;
         tier = RPC_EGO_TIER_PURE_RADAR;
     }
 
+    // Asymmetric EMA smoothing (heavier low-pass on windshield Phone IMU to reject road vibration)
     const bool using_phone_yaw = (!has_can_yaw) && has_phone_yaw;
-    const double alpha_v = has_can_spd ? 0.88 : 0.45;
-    const double alpha_w = has_can_yaw ? 0.65 : (using_phone_yaw ? 0.20 : 0.40);
+    const double alpha_v = has_can_spd ? t.alpha_v_can : t.alpha_v_radar;
+    const double alpha_w = has_can_yaw ? t.alpha_w_can : (using_phone_yaw ? t.alpha_w_phone : t.alpha_w_fallback);
     vx_filt_ = alpha_v * raw_vx + (1.0 - alpha_v) * vx_filt_;
     vy_filt_ = alpha_v * raw_vy + (1.0 - alpha_v) * vy_filt_;
     yaw_filt_ = alpha_w * raw_yaw + (1.0 - alpha_w) * yaw_filt_;
 
-    const double yaw_deadband = using_phone_yaw ? 0.035 : 0.012;
+    const double yaw_deadband = using_phone_yaw ? t.yaw_deadband_phone_radps : t.yaw_deadband_can_radps;
     if (std::fabs(yaw_filt_) < yaw_deadband) {
         yaw_filt_ = 0.0;
     }
 
-    // Grade-safe ZUPT standstill detection with 3-frame hysteresis
+    // Grade-safe ZUPT standstill detection with hysteresis (never uses raw accel magnitude)
     const double spd_mag = has_can_spd ? std::fabs(raw_vy) : std::fabs(vy_filt_);
     const double gyro_mag = is_finite_f(hint.phone_gyro_norm_radps)
                                 ? std::fabs(static_cast<double>(hint.phone_gyro_norm_radps))
                                 : std::fabs(raw_yaw);
-    const bool gnss_stopped = (!has_gnss) || (static_cast<double>(hint.gnss_speed_mps) < 0.35);
+    const bool gnss_stopped = (!has_gnss) || (static_cast<double>(hint.gnss_speed_mps) < t.gnss_stopped_mps);
 
     bool cand_stop = false;
     bool cand_move = false;
     if (has_can_spd) {
-        cand_stop = (spd_mag < 0.14) && (gyro_mag < 0.06);
-        cand_move = (spd_mag > 0.28) || (gyro_mag > 0.10);
+        cand_stop = (spd_mag < t.zupt_can_stop_spd_mps) && (gyro_mag < t.zupt_can_stop_gyro_radps);
+        cand_move = (spd_mag > t.zupt_can_move_spd_mps) || (gyro_mag > t.zupt_can_move_gyro_radps);
     } else {
         double med_abs_vr = 0.0;
         if (num_points >= 4) {
@@ -200,21 +243,26 @@ RpcEgoState EgoMotionEstimator::update(
             }
             med_abs_vr = compute_median_inplace(abs_buf, m);
         }
-        const bool zupt_hold = is_standstill_ && imu_still && (zero_vr_cnt >= 4) && gnss_stopped;
-        cand_stop = zupt_hold || ((spd_mag < 0.25) && (med_abs_vr < 0.25) && (gyro_mag < 0.05) && gnss_stopped);
-        cand_move = (!zupt_hold) && ((spd_mag > 0.45) || (med_abs_vr > 0.45) || (gyro_mag > 0.09));
+        const bool zupt_hold = is_standstill_ && imu_still && (zero_vr_cnt >= t.zero_vr_min_anchors) && gnss_stopped;
+        cand_stop = zupt_hold || ((spd_mag < t.zupt_radar_stop_spd_mps) &&
+                                  (med_abs_vr < t.zupt_radar_stop_med_vr_mps) &&
+                                  (gyro_mag < t.zupt_radar_stop_gyro_radps) &&
+                                  gnss_stopped);
+        cand_move = (!zupt_hold) && ((spd_mag > t.zupt_radar_move_spd_mps) ||
+                                     (med_abs_vr > t.zupt_radar_move_med_vr_mps) ||
+                                     (gyro_mag > t.zupt_radar_move_gyro_radps));
     }
 
     if (cand_stop) {
         ++stop_streak_;
         move_streak_ = 0;
-        if (stop_streak_ >= 3) {
+        if (stop_streak_ >= t.zupt_stop_streak) {
             is_standstill_ = true;
         }
     } else if (cand_move) {
         ++move_streak_;
         stop_streak_ = 0;
-        if (move_streak_ >= 2) {
+        if (move_streak_ >= t.zupt_move_streak) {
             is_standstill_ = false;
         }
     }
@@ -223,8 +271,10 @@ RpcEgoState EgoMotionEstimator::update(
     out.ransac_inlier_ratio = static_cast<float>(inl_ratio);
 
     if (is_standstill_) {
-        if (has_phone_yaw && std::fabs(static_cast<double>(hint.phone_yaw_rate_radps)) < 0.04) {
-            phone_yaw_bias_ = 0.05 * static_cast<double>(hint.phone_yaw_rate_radps) + 0.95 * phone_yaw_bias_;
+        // Slowly learn phone gyro zero-bias while verified physically motionless
+        if (has_phone_yaw && std::fabs(static_cast<double>(hint.phone_yaw_rate_radps)) < t.phone_gyro_bias_max_radps) {
+            phone_yaw_bias_ = t.phone_gyro_bias_alpha * static_cast<double>(hint.phone_yaw_rate_radps) +
+                              (1.0 - t.phone_gyro_bias_alpha) * phone_yaw_bias_;
         }
         vx_filt_ = 0.0;
         vy_filt_ = 0.0;
