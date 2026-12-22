@@ -38,12 +38,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-# Default empirical LUT from Phase 1 Day-0 sweep (501,583 real AWR1843 frames)
+# Default empirical LUT from Phase 1 clean-DSP sweep (27 sessions, 586,539 real AWR1843 frames)
 DEFAULT_AZ_GRID_DEG = [float(-60 + 5 * i) for i in range(25)]
 DEFAULT_GAIN_LUT_DB = [
-    -3.369, -8.393, -8.816, -7.765, -6.679, -6.936, -7.744, -7.599,
-    -5.919, -3.984, -0.970,  0.000,  0.000, -1.240,  0.000, -0.510,
-    -1.606, -3.293, -5.628, -6.001, -6.602, -7.339, -7.988, -8.253, -4.115,
+    -4.564, -10.648, -10.902, -10.276, -9.099, -9.336, -10.251, -10.349,
+    -9.011,  -6.697,  -2.439,   0.000,  0.000, -0.243,  -0.467,  -1.898,
+    -3.146,  -4.955,  -7.659,  -8.258, -8.868, -9.595, -10.068, -10.484, -5.721,
 ]
 
 
@@ -59,13 +59,13 @@ class RadarSensorProfile:
     # Polar noise model (Phase 1 empirical + DSP chirp physics)
     sigma_r_m: float = 0.22               # Range measurement std (m; chirp bin 0.68 m / sqrt(12) ~ 0.20 m)
     sigma_theta_deg_boresight: float = 1.15  # Azimuth std at boresight (deg)
-    sigma_vr_mps_floor: float = 0.345     # Doppler std floor (m/s; chirp bin 0.47 m/s)
+    sigma_vr_mps_floor: float = 0.363     # Doppler std floor (m/s; chirp bin 0.47 m/s)
     static_doppler_floor_mps: float = 0.62   # Standstill static Doppler ceiling (absorbs +-1 FFT bin)
     moving_world_vr_static_gate_mps: float = 0.80  # Moving static-vs-dynamic residual base gate
 
-    # Z-axis trust model (Phase 1: sigma_z(R) = 0.38 + 0.115*R -> unreliable beyond ~12 m)
-    sigma_z0_m: float = 0.38
-    sigma_z_per_meter_range: float = 0.115
+    # Z-axis trust model (Phase 1 clean-DSP: sigma_z(R) = 0.3463 + 0.1254*R -> unreliable beyond ~12 m)
+    sigma_z0_m: float = 0.3463
+    sigma_z_per_meter_range: float = 0.1254
     z_reliable_max_range_m: float = 12.0
     # After z_sign = -1.0 flip, real road vehicles have P50=+1.5m and P85=+3.1m due to DSP Z scatter;
     # real overhead highway gantries/bridges sit at >= 3.85 m above the bumper mount.
@@ -74,7 +74,7 @@ class RadarSensorProfile:
 
     # Empirical Range-CFAR SNR & Two-Way Azimuth Gain LUT
     cfar_snr_ref_db: float = 21.8         # Median boresight SNR at R=10 m (dB)
-    cfar_snr_slope_db_per_dec: float = -3.1  # Empirical boresight SNR decay per decade of range
+    cfar_snr_slope_db_per_dec: float = -4.35  # Empirical boresight SNR decay per decade of range
     azimuth_grid_deg: List[float] = field(default_factory=lambda: list(DEFAULT_AZ_GRID_DEG))
     two_way_gain_lut_db: List[float] = field(default_factory=lambda: list(DEFAULT_GAIN_LUT_DB))
     foliage_excess_snr_max_db: float = -2.5
@@ -132,7 +132,7 @@ class RadarSensorProfile:
         sigma_r = max(0.20, emp_r)
         emp_az = float(pn.get("sigma_theta_deg_boresight", 1.15))
         sigma_az = max(0.90, emp_az)
-        emp_vr = float(pn.get("sigma_vr_mps_floor", 0.345))
+        emp_vr = float(pn.get("sigma_vr_mps_floor", 0.363))
         sigma_vr = max(0.25, emp_vr)
 
         # Clean LUT clamp <= 0.0 dB so off-boresight never boosts gain above boresight
@@ -148,15 +148,15 @@ class RadarSensorProfile:
             sigma_vr_mps_floor=sigma_vr,
             static_doppler_floor_mps=float(np.clip(pn.get("static_doppler_99p5_mps", 0.62), 0.45, 0.72)),
             moving_world_vr_static_gate_mps=float(np.clip(pn.get("moving_world_vr_static_gate_mps", 0.80), 0.55, 1.05)),
-            sigma_z0_m=float(zt.get("sigma_z0_m", 0.38)),
-            sigma_z_per_meter_range=float(zt.get("sigma_z_per_meter_range", 0.115)),
+            sigma_z0_m=float(zt.get("sigma_z0_m", 0.3463)),
+            sigma_z_per_meter_range=float(zt.get("sigma_z_per_meter_range", 0.1254)),
             z_reliable_max_range_m=float(np.clip(zt.get("reliable_max_range_m", 12.0), 10.0, 20.0)),
             # Phase-1 JSON profiles had overhead_z_min_m=2.4 from before z_sign=-1.0 was applied;
             # enforce >= 3.85 m so real +1.5..+3.1m Z-up vehicles are never culled as overhead signs.
             overhead_z_min_m=max(3.85, float(zt.get("overhead_z_min_m", 3.85))),
             ground_z_max_m=float(zt.get("ground_z_max_m", 2.05)),
             z_sign=float(zt.get("z_sign", -1.0)),
-            cfar_snr_slope_db_per_dec=float(ar.get("empirical_snr_vs_log10r_slope_db_per_dec", -3.1)),
+            cfar_snr_slope_db_per_dec=float(ar.get("empirical_snr_vs_log10r_slope_db_per_dec", -4.35)),
             azimuth_grid_deg=[float(a) for a in ar.get("azimuth_grid_deg", DEFAULT_AZ_GRID_DEG)],
             two_way_gain_lut_db=clean_lut,
             sidelobe_dr_m=float(mp.get("sidelobe_dr_m", 0.80)),

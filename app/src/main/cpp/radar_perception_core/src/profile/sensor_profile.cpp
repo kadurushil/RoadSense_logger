@@ -28,9 +28,9 @@ namespace rpc {
 
 namespace {
 constexpr float kDefaultGainLut[25] = {
-    -3.369f, -8.393f, -8.816f, -7.765f, -6.679f, -6.936f, -7.744f, -7.599f,
-    -5.919f, -3.984f, -0.970f,  0.000f,  0.000f, -1.240f,  0.000f, -0.510f,
-    -1.606f, -3.293f, -5.628f, -6.001f, -6.602f, -7.339f, -7.988f, -8.253f, -4.115f
+    -4.564f, -10.648f, -10.902f, -10.276f, -9.099f, -9.336f, -10.251f, -10.349f,
+    -9.011f,  -6.697f,  -2.439f,   0.000f,  0.000f, -0.243f,  -0.467f,  -1.898f,
+    -3.146f,  -4.955f,  -7.659f,  -8.258f, -8.868f, -9.595f, -10.068f, -10.484f, -5.721f
 };
 }  // namespace
 
@@ -38,18 +38,18 @@ RpcProfile SensorProfile::make_default_raw() {
     RpcProfile p{};
     p.sigma_r_m = 0.22f;
     p.sigma_theta_deg_boresight = 1.15f;
-    p.sigma_vr_mps_floor = 0.345f;
+    p.sigma_vr_mps_floor = 0.363f;
     p.static_doppler_floor_mps = 0.62f;
     p.moving_world_vr_static_gate_mps = 0.80f;
 
-    p.sigma_z0_m = 0.38f;
-    p.sigma_z_per_meter_range = 0.115f;
+    p.sigma_z0_m = 0.3463f;
+    p.sigma_z_per_meter_range = 0.1254f;
     p.z_reliable_max_range_m = 12.0f;
     p.overhead_z_min_m = 3.85f;
     p.ground_z_max_m = 2.05f;
 
     p.cfar_snr_ref_db = 21.8f;
-    p.cfar_snr_slope_db_per_dec = -3.1f;
+    p.cfar_snr_slope_db_per_dec = -4.35f;
     p.lut_len = 25;
     for (int i = 0; i < 25; ++i) {
         p.azimuth_grid_deg[i] = static_cast<float>(-60 + 5 * i);

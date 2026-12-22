@@ -19,9 +19,9 @@ object RadarSensorProfileLoader {
         0f, 5f, 10f, 15f, 20f, 25f, 30f, 35f, 40f, 45f, 50f, 55f, 60f
     )
     private val DEFAULT_GAIN_LUT = floatArrayOf(
-        -3.369f, -8.393f, -8.816f, -7.765f, -6.679f, -6.936f, -7.744f, -7.599f,
-        -5.919f, -3.984f, -0.970f, 0.000f, 0.000f, -1.240f, 0.000f, -0.510f,
-        -1.606f, -3.293f, -5.628f, -6.001f, -6.602f, -7.339f, -7.988f, -8.253f, -4.115f
+        -4.564f, -10.648f, -10.902f, -10.276f, -9.099f, -9.336f, -10.251f, -10.349f,
+        -9.011f, -6.697f, -2.439f, 0.000f, 0.000f, -0.243f, -0.467f, -1.898f,
+        -3.146f, -4.955f, -7.659f, -8.258f, -8.868f, -9.595f, -10.068f, -10.484f, -5.721f
     )
 
     fun loadFromAssets(context: Context): FloatArray {
@@ -36,16 +36,16 @@ object RadarSensorProfileLoader {
     fun defaultProfileFloats(): FloatArray = packProfile(
         sigmaR = 0.22f,
         sigmaThetaDeg = 1.15f,
-        sigmaVr = 0.345f,
+        sigmaVr = 0.363f,
         staticDopplerFloor = 0.62f,
         movingWorldVrGate = 0.80f,
-        sigmaZ0 = 0.38f,
-        sigmaZPerM = 0.115f,
+        sigmaZ0 = 0.3463f,
+        sigmaZPerM = 0.1254f,
         zReliableMaxRange = 12.0f,
         overheadZMin = 3.85f,
         groundZMax = 2.05f,
         cfarSnrRef = 21.8f,
-        cfarSnrSlope = -3.1f,
+        cfarSnrSlope = -4.35f,
         foliageExcessSnrMax = -2.5f,
         foliageSnrVarMin = 7.0f,
         foliageMicroDopplerMin = 0.25f,
@@ -77,19 +77,19 @@ object RadarSensorProfileLoader {
 
         val sigmaR = max(0.20f, pn.optDouble("sigma_r_m", 0.22).toFloat())
         val sigmaAz = max(0.90f, pn.optDouble("sigma_theta_deg_boresight", 1.15).toFloat())
-        val sigmaVr = max(0.25f, pn.optDouble("sigma_vr_mps_floor", 0.345).toFloat())
+        val sigmaVr = max(0.25f, pn.optDouble("sigma_vr_mps_floor", 0.363).toFloat())
         val staticFloor = pn.optDouble("static_doppler_99p5_mps", 0.62).toFloat().coerceIn(0.45f, 0.72f)
         val movingGate = pn.optDouble("moving_world_vr_static_gate_mps", 0.80).toFloat().coerceIn(0.55f, 1.05f)
 
-        val sigmaZ0 = zt.optDouble("sigma_z0_m", 0.38).toFloat()
-        val sigmaZPerM = zt.optDouble("sigma_z_per_meter_range", 0.115).toFloat()
+        val sigmaZ0 = zt.optDouble("sigma_z0_m", 0.3463).toFloat()
+        val sigmaZPerM = zt.optDouble("sigma_z_per_meter_range", 0.1254).toFloat()
         val zRelMax = zt.optDouble("reliable_max_range_m", 12.0).toFloat().coerceIn(10.0f, 20.0f)
         // Enforce >= 3.85 m so Z-up vehicles (+1.5..+3.1m) are never culled as overhead signs
         val overheadZMin = max(3.85f, zt.optDouble("overhead_z_min_m", 3.85).toFloat())
         val groundZMax = zt.optDouble("ground_z_max_m", 2.05).toFloat()
         val zSign = zt.optDouble("z_sign", -1.0).toFloat()
 
-        val slope = ar.optDouble("empirical_snr_vs_log10r_slope_db_per_dec", -3.1).toFloat()
+        val slope = ar.optDouble("empirical_snr_vs_log10r_slope_db_per_dec", -4.35).toFloat()
         val azArr = ar.optJSONArray("azimuth_grid_deg")
         val lutArr = ar.optJSONArray("two_way_gain_lut_db")
         val azGrid: FloatArray

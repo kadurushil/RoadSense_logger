@@ -1,0 +1,305 @@
+{
+  "schema_version": "1.0",
+  "generated_utc": "2026-12-22T11:19:35.501689+00:00",
+  "sensor": "TI_AWR1843BOOST_CustomMRR",
+  "firmware_binding": {
+    "dss_version": "1.0.0",
+    "mss_version": "1.0.0",
+    "tracking_version": "1.0.0",
+    "dominant_xyz_q_format": 7,
+    "quantization_step_m": 0.007812
+  },
+  "provenance": {
+    "num_sessions": 27,
+    "sessions": [
+      "session_20260911_141931",
+      "session_20260914_172150",
+      "session_20260930_150256",
+      "session_20261002_135348",
+      "session_20261006_095609",
+      "session_20261009_154145",
+      "session_20261012_164153",
+      "session_20261014_114528",
+      "session_20261019_150946",
+      "session_20261021_112414",
+      "session_20261023_111120",
+      "session_20261030_173008",
+      "session_20261102_165601",
+      "session_20261113_101048",
+      "session_20261116_143131",
+      "session_20261117_165808",
+      "session_20261120_112453",
+      "session_20261124_120846",
+      "session_20261127_161300",
+      "session_20261203_150534",
+      "session_20261203_153942",
+      "session_20261204_140147",
+      "session_20261209_172815",
+      "session_20261210_150621",
+      "session_20261216_165154",
+      "session_20261217_170854",
+      "session_20261218_143022"
+    ],
+    "vision_matched_sessions": [
+      "session_20261006_095609",
+      "session_20261012_164153",
+      "session_20261021_112414",
+      "session_20261023_111120",
+      "session_20261030_173008",
+      "session_20261117_165808",
+      "session_20261120_112453",
+      "session_20261124_120846",
+      "session_20261209_172815",
+      "session_20261216_165154",
+      "session_20261217_170854",
+      "session_20261218_143022"
+    ],
+    "total_radar_frames": 586539
+  },
+  "polar_noise_model": {
+    "sigma_r_m": 0.05,
+    "sigma_theta_deg_boresight": 0.467,
+    "sigma_theta_sec2_coeff": 1.0,
+    "sigma_vr_mps_floor": 0.363,
+    "static_doppler_99p5_mps": 0.65,
+    "moving_world_vr_static_gate_mps": 1.1
+  },
+  "z_trust_model": {
+    "sigma_z0_m": 0.3463,
+    "sigma_z_per_meter_range": 0.12539,
+    "reliable_max_range_m": 10.0,
+    "overhead_z_min_m": 2.4,
+    "ground_z_max_m": 2.1,
+    "use_z_in_dbscan": false
+  },
+  "antenna_rcs_model": {
+    "azimuth_grid_deg": [
+      -60.0,
+      -55.0,
+      -50.0,
+      -45.0,
+      -40.0,
+      -35.0,
+      -30.0,
+      -25.0,
+      -20.0,
+      -15.0,
+      -10.0,
+      -5.0,
+      0.0,
+      5.0,
+      10.0,
+      15.0,
+      20.0,
+      25.0,
+      30.0,
+      35.0,
+      40.0,
+      45.0,
+      50.0,
+      55.0,
+      60.0
+    ],
+    "two_way_gain_lut_db": [
+      -4.564,
+      -10.648,
+      -10.902,
+      -10.276,
+      -9.099,
+      -9.336,
+      -10.251,
+      -10.349,
+      -9.011,
+      -6.697,
+      -2.439,
+      0.169,
+      0.0,
+      -0.243,
+      -0.467,
+      -1.898,
+      -3.146,
+      -4.955,
+      -7.659,
+      -8.258,
+      -8.868,
+      -9.595,
+      -10.068,
+      -10.484,
+      -5.721
+    ],
+    "fit_k_az_db_per_rad2": 11.969,
+    "boresight_ref_rcs_db": 76.67,
+    "empirical_snr_vs_log10r_slope_db_per_dec": -4.35,
+    "rcs_foliage_upper_db": 60.45,
+    "rcs_signboard_specular_db": 80.0,
+    "foliage_snr_temp_std_min_db": 2.77,
+    "foliage_micro_doppler_min_mps": 0.29
+  },
+  "multipath_gates": {
+    "sidelobe_dr_m": 0.8,
+    "sidelobe_dvr_mps": 0.35,
+    "sidelobe_min_daz_deg": 8.0,
+    "sidelobe_min_dsnr_db": 10.0,
+    "double_bounce_dr_m": 1.5,
+    "double_bounce_dvr_mps": 0.6,
+    "double_bounce_max_daz_deg": 6.0,
+    "wake_behind_min_m": 1.0,
+    "wake_behind_max_m": 7.0,
+    "wake_max_daz_deg": 3.5,
+    "wake_min_dsnr_db": 6.0
+  },
+  "class_x_range_priors_lut": {
+    "truck_bus": {
+      "0-15m": {
+        "n_instances": 21670,
+        "num_points_p50": 6.0,
+        "rcs_raw_p25": 58.4,
+        "rcs_raw_p50": 62.256,
+        "rcs_raw_p75": 65.798,
+        "extent_xy_p50_m": 3.063,
+        "snr_std_p50_db": 3.995
+      },
+      "15-30m": {
+        "n_instances": 11546,
+        "num_points_p50": 4.0,
+        "rcs_raw_p25": 69.173,
+        "rcs_raw_p50": 72.989,
+        "rcs_raw_p75": 77.164,
+        "extent_xy_p50_m": 3.142,
+        "snr_std_p50_db": 4.008
+      },
+      "30-50m": {
+        "n_instances": 2829,
+        "num_points_p50": 4.0,
+        "rcs_raw_p25": 78.726,
+        "rcs_raw_p50": 81.385,
+        "rcs_raw_p75": 84.172,
+        "extent_xy_p50_m": 5.77,
+        "snr_std_p50_db": 2.683
+      },
+      "50-80m": {
+        "n_instances": 1341,
+        "num_points_p50": 3.0,
+        "rcs_raw_p25": 86.818,
+        "rcs_raw_p50": 89.166,
+        "rcs_raw_p75": 91.636,
+        "extent_xy_p50_m": 11.413,
+        "snr_std_p50_db": 2.212
+      }
+    },
+    "car": {
+      "0-15m": {
+        "n_instances": 22239,
+        "num_points_p50": 5.0,
+        "rcs_raw_p25": 57.644,
+        "rcs_raw_p50": 61.46,
+        "rcs_raw_p75": 65.281,
+        "extent_xy_p50_m": 2.73,
+        "snr_std_p50_db": 3.935
+      },
+      "15-30m": {
+        "n_instances": 14095,
+        "num_points_p50": 3.0,
+        "rcs_raw_p25": 68.62,
+        "rcs_raw_p50": 72.436,
+        "rcs_raw_p75": 76.108,
+        "extent_xy_p50_m": 2.247,
+        "snr_std_p50_db": 3.561
+      },
+      "30-50m": {
+        "n_instances": 7611,
+        "num_points_p50": 2.0,
+        "rcs_raw_p25": 78.68,
+        "rcs_raw_p50": 81.601,
+        "rcs_raw_p75": 84.869,
+        "extent_xy_p50_m": 2.732,
+        "snr_std_p50_db": 2.671
+      },
+      "50-80m": {
+        "n_instances": 4544,
+        "num_points_p50": 3.0,
+        "rcs_raw_p25": 86.525,
+        "rcs_raw_p50": 88.974,
+        "rcs_raw_p75": 91.349,
+        "extent_xy_p50_m": 6.348,
+        "snr_std_p50_db": 2.217
+      }
+    },
+    "two_wheeler": {
+      "0-15m": {
+        "n_instances": 7702,
+        "num_points_p50": 3.0,
+        "rcs_raw_p25": 57.381,
+        "rcs_raw_p50": 61.377,
+        "rcs_raw_p75": 64.641,
+        "extent_xy_p50_m": 1.454,
+        "snr_std_p50_db": 3.813
+      },
+      "15-30m": {
+        "n_instances": 1176,
+        "num_points_p50": 3.0,
+        "rcs_raw_p25": 67.113,
+        "rcs_raw_p50": 70.005,
+        "rcs_raw_p75": 72.753,
+        "extent_xy_p50_m": 1.586,
+        "snr_std_p50_db": 2.962
+      },
+      "30-50m": {
+        "n_instances": 45,
+        "num_points_p50": 2.0,
+        "rcs_raw_p25": 77.964,
+        "rcs_raw_p50": 81.155,
+        "rcs_raw_p75": 84.072,
+        "extent_xy_p50_m": 2.431,
+        "snr_std_p50_db": 2.267
+      },
+      "50-80m": {
+        "n_instances": 19,
+        "num_points_p50": 1.0,
+        "rcs_raw_p25": 85.47,
+        "rcs_raw_p50": 88.286,
+        "rcs_raw_p75": 89.017,
+        "extent_xy_p50_m": 2.478,
+        "snr_std_p50_db": 0.384
+      }
+    },
+    "person": {
+      "0-15m": {
+        "n_instances": 35454,
+        "num_points_p50": 2.0,
+        "rcs_raw_p25": 56.553,
+        "rcs_raw_p50": 60.452,
+        "rcs_raw_p75": 63.884,
+        "extent_xy_p50_m": 1.367,
+        "snr_std_p50_db": 3.032
+      },
+      "15-30m": {
+        "n_instances": 17759,
+        "num_points_p50": 2.0,
+        "rcs_raw_p25": 67.347,
+        "rcs_raw_p50": 70.483,
+        "rcs_raw_p75": 73.92,
+        "extent_xy_p50_m": 1.348,
+        "snr_std_p50_db": 2.352
+      },
+      "30-50m": {
+        "n_instances": 2869,
+        "num_points_p50": 2.0,
+        "rcs_raw_p25": 77.622,
+        "rcs_raw_p50": 80.112,
+        "rcs_raw_p75": 83.055,
+        "extent_xy_p50_m": 1.453,
+        "snr_std_p50_db": 1.868
+      },
+      "50-80m": {
+        "n_instances": 923,
+        "num_points_p50": 3.0,
+        "rcs_raw_p25": 86.047,
+        "rcs_raw_p50": 88.268,
+        "rcs_raw_p75": 90.505,
+        "extent_xy_p50_m": 3.82,
+        "snr_std_p50_db": 2.006
+      }
+    }
+  }
+}

@@ -120,10 +120,10 @@ class TestRadarPerceptionCore(unittest.TestCase):
         # Simulate 25 standstill frames containing:
         # - Parked Car at (x=0.0, y=18.0, z=0.4, snr=26 dB, 3 points) -> MUST become stable static object!
         # - Overhead Sign at (x=0.0, y=9.0, z=3.4, snr=25 dB, 2 points) -> MUST be suppressed as OVERHEAD_SIGN!
-        # - Windy Foliage at (x=-6.0, y=12.0, z=0.5, low oscillating SNR 13..19 dB, micro-Doppler +-0.35 m/s) -> FOLIAGE!
+        # - Windy Foliage at (x=-6.0, y=12.0, z=0.5, low oscillating SNR 10.5..17.0 dB, micro-Doppler +-0.35 m/s) -> FOLIAGE!
         last_res = None
         for k in range(25):
-            snr_leaf = 14.0 if (k % 2 == 0) else 20.5  # high variance around low excess SNR
+            snr_leaf = 10.5 if (k % 2 == 0) else 17.0  # high variance around low excess SNR
             dop_leaf = 0.35 if (k % 2 == 0) else -0.35
             xr = np.array([-0.2, 0.0, 0.2, -0.1, 0.1, -6.0], dtype=np.float32)
             yr = np.array([18.0, 18.1, 18.0, 9.0, 9.0, 12.0], dtype=np.float32)
