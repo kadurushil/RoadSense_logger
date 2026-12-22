@@ -154,18 +154,18 @@ object DefaultCustomLayouts {
 
     fun camRadarChartPreset(): CustomLayoutPreset = CustomLayoutPreset(
         id = PRESET_CAM_RADAR_CHART_ID,
-        name = "Cam+Rad+Ch",
+        name = "Rad+Cam+Ch",
         isBuiltIn = true,
         root = CustomLayoutNode.Split(
             id = "crc_root",
             direction = SplitDirection.HORIZONTAL,
-            ratio = 0.45f,
-            first = CustomLayoutNode.Leaf("crc_cam", CustomPanelType.CAMERA_HUD),
+            ratio = 0.55f,
+            first = CustomLayoutNode.Leaf("crc_rad", CustomPanelType.RADAR_BEV),
             second = CustomLayoutNode.Split(
                 id = "crc_right",
                 direction = SplitDirection.VERTICAL,
-                ratio = 0.55f,
-                first = CustomLayoutNode.Leaf("crc_rad", CustomPanelType.RADAR_BEV),
+                ratio = 0.50f,
+                first = CustomLayoutNode.Leaf("crc_cam", CustomPanelType.CAMERA_HUD),
                 second = CustomLayoutNode.Leaf("crc_chart", CustomPanelType.SIGNAL_CHART)
             )
         )

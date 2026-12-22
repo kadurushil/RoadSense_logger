@@ -72,7 +72,7 @@ class CustomLayoutTreeTest {
         )
         assertEquals(2, CustomLayoutTreeOps.countLeaves(twoSplit))
         assertEquals(
-            listOf(CustomPanelType.CAMERA_HUD, CustomPanelType.RADAR_BEV),
+            listOf(CustomPanelType.RADAR_BEV, CustomPanelType.CAMERA_HUD),
             CustomLayoutTreeOps.orderedPanels(twoSplit)
         )
         assertEquals(0.65f, (twoSplit as CustomLayoutNode.Split).ratio, 1e-4f)
