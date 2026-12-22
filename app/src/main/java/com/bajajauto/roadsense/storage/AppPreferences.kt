@@ -89,6 +89,9 @@ class AppPreferences(context: Context) {
         private const val KEY_VISION_CONF_THRESHOLD = "vision_conf_threshold"
         private const val KEY_VISION_EXTRINSICS_MODE = "vision_extrinsics_mode"
         private const val KEY_VISION_HANDHELD_HEIGHT_PRESET = "vision_handheld_height_preset"
+
+        private const val KEY_CUSTOM_LAYOUTS_JSON = "custom_cockpit_layouts_json"
+        private const val KEY_ACTIVE_CUSTOM_LAYOUT_ID = "active_custom_layout_id"
     }
 
     var canedgeLastIp: String
@@ -404,4 +407,12 @@ class AppPreferences(context: Context) {
             }
         }
         set(value) = prefs.edit().putString(KEY_VISION_HANDHELD_HEIGHT_PRESET, value.name).apply()
+
+    var customLayoutsJson: String?
+        get() = prefs.getString(KEY_CUSTOM_LAYOUTS_JSON, null)
+        set(value) = prefs.edit().putString(KEY_CUSTOM_LAYOUTS_JSON, value).apply()
+
+    var activeCustomLayoutId: String
+        get() = prefs.getString(KEY_ACTIVE_CUSTOM_LAYOUT_ID, "builtin_radar_chart") ?: "builtin_radar_chart"
+        set(value) = prefs.edit().putString(KEY_ACTIVE_CUSTOM_LAYOUT_ID, value).apply()
 }

@@ -96,6 +96,14 @@ import com.bajajauto.roadsense.fusion.storage.CalibrationStorageManager
 import com.bajajauto.roadsense.perception.CustomPerceptionSnapshot
 import com.bajajauto.roadsense.perception.RadarPerceptionWorker
 import com.bajajauto.roadsense.perception.TrackerSourceMode
+import com.bajajauto.roadsense.ui.custom.CustomLayoutJson
+import com.bajajauto.roadsense.ui.custom.CustomLayoutNode
+import com.bajajauto.roadsense.ui.custom.CustomLayoutPreset
+import com.bajajauto.roadsense.ui.custom.CustomLayoutTreeOps
+import com.bajajauto.roadsense.ui.custom.CustomPanelType
+import com.bajajauto.roadsense.ui.custom.DefaultCustomLayouts
+import com.bajajauto.roadsense.ui.custom.SnapTemplate
+import com.bajajauto.roadsense.ui.custom.SplitDirection
 import androidx.compose.runtime.Immutable
 
 @Immutable
@@ -272,6 +280,21 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isChartFullScreen = MutableStateFlow(false)
     val isChartFullScreen: StateFlow<Boolean> = _isChartFullScreen.asStateFlow()
+
+    private val _isCustomFullScreen = MutableStateFlow(false)
+    val isCustomFullScreen: StateFlow<Boolean> = _isCustomFullScreen.asStateFlow()
+
+    private val _customLayouts = MutableStateFlow(
+        CustomLayoutJson.decodePresets(appPreferences.customLayoutsJson)
+    )
+    val customLayouts: StateFlow<List<CustomLayoutPreset>> = _customLayouts.asStateFlow()
+
+    private val _activeCustomLayout = MutableStateFlow(
+        _customLayouts.value.firstOrNull { it.id == appPreferences.activeCustomLayoutId }
+            ?: _customLayouts.value.firstOrNull()
+            ?: DefaultCustomLayouts.radarChartPreset()
+    )
+    val activeCustomLayout: StateFlow<CustomLayoutPreset> = _activeCustomLayout.asStateFlow()
 
     private val _isRadarOverlayEnabled = MutableStateFlow(true)
     val isRadarOverlayEnabled: StateFlow<Boolean> = _isRadarOverlayEnabled.asStateFlow()
@@ -2541,6 +2564,105 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     fun setChartFullScreen(enabled: Boolean) {
         _isChartFullScreen.value = enabled
         com.bajajauto.roadsense.logging.AppLogger.i("UI", "Signal Chart fullscreen set to $enabled")
+    }
+
+    fun setCustomFullScreen(enabled: Boolean) {
+        _isCustomFullScreen.value = enabled
+        com.bajajauto.roadsense.logging.AppLogger.i("UI", "Custom Cockpit fullscreen set to $enabled")
+    }
+
+    private fun persistCustomLayouts(updatedList: List<CustomLayoutPreset>, activeId: String) {
+        _customLayouts.value = updatedList
+        val resolvedActive = updatedList.firstOrNull { it.id == activeId }
+            ?: updatedList.firstOrNull()
+            ?: DefaultCustomLayouts.radarChartPreset()
+        _activeCustomLayout.value = resolvedActive
+        appPreferences.customLayoutsJson = CustomLayoutJson.encodePresets(updatedList)
+        appPreferences.activeCustomLayoutId = resolvedActive.id
+    }
+
+    private fun mutateActiveCustomRoot(transform: (CustomLayoutNode) -> CustomLayoutNode) {
+        val current = _activeCustomLayout.value
+        val nextRoot = transform(current.root)
+        if (nextRoot == current.root) return
+        val updatedPreset = current.copy(root = nextRoot)
+        val updatedList = _customLayouts.value.map { if (it.id == current.id) updatedPreset else it }
+        persistCustomLayouts(updatedList, current.id)
+    }
+
+    fun selectCustomLayout(presetId: String) {
+        val target = _customLayouts.value.firstOrNull { it.id == presetId } ?: return
+        _activeCustomLayout.value = target
+        appPreferences.activeCustomLayoutId = target.id
+    }
+
+    fun applyCustomSnapTemplate(template: SnapTemplate, preservePanels: Boolean) {
+        mutateActiveCustomRoot { root ->
+            CustomLayoutTreeOps.applySnapTemplate(template, root, preservePanels)
+        }
+    }
+
+    fun splitCustomPanel(
+        leafId: String,
+        direction: SplitDirection,
+        newPanelType: CustomPanelType = CustomPanelType.EMPTY
+    ) {
+        mutateActiveCustomRoot { root ->
+            CustomLayoutTreeOps.splitLeaf(root, leafId, direction, newPanelType)
+        }
+    }
+
+    fun removeCustomPanel(leafId: String) {
+        mutateActiveCustomRoot { root ->
+            CustomLayoutTreeOps.removeLeaf(root, leafId)
+        }
+    }
+
+    fun replaceCustomPanel(leafId: String, newPanelType: CustomPanelType) {
+        mutateActiveCustomRoot { root ->
+            CustomLayoutTreeOps.replaceLeaf(root, leafId, newPanelType)
+        }
+    }
+
+    fun resizeCustomSplit(splitId: String, newRatio: Float) {
+        mutateActiveCustomRoot { root ->
+            CustomLayoutTreeOps.updateSplitRatio(root, splitId, newRatio)
+        }
+    }
+
+    fun resetActiveCustomLayout() {
+        val current = _activeCustomLayout.value
+        val restoredRoot = DefaultCustomLayouts.builtInById(current.id)?.root
+            ?: DefaultCustomLayouts.radarChartPreset().root
+        val updatedPreset = current.copy(root = restoredRoot)
+        val updatedList = _customLayouts.value.map { if (it.id == current.id) updatedPreset else it }
+        persistCustomLayouts(updatedList, current.id)
+    }
+
+    fun saveCustomLayoutAs(name: String) {
+        val trimmed = name.trim().take(20)
+        if (trimmed.isEmpty()) return
+        val newId = "user_${System.currentTimeMillis()}"
+        val newPreset = CustomLayoutPreset(
+            id = newId,
+            name = trimmed,
+            root = _activeCustomLayout.value.root,
+            isBuiltIn = false
+        )
+        val updatedList = _customLayouts.value + newPreset
+        persistCustomLayouts(updatedList, newId)
+    }
+
+    fun deleteCustomLayout(presetId: String) {
+        val target = _customLayouts.value.firstOrNull { it.id == presetId } ?: return
+        if (target.isBuiltIn) return
+        val updatedList = _customLayouts.value.filterNot { it.id == presetId }
+        val nextActiveId = if (_activeCustomLayout.value.id == presetId) {
+            DefaultCustomLayouts.PRESET_RADAR_CHART_ID
+        } else {
+            _activeCustomLayout.value.id
+        }
+        persistCustomLayouts(updatedList, nextActiveId)
     }
 
     fun toggleRadarOverlay() {

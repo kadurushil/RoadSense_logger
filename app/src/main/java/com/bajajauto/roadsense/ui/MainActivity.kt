@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.filled.DashboardCustomize
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Folder
@@ -81,6 +82,7 @@ import com.bajajauto.roadsense.ui.components.EventBookmarkButtonStyle
 import com.bajajauto.roadsense.ui.components.EventBookmarkToastBanner
 import com.bajajauto.roadsense.ui.components.FullscreenCalibrationStudio
 import com.bajajauto.roadsense.ui.components.FullscreenCameraPreview
+import com.bajajauto.roadsense.ui.components.FullscreenCustomCockpit
 import com.bajajauto.roadsense.ui.components.LaunchBuildOverlay
 import com.bajajauto.roadsense.ui.components.LiveMetricsBar
 import com.bajajauto.roadsense.ui.components.PostDriveSummaryOverlay
@@ -91,6 +93,7 @@ import com.bajajauto.roadsense.ui.components.resolveCockpitStatusPill
 import com.bajajauto.roadsense.ui.screens.CameraDashboardCard
 import com.bajajauto.roadsense.ui.screens.CanedgeDashboardCard
 import com.bajajauto.roadsense.ui.screens.ChartDashboardCard
+import com.bajajauto.roadsense.ui.screens.CustomDashboardCard
 import com.bajajauto.roadsense.ui.screens.GnssDashboardCard
 import com.bajajauto.roadsense.ui.screens.ImuDashboardCard
 import com.bajajauto.roadsense.ui.screens.RadarDashboardCard
@@ -249,6 +252,7 @@ enum class CockpitTab(val title: String, val icon: ImageVector) {
     RADAR("Radar", Icons.Default.Sensors),
     CAMERA("Camera", Icons.Default.Videocam),
     SBS("SBS", Icons.Default.Splitscreen),
+    CUSTOM("Custom", Icons.Default.DashboardCustomize),
     CHART("Chart", Icons.AutoMirrored.Filled.ShowChart),
     VISION("Vision", Icons.Default.Visibility),
     CANEDGE("CANedge", Icons.Default.DirectionsCar),
@@ -268,6 +272,7 @@ fun RoadSenseCockpitScreen(
     val isSbsFullScreen by viewModel.isSbsFullScreen.collectAsState()
     val isRadarFullScreen by viewModel.isRadarFullScreen.collectAsState()
     val isChartFullScreen by viewModel.isChartFullScreen.collectAsState()
+    val isCustomFullScreen by viewModel.isCustomFullScreen.collectAsState()
     val postDriveSummary by viewModel.postDriveSummary.collectAsState()
     val lastBookmarkToast by viewModel.lastBookmarkToast.collectAsState()
     val sessionLifecyclePhase by viewModel.sessionLifecyclePhase.collectAsState()
@@ -342,7 +347,7 @@ fun RoadSenseCockpitScreen(
     val selectedRes by viewModel.selectedResolution.collectAsState()
     val isActiveViewport = viewportState.isActive
     val isVisionTabActive = tabs[currentTabIndex] == CockpitTab.VISION &&
-        !isCameraFullScreen && !isCalibrationFullScreen && !isSbsFullScreen && !isRadarFullScreen
+        !isCameraFullScreen && !isCalibrationFullScreen && !isSbsFullScreen && !isRadarFullScreen && !isCustomFullScreen
     LaunchedEffect(isActiveViewport, isVisionTabActive) {
         viewModel.onCameraViewportActiveChanged(
             cameraViewportVisible = isActiveViewport,
@@ -467,6 +472,16 @@ fun RoadSenseCockpitScreen(
                 onToggleFullscreen = { viewModel.setChartFullScreen(false) },
                 modifier = Modifier.fillMaxSize()
             )
+        } else if (isCustomFullScreen) {
+            FullscreenCustomCockpit(
+                viewModel = viewModel,
+                onJumpToTab = { tab ->
+                    viewModel.setCustomFullScreen(false)
+                    currentTabIndex = tab.ordinal
+                },
+                onExit = { viewModel.setCustomFullScreen(false) },
+                modifier = Modifier.fillMaxSize()
+            )
         } else {
             Column(
                 modifier = Modifier
@@ -563,6 +578,11 @@ fun RoadSenseCockpitScreen(
                         CockpitTab.SBS -> SbsDashboardCard(
                             viewModel = viewModel,
                             isCurrentTabProvider = { currentTabIndex == CockpitTab.SBS.ordinal }
+                        )
+                        CockpitTab.CUSTOM -> CustomDashboardCard(
+                            viewModel = viewModel,
+                            isCurrentTabProvider = { currentTabIndex == CockpitTab.CUSTOM.ordinal && !isCustomFullScreen },
+                            onJumpToTab = { tab -> currentTabIndex = tab.ordinal }
                         )
                         CockpitTab.CHART -> ChartDashboardCard(
                             viewModel = viewModel,
