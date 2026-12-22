@@ -46,6 +46,7 @@ private val HUD_COLOR_FOV = Color(0x3D4DD0E1)
 private val HUD_COLOR_BORESIGHT = Color(0x5500E5FF)
 private val HUD_COLOR_ARC = Color(0x6600E5FF)
 private val HUD_COLOR_FCW = Color(0xFFFF1744)
+private val HUD_COLOR_FCW_ONLY = Color(0xFFFF00AA)
 private val HUD_COLOR_ACC = Color(0xFF00E5FF)
 private val HUD_COLOR_TRACK = Color(0xFFFFD54F)
 private val HUD_COLOR_TRACK_STATIONARY = Color(0xFF4CAF50)
@@ -57,6 +58,7 @@ private val HUD_COLOR_CLOSING = Color(0xFFFF5252)
 private val HUD_COLOR_OPENING = Color(0xFF69F0AE)
 private val HUD_COLOR_STATIONARY = Color(0xFF40C4FF)
 private val HUD_BG_FCW = Color(0xFF2E0007)
+private val HUD_BG_FCW_ONLY = Color(0xFF2B0022)
 private val HUD_BG_ACC = Color(0xFF001E2B)
 private val HUD_BG_FUSED = Color(0xFF062E19)
 
@@ -308,7 +310,8 @@ fun ViewfinderRadarOverlay(
                 val maxBoxH = 56f * density
                 for (target in lollipops) {
                     val targetColor = when {
-                        target.isFcwTarget -> HUD_COLOR_FCW
+                        target.isFcwTarget && target.isAccTarget -> HUD_COLOR_FCW
+                        target.isFcwTarget -> HUD_COLOR_FCW_ONLY
                         target.isAccTarget -> HUD_COLOR_ACC
                         isFusionLinkedActive && target.fusionStatus == FusionTrackStatus.CONFIRMED_FUSED -> HUD_COLOR_FUSED
                         isFusionLinkedActive && target.fusionStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED -> HUD_COLOR_CLUTTER
@@ -359,7 +362,8 @@ fun ViewfinderRadarOverlay(
             } else {
                 for (lollipop in lollipops) {
                     val targetColor = when {
-                        lollipop.isFcwTarget -> HUD_COLOR_FCW
+                        lollipop.isFcwTarget && lollipop.isAccTarget -> HUD_COLOR_FCW
+                        lollipop.isFcwTarget -> HUD_COLOR_FCW_ONLY
                         lollipop.isAccTarget -> HUD_COLOR_ACC
                         isFusionLinkedActive && lollipop.fusionStatus == FusionTrackStatus.CONFIRMED_FUSED -> HUD_COLOR_FUSED
                         isFusionLinkedActive && lollipop.fusionStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED -> HUD_COLOR_CLUTTER
@@ -454,7 +458,7 @@ fun ViewfinderRadarOverlay(
 
                     if (lollipop.isFcwTarget) {
                         drawCircle(
-                            color = HUD_COLOR_FCW.copy(alpha = alpha * 0.85f),
+                            color = targetColor.copy(alpha = alpha * 0.85f),
                             radius = headRadius * 1.45f,
                             center = Offset(lollipop.headPt.xPx, lollipop.headPt.yPx),
                             style = fcwHaloStroke
@@ -482,7 +486,8 @@ fun ViewfinderRadarOverlay(
                         val badgeTop = (lollipop.headPt.yPx - headRadius - badgeHeight - 3f * density).coerceAtLeast(4f * density)
 
                         val bgTint = when {
-                            lollipop.isFcwTarget -> HUD_BG_FCW.copy(alpha = 0.85f * alpha)
+                            lollipop.isFcwTarget && lollipop.isAccTarget -> HUD_BG_FCW.copy(alpha = 0.85f * alpha)
+                            lollipop.isFcwTarget -> HUD_BG_FCW_ONLY.copy(alpha = 0.85f * alpha)
                             lollipop.isAccTarget -> HUD_BG_ACC.copy(alpha = 0.85f * alpha)
                             lollipop.fusionStatus == FusionTrackStatus.CONFIRMED_FUSED -> HUD_BG_FUSED.copy(alpha = 0.88f * alpha)
                             else -> Color.Black.copy(alpha = 0.75f * alpha)
