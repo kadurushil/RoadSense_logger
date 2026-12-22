@@ -4,7 +4,7 @@ Dual-source session reader for RoadSense AWR1843BOOST point-cloud characterizati
 Supports:
   1. Raw RoadSense session directories (`logs/session_*` or `D:\\Work\\Android_logs\\*\\session_*`):
      - `radar/radar_frames.bin` (ROAD 24B big-endian header + TI 40B header + TLV 1..7)
-     - `imu/imu_frames.csv` (200 Hz LSM6DSL accel/gyro)
+     - `imu/imu_frames.bin` or legacy `imu/imu_frames.csv` (200 Hz LSM6DSL accel/gyro)
      - `gnss/gnss_fixes.csv` (1 Hz GPS speed/fix)
      - `radar_camera_calib.json` & `session_metadata.json`
      - Optional paired `*_vision_tracks.json` from `tools/vision/output/json/`
@@ -439,32 +439,20 @@ def _attach_imu_and_gnss(session_dir: str, radar_frames: List[RadarFrameRecord])
         return
     radar_ts = [f.mono_ns for f in radar_frames]
 
-    imu_path = os.path.join(session_dir, "imu", "imu_frames.csv")
-    if os.path.isfile(imu_path):
+    from tools.imu.reader import iter_imu_records, resolve_imu_path
+    imu_path, _is_bin = resolve_imu_path(session_dir)
+    if imu_path:
         imu_ts: List[int] = []
         gyro_norm: List[float] = []
         gyro_yaw: List[float] = []
         try:
-            with open(imu_path, "r", encoding="utf-8") as f:
-                reader = csv.reader(f)
-                header = next(reader, None)
-                if header:
-                    col = {name.strip(): idx for idx, name in enumerate(header)}
-                    i_ts = col.get("elapsed_realtime_ns", 0)
-                    i_gx = col.get("gx", 5)
-                    i_gy = col.get("gy", 6)
-                    i_gz = col.get("gz", 7)
-                    for row in reader:
-                        if len(row) <= max(i_ts, i_gx, i_gy, i_gz):
-                            continue
-                        ts = int(row[i_ts])
-                        gx = float(row[i_gx])
-                        gy = float(row[i_gy])
-                        gz = float(row[i_gz])
-                        imu_ts.append(ts)
-                        gyro_norm.append(math.sqrt(gx * gx + gy * gy + gz * gz))
-                        # Landscape phone mount: vehicle yaw rate aligns with phone +X (landscape vertical axis)
-                        gyro_yaw.append(gx)
+            for rec in iter_imu_records(imu_path):
+                ts = rec[0]
+                gx, gy, gz = rec[5], rec[6], rec[7]
+                imu_ts.append(ts)
+                gyro_norm.append(math.sqrt(gx * gx + gy * gy + gz * gz))
+                # Landscape phone mount: vehicle yaw rate aligns with phone +X (landscape vertical axis)
+                gyro_yaw.append(gx)
         except Exception:
             imu_ts = []
 

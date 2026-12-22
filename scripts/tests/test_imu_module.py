@@ -115,6 +115,90 @@ class TestImuModule(unittest.TestCase):
             self.assertIn("yaw_deg", veh0)
             self.assertGreater(veh0["az"], 8.0) # Upward gravity reaction
 
+    def test_binary_rimm_reader_parity_and_truncation_tolerance(self):
+        from tools.imu.reader import (
+            IMU_HEADER_STRUCT,
+            IMU_MAGIC,
+            IMU_RECORD_SIZE,
+            IMU_RECORD_STRUCT,
+            IMU_VERSION,
+            count_imu_records,
+            iter_imu_records,
+            resolve_imu_path,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            imu_dir = os.path.join(tmpdir, "imu")
+            os.makedirs(imu_dir, exist_ok=True)
+            imu_csv = os.path.join(imu_dir, "imu_frames.csv")
+            imu_bin = os.path.join(imu_dir, "imu_frames.bin")
+
+            records = [
+                (1_000_000_000, 1_700_000_000_000, -9.77, 0.1, 0.8, 0.02, 0.01, -0.03, 0.7, 0.0, -0.7, 0.0, 0.04, -0.02, 0.01),
+                (1_010_000_000, 1_700_000_000_010, -9.75, 0.2, 0.7, 0.03, 0.02, -0.01, 0.71, 0.0, -0.7, 0.01, 0.05, -0.01, 0.02),
+            ]
+
+            with open(imu_csv, "w", encoding="utf-8") as f:
+                f.write("elapsed_realtime_ns,wall_time_ms,ax,ay,az,gx,gy,gz,qx,qy,qz,qw,lin_ax,lin_ay,lin_az\n")
+                for r in records:
+                    f.write(",".join(str(x) for x in r) + "\n")
+
+            # When only CSV exists, resolver falls back to CSV
+            path_csv, is_bin_csv = resolve_imu_path(tmpdir)
+            self.assertEqual(path_csv, imu_csv)
+            self.assertFalse(is_bin_csv)
+            self.assertEqual(count_imu_records(imu_csv), 2)
+
+            # Empty/corrupt 0-byte .bin must NOT shadow valid legacy .csv
+            with open(imu_bin, "wb") as f:
+                pass
+            path_fallback, is_bin_fallback = resolve_imu_path(tmpdir)
+            self.assertEqual(path_fallback, imu_csv)
+            self.assertFalse(is_bin_fallback)
+
+            # Empty optional CSV linear-accel cells must default to 0.0 instead of dropping rows
+            empty_opt_csv = os.path.join(tmpdir, "empty_opt.csv")
+            with open(empty_opt_csv, "w", encoding="utf-8") as f:
+                f.write("elapsed_realtime_ns,wall_time_ms,ax,ay,az,gx,gy,gz,qx,qy,qz,qw,lin_ax,lin_ay,lin_az\n")
+                f.write("1000000000,1700000000000,0.0,0.0,9.81,0.0,0.0,0.0,0.0,0.0,0.0,1.0,,,\n")
+            empty_opt_rows = list(iter_imu_records(empty_opt_csv))
+            self.assertEqual(len(empty_opt_rows), 1)
+            self.assertEqual(empty_opt_rows[0][12:15], (0.0, 0.0, 0.0))
+
+            # Write valid RIMM v1 binary file + 17 trailing crash bytes
+            with open(imu_bin, "wb") as f:
+                f.write(IMU_HEADER_STRUCT.pack(IMU_MAGIC, IMU_VERSION, IMU_RECORD_SIZE, 0, 0))
+                for r in records:
+                    f.write(IMU_RECORD_STRUCT.pack(*r))
+                f.write(b"\xAA" * 17)
+
+            # When both exist, resolver prefers binary
+            path_bin, is_bin = resolve_imu_path(tmpdir)
+            self.assertEqual(path_bin, imu_bin)
+            self.assertTrue(is_bin)
+            self.assertEqual(count_imu_records(imu_bin), 2)
+
+            decoded = list(iter_imu_records(imu_bin))
+            self.assertEqual(len(decoded), 2)
+            self.assertEqual(decoded[0][0], records[0][0])
+            self.assertEqual(decoded[0][1], records[0][1])
+            self.assertAlmostEqual(decoded[0][2], records[0][2], places=5)
+            self.assertAlmostEqual(decoded[1][12], records[1][12], places=5)
+
+            # Processor produces matching results from .bin and .csv
+            gnss_csv = os.path.join(tmpdir, "gnss_fixes.csv")
+            with open(gnss_csv, "w", encoding="utf-8") as f:
+                f.write("elapsed_realtime_ns,speed_mps,bearing_deg,accuracy_m,provider\n")
+                f.write("1000000000,5.0,90.0,1.0,gps\n")
+
+            proc_bin = ImuSessionProcessor(calib_params={"pitchDeg": 5.0, "rollDeg": 0.0, "cameraYawDeg": 0.0})
+            proc_csv = ImuSessionProcessor(calib_params={"pitchDeg": 5.0, "rollDeg": 0.0, "cameraYawDeg": 0.0})
+            s_bin = list(proc_bin.process_stream(imu_bin, gnss_csv_path=gnss_csv))
+            s_csv = list(proc_csv.process_stream(imu_csv, gnss_csv_path=gnss_csv))
+            self.assertEqual(len(s_bin), len(s_csv))
+            self.assertAlmostEqual(s_bin[0][1]["az"], s_csv[0][1]["az"], places=5)
+            self.assertAlmostEqual(s_bin[1][1]["yaw_deg"], s_csv[1][1]["yaw_deg"], places=5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,7 +6,10 @@ import android.util.Log
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileReader
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Arrays
 import kotlin.math.abs
 
@@ -236,10 +239,57 @@ object SessionSyncAuditor {
             }
         }
 
-        // 2. Audit High-Rate IMU (imu/imu_frames.csv)
-        val imuCsv = File(sessionInfo.imuDir, "imu_frames.csv")
+        // 2. Audit High-Rate IMU (prefer binary imu/imu_frames.bin, fallback to legacy imu/imu_frames.csv)
+        val imuBin = File(sessionInfo.imuDir, ImuSessionRecorder.IMU_BIN_NAME)
+        val imuCsv = File(sessionInfo.imuDir, ImuSessionRecorder.IMU_CSV_NAME)
         val imuMonoBuf = LongArrayBuffer(16384)
-        if (imuCsv.exists()) {
+        if (imuBin.exists() && imuBin.length() >= ImuRingBuffer.HEADER_SIZE_BYTES) {
+            try {
+                FileInputStream(imuBin).use { fis ->
+                    val hdrBytes = ByteArray(ImuRingBuffer.HEADER_SIZE_BYTES)
+                    var hdrRead = 0
+                    while (hdrRead < hdrBytes.size) {
+                        val n = fis.read(hdrBytes, hdrRead, hdrBytes.size - hdrRead)
+                        if (n <= 0) break
+                        hdrRead += n
+                    }
+                    if (hdrRead == ImuRingBuffer.HEADER_SIZE_BYTES) {
+                        val hdrBuf = ByteBuffer.wrap(hdrBytes).order(ByteOrder.LITTLE_ENDIAN)
+                        val validMagic =
+                            hdrBytes[0] == ImuRingBuffer.HEADER_MAGIC_0 &&
+                                hdrBytes[1] == ImuRingBuffer.HEADER_MAGIC_1 &&
+                                hdrBytes[2] == ImuRingBuffer.HEADER_MAGIC_2 &&
+                                hdrBytes[3] == ImuRingBuffer.HEADER_MAGIC_3
+                        val version = hdrBuf.getShort(4)
+                        val recSize = hdrBuf.getShort(6).toInt() and 0xFFFF
+                        if (validMagic && version == ImuRingBuffer.FORMAT_VERSION && recSize == ImuRingBuffer.RECORD_SIZE_BYTES) {
+                            val chunkBytes = ByteArray(recSize * 960) // 65,280 bytes aligned
+                            val chunkBuf = ByteBuffer.wrap(chunkBytes).order(ByteOrder.LITTLE_ENDIAN)
+                            var carry = 0
+                            while (true) {
+                                val read = fis.read(chunkBytes, carry, chunkBytes.size - carry)
+                                if (read <= 0) break
+                                val avail = carry + read
+                                val fullRecords = avail / recSize
+                                var offset = 0
+                                repeat(fullRecords) {
+                                    imuMonoBuf.add(chunkBuf.getLong(offset))
+                                    offset += recSize
+                                }
+                                carry = avail - fullRecords * recSize
+                                if (carry > 0) {
+                                    System.arraycopy(chunkBytes, fullRecords * recSize, chunkBytes, 0, carry)
+                                }
+                            }
+                        } else {
+                            Log.w(TAG, "Invalid RIMM header in imu_frames.bin (magic=$validMagic, version=$version, recSize=$recSize)")
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error parsing imu_frames.bin", e)
+            }
+        } else if (imuCsv.exists()) {
             try {
                 BufferedReader(FileReader(imuCsv), 65536).use { reader ->
                     reader.readLine() // Header

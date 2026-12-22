@@ -134,7 +134,7 @@ class SessionWriterDrainTest {
                 sensor = "IMU",
                 event = "FRAME",
                 sequenceId = i.toLong(),
-                relativePath = "imu/imu_frames.csv",
+                relativePath = "imu/imu_frames.bin",
                 summary = "seq=$i"
             )
         }

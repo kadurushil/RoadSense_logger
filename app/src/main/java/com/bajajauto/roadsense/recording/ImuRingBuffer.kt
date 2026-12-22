@@ -1,7 +1,8 @@
 package com.bajajauto.roadsense.recording
 
-import java.io.BufferedWriter
-import java.util.Locale
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.locks.LockSupport
 
 /**
@@ -17,6 +18,33 @@ import java.util.concurrent.locks.LockSupport
 class ImuRingBuffer(
     val capacity: Int = 4096
 ) {
+    companion object {
+        const val HEADER_MAGIC_0: Byte = 'R'.code.toByte()
+        const val HEADER_MAGIC_1: Byte = 'I'.code.toByte()
+        const val HEADER_MAGIC_2: Byte = 'M'.code.toByte()
+        const val HEADER_MAGIC_3: Byte = 'M'.code.toByte()
+        const val FORMAT_VERSION: Short = 1
+        const val HEADER_SIZE_BYTES: Int = 16
+        const val RECORD_SIZE_BYTES: Int = 68
+
+        /**
+         * Writes the 16-byte little-endian `RIMM` v1 file header:
+         * magic `"RIMM"` (4B) + version (uint16) + recordSize (uint16) + flags (uint32) + reserved (uint32).
+         */
+        fun writeHeader(output: OutputStream) {
+            val header = ByteBuffer.allocate(HEADER_SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+            header.put(HEADER_MAGIC_0)
+            header.put(HEADER_MAGIC_1)
+            header.put(HEADER_MAGIC_2)
+            header.put(HEADER_MAGIC_3)
+            header.putShort(FORMAT_VERSION)
+            header.putShort(RECORD_SIZE_BYTES.toShort())
+            header.putInt(0) // flags
+            header.putInt(0) // reserved
+            output.write(header.array(), 0, HEADER_SIZE_BYTES)
+        }
+    }
+
     init {
         require(capacity > 0 && (capacity and (capacity - 1)) == 0) {
             "Capacity must be a power of 2, got $capacity"
@@ -46,19 +74,26 @@ class ImuRingBuffer(
         var linAy: Float = 0f
         var linAz: Float = 0f
 
-        fun formatCsv(sb: StringBuilder) {
-            sb.setLength(0)
-            sb.append(
-                String.format(
-                    Locale.US,
-                    "%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\n",
-                    elapsedRealtimeNs, wallTimeMs,
-                    ax, ay, az,
-                    gx, gy, gz,
-                    qx, qy, qz, qw,
-                    linAx, linAy, linAz
-                )
-            )
+        /**
+         * Packs this slot into a 68-byte little-endian ROS2-aligned record (`<qq13f`).
+         * Zero heap allocations and zero float-to-ASCII conversion overhead.
+         */
+        fun writeBinary(buf: ByteBuffer) {
+            buf.putLong(elapsedRealtimeNs)
+            buf.putLong(wallTimeMs)
+            buf.putFloat(ax)
+            buf.putFloat(ay)
+            buf.putFloat(az)
+            buf.putFloat(gx)
+            buf.putFloat(gy)
+            buf.putFloat(gz)
+            buf.putFloat(qx)
+            buf.putFloat(qy)
+            buf.putFloat(qz)
+            buf.putFloat(qw)
+            buf.putFloat(linAx)
+            buf.putFloat(linAy)
+            buf.putFloat(linAz)
         }
     }
 
@@ -139,28 +174,34 @@ class ImuRingBuffer(
     }
 
     /**
-     * Drains available slots into the provided writer up to [maxBatch] items.
-     * Called exclusively by the consumer (ImuSessionRecorder-Worker thread).
+     * Drains available slots into [output] as packed 68-byte little-endian binary records
+     * using caller-owned heap-backed [batchBuf] (zero GC allocations per frame).
+     * Called exclusively by the consumer (`ImuSessionRecorder-Worker` thread).
      *
      * @return Number of frames written in this batch
      */
-    fun drainTo(
-        writer: BufferedWriter,
-        sb: StringBuilder,
-        maxBatch: Int = 256,
+    fun drainBinaryTo(
+        output: OutputStream,
+        batchBuf: ByteBuffer,
+        maxBatch: Int = 128,
         onFrameWritten: (Slot, Long) -> Unit
     ): Int {
+        batchBuf.clear()
+        val limit = minOf(maxBatch, batchBuf.capacity() / RECORD_SIZE_BYTES)
         var count = 0
         val currentHead = head
         var currentTail = tail
 
-        while (currentTail < currentHead && count < maxBatch) {
+        while (currentTail < currentHead && count < limit) {
             val slot = slots[(currentTail and mask.toLong()).toInt()]
-            slot.formatCsv(sb)
-            writer.write(sb.toString())
+            slot.writeBinary(batchBuf)
             currentTail++
             count++
             onFrameWritten(slot, currentTail)
+        }
+
+        if (count > 0) {
+            output.write(batchBuf.array(), 0, batchBuf.position())
         }
 
         tail = currentTail

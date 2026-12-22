@@ -18,6 +18,7 @@ import os
 from typing import Dict, Generator, List, Optional, Tuple, Any
 
 from .heading_filter import GnssImuHeadingFilter
+from .reader import iter_imu_records
 from .transforms import ImuFrameTransformer
 
 
@@ -61,13 +62,14 @@ class ImuSessionProcessor:
 
     def process_stream(
         self,
-        imu_csv_path: str,
+        imu_path: str,
         gnss_csv_path: Optional[str] = None
     ) -> Generator[Tuple[Dict[str, Any], Dict[str, Any]], None, None]:
         """
-        Processes imu_frames.csv yielding (raw_sample, vehicle_sample) for each frame.
+        Processes `imu_frames.bin` (`RIMM` v1) or legacy `imu_frames.csv`,
+        yielding `(raw_sample, vehicle_sample)` for each frame.
         """
-        if not os.path.isfile(imu_csv_path):
+        if not imu_path or not os.path.isfile(imu_path):
             return
 
         gnss_fixes = self.load_gnss_fixes(gnss_csv_path)
@@ -92,28 +94,14 @@ class ImuSessionProcessor:
         current_speed = 0.0
         is_stationary = True
 
-        with open(imu_csv_path, "r", encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                try:
-                    mono_ns = int(row["elapsed_realtime_ns"])
-                    wall_ms = int(row["wall_time_ms"]) if row.get("wall_time_ms") else None
-                    ax = float(row["ax"])
-                    ay = float(row["ay"])
-                    az = float(row["az"])
-                    gx = float(row["gx"])
-                    gy = float(row["gy"])
-                    gz = float(row["gz"])
-                    qx = float(row["qx"])
-                    qy = float(row["qy"])
-                    qz = float(row["qz"])
-                    qw = float(row["qw"])
-                    lin_ax = float(row.get("lin_ax", 0.0))
-                    lin_ay = float(row.get("lin_ay", 0.0))
-                    lin_az = float(row.get("lin_az", 0.0))
-                except (ValueError, KeyError):
-                    continue
-
+        for (
+            mono_ns,
+            wall_ms,
+            ax, ay, az,
+            gx, gy, gz,
+            qx, qy, qz, qw,
+            lin_ax, lin_ay, lin_az,
+        ) in iter_imu_records(imu_path):
                 # Compute time delta dt
                 if last_mono_ns is not None:
                     dt = (mono_ns - last_mono_ns) / 1e9

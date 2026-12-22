@@ -309,4 +309,56 @@ class SessionSyncAuditorTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun audit_readsBinaryImuFramesBin() {
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "roadsense_audit_bin_${System.nanoTime()}")
+        try {
+            val radarDir = File(tempDir, "radar").apply { mkdirs() }
+            val gnssDir = File(tempDir, "gnss").apply { mkdirs() }
+            val cameraDir = File(tempDir, "camera").apply { mkdirs() }
+            val imuDir = File(tempDir, "imu").apply { mkdirs() }
+            val syncDir = File(tempDir, "sync").apply { mkdirs() }
+
+            val sessionInfo = SessionInfo(
+                sessionId = "session_test_bin",
+                sessionDir = tempDir,
+                radarDir = radarDir,
+                gnssDir = gnssDir,
+                cameraDir = cameraDir,
+                imuDir = imuDir,
+                syncDir = syncDir,
+                startTimeWallMs = 1_700_000_000_000L,
+                startTimeMonotonicNs = 1_000_000_000L,
+                totalRadarFrames = 0L
+            )
+
+            // 1,000 samples @ 200 Hz (5 ms intervals) in RIMM v1 binary format + 13 trailing crash bytes
+            File(imuDir, ImuSessionRecorder.IMU_BIN_NAME).outputStream().buffered().use { out ->
+                ImuRingBuffer.writeHeader(out)
+                val buf = java.nio.ByteBuffer.allocate(ImuRingBuffer.RECORD_SIZE_BYTES)
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                var t = 1_000_000_000L
+                repeat(1_000) {
+                    buf.clear()
+                    buf.putLong(t)
+                    buf.putLong(1_700_000_000_000L)
+                    buf.putFloat(0f); buf.putFloat(0f); buf.putFloat(9.81f) // accel
+                    buf.putFloat(0f); buf.putFloat(0f); buf.putFloat(0f)    // gyro
+                    buf.putFloat(0f); buf.putFloat(0f); buf.putFloat(0f); buf.putFloat(1f) // quat
+                    buf.putFloat(0f); buf.putFloat(0f); buf.putFloat(0f)    // lin_accel
+                    out.write(buf.array(), 0, ImuRingBuffer.RECORD_SIZE_BYTES)
+                    t += 5_000_000L
+                }
+                // Partial trailing record simulating sudden power loss — must be ignored cleanly
+                out.write(ByteArray(13))
+            }
+
+            val result = SessionSyncAuditor.auditSession(sessionInfo)
+            assertEquals(1_000L, result.imuStats.totalCount)
+            assertEquals(0, result.imuStats.anomalyCount)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

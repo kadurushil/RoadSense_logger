@@ -18,6 +18,7 @@ from datetime import datetime
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
+from tools.imu.reader import iter_imu_records, resolve_imu_path
 
 # Reconfigure stdout for UTF-8 on Windows
 if hasattr(sys.stdout, "reconfigure"):
@@ -1826,21 +1827,13 @@ def audit_timeline(sess_dir, make_plot=False, make_html=True, show_gui=False):
     status_dist = f"PASS ({len(event_map)} Stream Types Indexed)"
     print(f"  Status:               {colorize_status(status_dist)}")
 
-    # Audit High-rate IMU file directly
-    imu_file = os.path.join(sess_dir, "imu", "imu_frames.csv")
+    # Audit High-rate IMU file directly (binary RIMM v1 with CSV fallback)
+    imu_file, is_imu_bin = resolve_imu_path(sess_dir)
     imu_mono = []
-    status_imu_stream = "SKIP (imu_frames.csv absent)"
-    if os.path.exists(imu_file):
+    status_imu_stream = "SKIP (imu_frames.bin / imu_frames.csv absent)"
+    if imu_file and os.path.exists(imu_file):
         try:
-            with open(imu_file, "r", encoding="utf-8") as f:
-                r = csv.reader(f)
-                next(r, None)
-                for line in r:
-                    if line:
-                        try:
-                            imu_mono.append(int(line[0]))
-                        except ValueError:
-                            continue
+            imu_mono = [rec[0] for rec in iter_imu_records(imu_file)]
             if imu_mono:
                 imu_dur = (imu_mono[-1] - imu_mono[0]) / 1e9 if imu_mono[-1] > imu_mono[0] else 0.001
                 imu_rate = len(imu_mono) / imu_dur
@@ -1855,14 +1848,15 @@ def audit_timeline(sess_dir, make_plot=False, make_html=True, show_gui=False):
                 min_dt = sorted_dt[0] if sorted_dt else 10.0
                 max_dt = sorted_dt[-1] if sorted_dt else 10.0
 
-                print(f"\n  IMU High-Rate File Stream (imu/imu_frames.csv):")
+                imu_label = "RIMM v1 binary" if is_imu_bin else "legacy CSV"
+                print(f"\n  IMU High-Rate File Stream ({os.path.basename(imu_file)}, {imu_label}):")
                 print(f"    Consolidated Frames: {len(imu_mono):,d} frames logged")
-                print(f"    Effective Rate:      {imu_rate:.2f} Hz (Nominal 100 Hz across {imu_dur:.2f}s)")
+                print(f"    Effective Rate:      {imu_rate:.2f} Hz (Nominal 100/200 Hz across {imu_dur:.2f}s)")
                 print(f"    Sample Period Range: min={min_dt:.2f} ms, mean={mean_dt:.2f} ms, max={max_dt:.2f} ms")
                 print(f"    Period Percentiles:  p50={p50_dt:.2f} ms, p95={p95_dt:.2f} ms, p99={p99_dt:.2f} ms")
                 print(f"    Sampling Jitter:     {gaps_20} intervals >20ms ({gaps_20/len(imu_mono)*100.0:.3f}%)")
                 print(f"    Timeline Anchors:    {len(event_map.get('IMU:SYNC_ANCHOR', []))} downsampled sync anchors (every 500 frames)")
-                status_imu_stream = "PASS (Healthy 100 Hz Continuous Stream)"
+                status_imu_stream = f"PASS (Healthy {imu_rate:.1f} Hz Continuous Stream)"
                 print(f"    Status:              {colorize_status(status_imu_stream)}")
         except Exception as e:
             status_imu_stream = f"WARN (Read error: {e})"

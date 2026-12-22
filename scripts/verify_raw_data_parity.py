@@ -39,6 +39,11 @@ import math
 import argparse
 from typing import List, Tuple, Dict, Any, Optional
 
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+from tools.imu.reader import iter_imu_records, resolve_imu_path
+
 TI_MAGIC = b'\x02\x01\x04\x03\x06\x05\x08\x07'
 FRAME_MAGIC = b'ROAD'
 MDF4_MAGIC = b'MDF     '
@@ -264,7 +269,7 @@ def verify_camera_parity(session_dir: str) -> Dict[str, Any]:
 
 
 def verify_imu_parity(session_dir: str) -> Dict[str, Any]:
-    csv_path = os.path.join(session_dir, "imu", "imu_frames.csv")
+    imu_path, is_bin = resolve_imu_path(session_dir)
     res = {
         "status": "FAIL",
         "sample_count": 0,
@@ -273,21 +278,12 @@ def verify_imu_parity(session_dir: str) -> Dict[str, Any]:
         "details": []
     }
 
-    if not os.path.exists(csv_path):
-        res["details"].append("imu_frames.csv not found")
+    if not imu_path or not os.path.exists(imu_path):
+        res["details"].append("imu_frames.bin / imu_frames.csv not found")
         return res
 
-    timestamps = []
-    with open(csv_path, "r", encoding="utf-8") as f:
-        reader = csv.reader(f)
-        header = next(reader, None)
-        for row in reader:
-            if row and len(row) >= 1:
-                try:
-                    ts = int(row[0])
-                    timestamps.append(ts)
-                except ValueError:
-                    pass
+    timestamps = [rec[0] for rec in iter_imu_records(imu_path)]
+    fmt_tag = "RIMM v1 bin" if is_bin else "CSV"
 
     res["sample_count"] = len(timestamps)
     if len(timestamps) < 2:
@@ -303,12 +299,12 @@ def verify_imu_parity(session_dir: str) -> Dict[str, Any]:
     eff_hz = (len(timestamps) / dur_s) if dur_s > 0 else 0.0
     res["effective_hz"] = eff_hz
 
-    if is_mono and duplicates == 0 and 90.0 <= eff_hz <= 110.0:
-        res["status"] = f"PASS (100% Monotonic @ {eff_hz:.1f} Hz)"
+    if is_mono and duplicates == 0 and (90.0 <= eff_hz <= 110.0 or 180.0 <= eff_hz <= 220.0):
+        res["status"] = f"PASS (100% Monotonic @ {eff_hz:.1f} Hz, {fmt_tag})"
     elif is_mono and duplicates == 0:
-        res["status"] = f"WARN (Rate: {eff_hz:.1f} Hz)"
+        res["status"] = f"WARN (Rate: {eff_hz:.1f} Hz, {fmt_tag})"
     else:
-        res["status"] = f"FAIL ({duplicates} duplicates, mono={is_mono})"
+        res["status"] = f"FAIL ({duplicates} duplicates, mono={is_mono}, {fmt_tag})"
 
     return res
 

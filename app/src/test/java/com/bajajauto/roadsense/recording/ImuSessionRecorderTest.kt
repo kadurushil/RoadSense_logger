@@ -8,6 +8,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class ImuSessionRecorderTest {
 
@@ -15,7 +17,7 @@ class ImuSessionRecorderTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun testImuSessionRecordingLifecycleAndCsvOutput() {
+    fun testImuSessionRecordingLifecycleAndBinaryOutput() {
         val sessionDir = tempFolder.newFolder("session_test_imu")
         val radarDir = File(sessionDir, "radar").apply { mkdirs() }
         val imuDir = File(sessionDir, "imu").apply { mkdirs() }
@@ -80,26 +82,47 @@ class ImuSessionRecorderTest {
         assertEquals(2L, recorder.framesRecorded.value)
         assertFalse(recorder.isRecording.value)
 
-        // Verify CSV file exists and contains the correct formatted rows
-        val csvFile = File(imuDir, "imu_frames.csv")
-        assertTrue("imu_frames.csv should exist", csvFile.exists())
+        // Verify binary RIMM v1 file exists with exact header + 2 * 68B records
+        val binFile = File(imuDir, ImuSessionRecorder.IMU_BIN_NAME)
+        assertTrue("imu_frames.bin should exist", binFile.exists())
 
-        val lines = csvFile.readLines()
-        assertEquals("Should have header + 2 frame lines", 3, lines.size)
-        assertEquals(ImuFrame.CSV_HEADER.trim(), lines[0])
+        val bytes = binFile.readBytes()
+        assertEquals(
+            "Should have 16B header + 2 * 68B records",
+            ImuRingBuffer.HEADER_SIZE_BYTES + 2 * ImuRingBuffer.RECORD_SIZE_BYTES,
+            bytes.size
+        )
 
-        // Verify frame 1 content (standard 15 columns)
-        val parts1 = lines[1].split(",")
-        assertEquals(15, parts1.size)
-        assertEquals("1000100000", parts1[0])
-        assertEquals("1788935400100", parts1[1])
-        assertEquals("0.05000", parts1[2])
-        assertEquals("-1.25000", parts1[3])
-        assertEquals("9.78000", parts1[4])
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals("RIMM", String(bytes, 0, 4, Charsets.US_ASCII))
+        assertEquals(ImuRingBuffer.FORMAT_VERSION, buf.getShort(4))
+        assertEquals(ImuRingBuffer.RECORD_SIZE_BYTES.toShort(), buf.getShort(6))
+        assertEquals(0, buf.getInt(8))
+        assertEquals(0, buf.getInt(12))
+
+        // Verify frame 1 content
+        buf.position(ImuRingBuffer.HEADER_SIZE_BYTES)
+        assertEquals(frame1.elapsedRealtimeNs, buf.long)
+        assertEquals(frame1.wallTimeMs, buf.long)
+        assertEquals(frame1.ax, buf.float, 1e-6f)
+        assertEquals(frame1.ay, buf.float, 1e-6f)
+        assertEquals(frame1.az, buf.float, 1e-6f)
+        assertEquals(frame1.gx, buf.float, 1e-6f)
+        assertEquals(frame1.gy, buf.float, 1e-6f)
+        assertEquals(frame1.gz, buf.float, 1e-6f)
+        assertEquals(frame1.qx, buf.float, 1e-6f)
+        assertEquals(frame1.qy, buf.float, 1e-6f)
+        assertEquals(frame1.qz, buf.float, 1e-6f)
+        assertEquals(frame1.qw, buf.float, 1e-6f)
+        assertEquals(frame1.linAx, buf.float, 1e-6f)
+        assertEquals(frame1.linAy, buf.float, 1e-6f)
+        assertEquals(frame1.linAz, buf.float, 1e-6f)
 
         // Verify frame 2 content
-        val parts2 = lines[2].split(",")
-        assertEquals("1000200000", parts2[0])
-        assertEquals("-1.30000", parts2[3])
+        assertEquals(frame2.elapsedRealtimeNs, buf.long)
+        assertEquals(frame2.wallTimeMs, buf.long)
+        assertEquals(frame2.ax, buf.float, 1e-6f)
+        assertEquals(frame2.ay, buf.float, 1e-6f)
+        assertEquals(frame2.az, buf.float, 1e-6f)
     }
 }

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import csv
 import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from tools.imu.reader import iter_imu_records, resolve_imu_path
 from .completeness_auditor import _read_session_metadata
 from .mf4_loader import CanLoadResult
 
@@ -65,22 +65,20 @@ def extract_gravity_projected_yaw(
 
 
 def load_phone_imu_yaw(session_dir: str, time_offset_ns: int) -> Optional[PhoneImuYawSeries]:
-    """Load `imu/imu_frames.csv` and return UTC-timestamped gravity-projected yaw rate."""
-    imu_csv = os.path.join(session_dir, "imu", "imu_frames.csv")
-    if not os.path.isfile(imu_csv):
+    """Load `imu/imu_frames.bin` (or legacy `imu/imu_frames.csv`) and return UTC-timestamped gravity-projected yaw rate."""
+    imu_path, _is_bin = resolve_imu_path(session_dir)
+    if not imu_path:
         return None
 
     t_list: List[float] = []
     accel_rows: List[Tuple[float, float, float]] = []
     gyro_rows: List[Tuple[float, float, float]] = []
 
-    with open(imu_csv, "r", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            mono_ns = int(row["elapsed_realtime_ns"])
-            t_list.append((mono_ns + time_offset_ns) / 1e9)
-            accel_rows.append((float(row["ax"]), float(row["ay"]), float(row["az"])))
-            gyro_rows.append((float(row["gx"]), float(row["gy"]), float(row["gz"])))
+    for rec in iter_imu_records(imu_path):
+        mono_ns = rec[0]
+        t_list.append((mono_ns + time_offset_ns) / 1e9)
+        accel_rows.append((rec[2], rec[3], rec[4]))
+        gyro_rows.append((rec[5], rec[6], rec[7]))
 
     if len(t_list) < 50:
         return None

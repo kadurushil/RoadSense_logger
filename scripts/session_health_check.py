@@ -28,7 +28,12 @@ import io
 import contextlib
 from datetime import datetime
 
-DEFAULT_LOGS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+from tools.imu.reader import iter_imu_records, resolve_imu_path
+
+DEFAULT_LOGS_DIR = os.path.join(REPO_ROOT, "logs")
 TI_MAGIC = b'\x02\x01\x04\x03\x06\x05\x08\x07'
 
 # Terminal ANSI Color Codes & VT100 initialization
@@ -418,22 +423,18 @@ def audit_session(sess_dir, quiet=False, save_json=True, optional_can=False):
     print(f"  Status:           {colorize_status(status_gnss)}")
     scorecard["GNSS"] = status_gnss
 
-    # 5. IMU (Consolidated 100 Hz High-Rate Stream)
+    # 5. IMU (Consolidated 100/200 Hz High-Rate Stream — binary RIMM v1 with CSV fallback)
     print(f"\n[5/8] IMU (HIGH-RATE ACCEL/GYRO/ORIENTATION):")
-    imu_csv = os.path.join(sess_dir, "imu", "imu_frames.csv")
+    imu_path, is_imu_bin = resolve_imu_path(sess_dir)
     status_imu = "FAIL (Missing)"
-    if os.path.exists(imu_csv):
+    if imu_path and os.path.exists(imu_path):
+        imu_name = os.path.basename(imu_path)
+        imu_fmt = "RIMM v1 binary" if is_imu_bin else "legacy CSV"
         try:
-            with open(imu_csv, "r", encoding="utf-8") as f:
-                reader = csv.reader(f)
-                header = next(reader, None)
-                imu_rows = []
-                for r in reader:
-                    if len(r) >= 15:
-                        try:
-                            imu_rows.append((int(r[0]), float(r[2]), float(r[3]), float(r[4]), float(r[5]), float(r[6]), float(r[7])))
-                        except ValueError:
-                            continue
+            imu_rows = [
+                (r[0], r[2], r[3], r[4], r[5], r[6], r[7])
+                for r in iter_imu_records(imu_path)
+            ]
             if imu_rows:
                 imu_count = len(imu_rows)
                 t_first = imu_rows[0][0]
@@ -463,8 +464,9 @@ def audit_session(sess_dir, quiet=False, save_json=True, optional_can=False):
                 # Kinematic sanity check (Gravity vector should approximate ~9.8 m/s^2)
                 mean_norm_a = sum(math.sqrt(r[1]**2 + r[2]**2 + r[3]**2) for r in imu_rows[:1000]) / min(1000, imu_count)
 
+                print(f"  Format:           {imu_name} ({imu_fmt})")
                 print(f"  Total IMU Frames: {imu_count:,} frames logged")
-                print(f"  Effective Rate:   {eff_rate:.2f} Hz (Nominal 100 Hz, Duration: {imu_dur:.2f}s)")
+                print(f"  Effective Rate:   {eff_rate:.2f} Hz (Nominal 100/200 Hz, Duration: {imu_dur:.2f}s)")
                 print(f"  Sampling Period:  mean={mean_dt:.2f}ms, min={min_dt:.2f}ms, p95={p95_dt:.2f}ms, p99={p99_dt:.2f}ms, max={max_dt:.2f}ms")
                 print(f"  Interval Jitter:  {gaps_20ms} intervals >20ms ({gap_pct:.2f}%), {gaps_50ms} intervals >50ms")
                 print(f"  Gravity Norm:     {mean_norm_a:.2f} m/s^2 (1G calibration sanity)")
@@ -476,13 +478,13 @@ def audit_session(sess_dir, quiet=False, save_json=True, optional_can=False):
                 else:
                     status_imu = f"FAIL (Severe Under-sampling: {eff_rate:.1f} Hz)"
             else:
-                print("  imu_frames.csv contains no data rows!")
+                print(f"  {imu_name} contains no data rows!")
                 status_imu = "FAIL (Empty)"
         except Exception as e:
-            print(f"  Failed parsing imu_frames.csv: {e}")
+            print(f"  Failed parsing {imu_name}: {e}")
             status_imu = f"FAIL (Error: {e})"
     else:
-        print("  imu/imu_frames.csv NOT FOUND.")
+        print("  imu/imu_frames.bin (or legacy imu_frames.csv) NOT FOUND.")
 
     print(f"  Status:           {colorize_status(status_imu)}")
     scorecard["IMU"] = status_imu

@@ -156,7 +156,11 @@ data class SessionInfo(
                 streamsArray.put("camera/camera_frames.csv")
             }
         }
-        if (totalImuFrames > 0 || File(imuDir, "imu_frames.csv").exists()) {
+        val imuBin = File(imuDir, "imu_frames.bin")
+        val imuCsv = File(imuDir, "imu_frames.csv")
+        if (imuBin.exists() || (totalImuFrames > 0 && !imuCsv.exists())) {
+            streamsArray.put("imu/imu_frames.bin")
+        } else if (imuCsv.exists()) {
             streamsArray.put("imu/imu_frames.csv")
         }
         val keyframesFile = File(syncDir, "sync_keyframes.csv")

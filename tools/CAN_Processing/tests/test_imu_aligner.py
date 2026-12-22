@@ -159,6 +159,43 @@ class TestImuAligner(unittest.TestCase):
             res4 = align_can_timeline(lr4)
             self.assertEqual(res4.primary_tier, "TIER3_METADATA")
 
+    def test_load_phone_imu_yaw_supports_binary_and_csv_fallback(self) -> None:
+        import tempfile
+        from tools.CAN_Processing.imu_aligner import load_phone_imu_yaw
+        from tools.imu.reader import IMU_HEADER_STRUCT, IMU_MAGIC, IMU_RECORD_SIZE, IMU_RECORD_STRUCT, IMU_VERSION
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            imu_dir = Path(tmpdir) / "imu"
+            imu_dir.mkdir(parents=True, exist_ok=True)
+            imu_csv = imu_dir / "imu_frames.csv"
+            imu_bin = imu_dir / "imu_frames.bin"
+
+            rows = [
+                (1_000_000_000 + i * 10_000_000, 1_700_000_000_000 + i * 10, 0.0, 0.0, 9.81, 0.01, 0.02, 0.05, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
+                for i in range(60)
+            ]
+            with open(imu_csv, "w", encoding="utf-8") as f:
+                f.write("elapsed_realtime_ns,wall_time_ms,ax,ay,az,gx,gy,gz,qx,qy,qz,qw,lin_ax,lin_ay,lin_az\n")
+                for r in rows:
+                    f.write(",".join(str(x) for x in r) + "\n")
+
+            csv_series = load_phone_imu_yaw(tmpdir, time_offset_ns=0)
+            self.assertIsNotNone(csv_series)
+            assert csv_series is not None
+            self.assertEqual(len(csv_series.utc_sec), 60)
+
+            with open(imu_bin, "wb") as f:
+                f.write(IMU_HEADER_STRUCT.pack(IMU_MAGIC, IMU_VERSION, IMU_RECORD_SIZE, 0, 0))
+                for r in rows:
+                    f.write(IMU_RECORD_STRUCT.pack(*r))
+
+            bin_series = load_phone_imu_yaw(tmpdir, time_offset_ns=0)
+            self.assertIsNotNone(bin_series)
+            assert bin_series is not None
+            self.assertEqual(len(bin_series.utc_sec), 60)
+            np.testing.assert_allclose(bin_series.utc_sec, csv_series.utc_sec, atol=1e-9)
+            np.testing.assert_allclose(bin_series.yaw_radps, csv_series.yaw_radps, atol=1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()

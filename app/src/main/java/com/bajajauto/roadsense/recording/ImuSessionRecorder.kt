@@ -10,10 +10,12 @@ import com.bajajauto.roadsense.logging.AppLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.io.BufferedWriter
+import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileWriter
+import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.locks.LockSupport
 
 import com.bajajauto.roadsense.sync.CrossSensorSyncAssociator
@@ -22,8 +24,9 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Autonomous high-rate recorder for synchronized IMU frames (100–104 Hz).
  *
- * Writes consolidated [ImuFrame] records to "imu/imu_frames.csv" within the active session folder,
- * structured for direct 1:1 conversion into Foxglove / ROS MCAP sensor_msgs/msg/Imu topics.
+ * Writes consolidated [ImuFrame] records to "imu/imu_frames.bin" (`RIMM` v1, 68-byte little-endian
+ * records) within the active session folder, structured for direct 1:1 conversion into
+ * Foxglove / ROS MCAP `sensor_msgs/msg/Imu` topics with zero GC churn.
  *
  * Uses a lock-free, zero-allocation pre-allocated [ImuRingBuffer] (4,096 slots) and a dedicated
  * background consumer thread with [Process.THREAD_PRIORITY_URGENT_AUDIO] to guarantee zero
@@ -40,7 +43,9 @@ class ImuSessionRecorder(
         private const val TAG = "ImuSessionRecorder"
         private const val BUFFER_SIZE = 64 * 1024 // 64 KB disk write buffer
         const val IMU_DIR_NAME = "imu"
-        const val IMU_CSV_NAME = "imu_frames.csv"
+        const val IMU_BIN_NAME = "imu_frames.bin"
+        const val IMU_CSV_NAME = "imu_frames.csv" // Legacy format name retained for reference/fallback
+        private const val WRITE_BATCH_SIZE = 128
         private const val TIMELINE_SYNC_INTERVAL_FRAMES = 500L // Periodic timeline anchor every 5s @ 100 Hz
         private const val UI_EMIT_FRAME_INTERVAL = 20L // Throttle StateFlow updates to ~5 Hz (every 20 frames @ 104 Hz)
         private const val PERIODIC_FLUSH_MS = 5_000L // Background-only periodic flush for crash durability
@@ -82,8 +87,8 @@ class ImuSessionRecorder(
 
         try {
             val imuDir = File(sessionInfo.sessionDir, IMU_DIR_NAME).apply { mkdirs() }
-            val file = File(imuDir, IMU_CSV_NAME)
-            val isNewFile = !file.exists() || file.length() == 0L
+            val file = File(imuDir, IMU_BIN_NAME)
+            val isNewFile = !file.exists() || file.length() < ImuRingBuffer.HEADER_SIZE_BYTES
 
             activeSession = sessionInfo
             imuFile = file
@@ -101,8 +106,8 @@ class ImuSessionRecorder(
                 sensor = "IMU",
                 event = "START",
                 sequenceId = 0L,
-                relativePath = "$IMU_DIR_NAME/$IMU_CSV_NAME",
-                summary = "IMU recording started (Consolidated native 104 Hz MCAP-ready frames)"
+                relativePath = "$IMU_DIR_NAME/$IMU_BIN_NAME",
+                summary = "IMU recording started (Binary RIMM v1 68B/record, zero-alloc)"
             )
 
             // Spawn dedicated consumer worker thread
@@ -115,15 +120,17 @@ class ImuSessionRecorder(
                 }
                 ringBuffer.consumerThread = Thread.currentThread()
 
-                    var writer: BufferedWriter? = null
-                    val sb = StringBuilder(128)
-                    var lastFlushElapsedMs = SystemClock.elapsedRealtime()
+                var stream: BufferedOutputStream? = null
+                val batchBuf = ByteBuffer
+                    .allocate(ImuRingBuffer.RECORD_SIZE_BYTES * WRITE_BATCH_SIZE)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                var lastFlushElapsedMs = SystemClock.elapsedRealtime()
 
                 try {
-                    writer = BufferedWriter(FileWriter(file, true), BUFFER_SIZE)
+                    stream = BufferedOutputStream(FileOutputStream(file, !isNewFile), BUFFER_SIZE)
                     if (isNewFile) {
-                        writer.write(ImuFrame.CSV_HEADER)
-                        writer.flush()
+                        ImuRingBuffer.writeHeader(stream)
+                        stream.flush()
                     }
 
                     while (isRecordingActive || ringBuffer.availableToRead() > 0) {
@@ -133,7 +140,7 @@ class ImuSessionRecorder(
                             continue
                         }
 
-                        ringBuffer.drainTo(writer, sb, maxBatch = 128) { slot, currentTail ->
+                        ringBuffer.drainBinaryTo(stream, batchBuf, maxBatch = WRITE_BATCH_SIZE) { slot, currentTail ->
                             totalFramesWritten = currentTail
 
                             // Throttle Compose StateFlow updates to ~5 Hz
@@ -148,7 +155,7 @@ class ImuSessionRecorder(
                                     sensor = "IMU",
                                     event = "SYNC_ANCHOR",
                                     sequenceId = currentTail,
-                                    relativePath = "$IMU_DIR_NAME/$IMU_CSV_NAME",
+                                    relativePath = "$IMU_DIR_NAME/$IMU_BIN_NAME",
                                     summary = "Frames: $currentTail, ax=${slot.ax}, ay=${slot.ay}, az=${slot.az}"
                                 )
                             }
@@ -156,12 +163,12 @@ class ImuSessionRecorder(
 
                         val nowMs = SystemClock.elapsedRealtime()
                         if (nowMs - lastFlushElapsedMs >= PERIODIC_FLUSH_MS) {
-                            writer.flush()
+                            stream.flush()
                             lastFlushElapsedMs = nowMs
                         }
                     }
 
-                    writer.flush()
+                    stream.flush()
                 } catch (e: IOException) {
                     AppLogger.e(TAG, "Fatal IOException in IMU worker write loop: ${e.message}", e)
                     isRecordingActive = false
@@ -172,11 +179,11 @@ class ImuSessionRecorder(
                     }
                 } finally {
                     try {
-                        writer?.flush()
-                        writer?.close()
+                        stream?.flush()
+                        stream?.close()
                     } catch (_: IOException) {}
                     _framesRecorded.value = totalFramesWritten
-                    AppLogger.i(TAG, "Closed IMU CSV writer: $totalFramesWritten frames written. Peak ring buffer occupancy: ${ringBuffer.peakOccupancy}/4096 (${ringBuffer.peakOccupancy * 100 / 4096}%), dropped: ${ringBuffer.droppedFrames}")
+                    AppLogger.i(TAG, "Closed IMU binary writer: $totalFramesWritten frames written. Peak ring buffer occupancy: ${ringBuffer.peakOccupancy}/4096 (${ringBuffer.peakOccupancy * 100 / 4096}%), dropped: ${ringBuffer.droppedFrames}")
                 }
             }, "ImuSessionRecorder-Worker").apply {
                 priority = Thread.NORM_PRIORITY
@@ -286,7 +293,7 @@ class ImuSessionRecorder(
             sensor = "IMU",
             event = "STOP",
             sequenceId = finalCount,
-            relativePath = "$IMU_DIR_NAME/$IMU_CSV_NAME",
+            relativePath = "$IMU_DIR_NAME/$IMU_BIN_NAME",
             summary = "IMU recording stopped: $finalCount total frames, dropped=${ringBuffer.droppedFrames}"
         )
 

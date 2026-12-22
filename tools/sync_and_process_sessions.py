@@ -1542,7 +1542,8 @@ def process_session(session_dir, force=False, export_mcap=False, flip_video=Fals
             has_other_streams = any([
                 os.path.isfile(os.path.join(session_dir, "camera", "camera_video.mp4")),
                 os.path.isdir(os.path.join(session_dir, "can")),
-                os.path.isfile(os.path.join(session_dir, "imu", "imu_frames.csv")),
+                os.path.isfile(os.path.join(session_dir, "imu", "imu_frames.bin"))
+                or os.path.isfile(os.path.join(session_dir, "imu", "imu_frames.csv")),
                 os.path.isfile(os.path.join(session_dir, "gnss", "gnss_fixes.csv")),
             ])
             if has_other_streams and (force or not os.path.isfile(mcap_path)):
