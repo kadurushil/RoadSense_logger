@@ -117,8 +117,8 @@ fun ChartDashboardCard(
         !glInitFailed && isOpenGlEs3Supported(context)
     }
 
-    var isSidebarOpen by rememberSaveable(isLandscape, isFullscreen) {
-        mutableStateOf(isLandscape && !isFullscreen)
+    var isSidebarOpen by rememberSaveable(isFullscreen) {
+        mutableStateOf(false)
     }
     var isPaused by remember { mutableStateOf(false) }
     var pausedSnapshot by remember { mutableStateOf<SignalChartSnapshot?>(null) }

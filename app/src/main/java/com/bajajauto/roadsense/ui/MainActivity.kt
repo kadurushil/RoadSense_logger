@@ -247,13 +247,13 @@ class MainActivity : ComponentActivity() {
 
 enum class CockpitTab(val title: String, val icon: ImageVector) {
     RADAR("Radar", Icons.Default.Sensors),
-    GNSS("GNSS", Icons.Default.MyLocation),
-    IMU("IMU", Icons.Default.Explore),
     CAMERA("Camera", Icons.Default.Videocam),
-    VISION("Vision", Icons.Default.Visibility),
-    CANEDGE("CANedge", Icons.Default.DirectionsCar),
     SBS("SBS", Icons.Default.Splitscreen),
     CHART("Chart", Icons.AutoMirrored.Filled.ShowChart),
+    VISION("Vision", Icons.Default.Visibility),
+    CANEDGE("CANedge", Icons.Default.DirectionsCar),
+    GNSS("GNSS", Icons.Default.MyLocation),
+    IMU("IMU", Icons.Default.Explore),
     SESSION("Storage", Icons.Default.Folder)
 }
 
