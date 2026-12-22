@@ -38,6 +38,8 @@ import com.bajajauto.roadsense.fusion.model.FusionDisplayMode
 import com.bajajauto.roadsense.fusion.model.FusionTrackStatus
 import com.bajajauto.roadsense.logging.AppLogger
 import com.bajajauto.roadsense.models.RadarFrame
+import com.bajajauto.roadsense.perception.CustomPerceptionSnapshot
+import com.bajajauto.roadsense.perception.TrackerSourceMode
 import java.util.Locale
 
 private val HUD_COLOR_FOV = Color(0x3D4DD0E1)
@@ -47,6 +49,8 @@ private val HUD_COLOR_FCW = Color(0xFFFF1744)
 private val HUD_COLOR_ACC = Color(0xFF00E5FF)
 private val HUD_COLOR_TRACK = Color(0xFFFFD54F)
 private val HUD_COLOR_TRACK_STATIONARY = Color(0xFF4CAF50)
+private val HUD_COLOR_CUSTOM_DYNAMIC = Color(0xFF00E5FF)
+private val HUD_COLOR_CUSTOM_STATIC = Color(0xFFFFA726)
 private val HUD_COLOR_FUSED = Color(0xFF00E676)
 private val HUD_COLOR_CLUTTER = Color(0xFF78909C)
 private val HUD_COLOR_CLOSING = Color(0xFFFF5252)
@@ -58,12 +62,14 @@ private val HUD_BG_FUSED = Color(0xFF062E19)
 
 private class LollipopProjectionCache {
     var lastFrameRef: RadarFrame? = null
+    var lastCustomPerceptionRef: CustomPerceptionSnapshot? = null
     var lastFusedSceneRef: FusedSceneSnapshot? = null
     var lastCalibration: CalibrationParameters? = null
     var lastIntrinsics: CameraIntrinsics? = null
     var lastWidth: Int = -1
     var lastHeight: Int = -1
     var lastHudMode: HudOverlayMode? = null
+    var lastTrackerSourceMode: TrackerSourceMode? = null
     var lastConfirmedOnly: Boolean = false
     var lastFusionMode: FusionDisplayMode = FusionDisplayMode.RAW_RADAR
     var cachedLollipops: List<ProjectedRadarLollipop> = emptyList()
@@ -90,6 +96,7 @@ private class OverlayDrawTimingState {
 fun ViewfinderRadarOverlay(
     radarFrame: RadarFrame? = null,
     radarFrameProducer: (() -> RadarFrame?)? = null,
+    customPerceptionProducer: (() -> CustomPerceptionSnapshot?)? = null,
     fusedSceneProducer: (() -> FusedSceneSnapshot?)? = null,
     calibrationParams: CalibrationParameters? = null,
     calibrationParamsProvider: (() -> CalibrationParameters)? = null,
@@ -98,6 +105,7 @@ fun ViewfinderRadarOverlay(
     viewHeight: Int,
     showRangeArcs: Boolean = true,
     hudOverlayMode: HudOverlayMode? = null,
+    trackerSourceMode: TrackerSourceMode? = null,
     modifier: Modifier = Modifier
 ) {
     if (intrinsics == null || viewWidth <= 0 || viewHeight <= 0) return
@@ -105,6 +113,7 @@ fun ViewfinderRadarOverlay(
 
     val debugState by DebugToggles.state.collectAsState()
     val effectiveHudMode = hudOverlayMode ?: debugState.hudOverlayMode
+    val effectiveTrackerSource = trackerSourceMode ?: debugState.cameraTrackerSourceMode
     val confirmedTracksOnly = debugState.bevConfirmedTracksOnly
     val fusionDisplayMode = debugState.fusionDisplayMode
     val enableTimingLog = debugState.masterDebugEnabled && debugState.canvasTimingLogs
@@ -153,8 +162,10 @@ fun ViewfinderRadarOverlay(
     ) {
         val drawStartNs = if (enableTimingLog) System.nanoTime() else 0L
         val activeFrame = radarFrameProducer?.invoke() ?: radarFrame
+        val activeCustom = if (effectiveTrackerSource.needsCustomEngine) customPerceptionProducer?.invoke() else null
         val activeFusedScene = fusedSceneProducer?.invoke()
-        val isFusionLinkedActive = fusionDisplayMode.isFusionActive && activeFusedScene?.isVisionLinked == true
+        val isFusionLinkedActive = effectiveTrackerSource != TrackerSourceMode.CUSTOM &&
+            fusionDisplayMode.isFusionActive && activeFusedScene?.isVisionLinked == true
         if (activeFrame == null && !showRangeArcs) return@Canvas
 
         val w = size.width.toInt()
@@ -249,8 +260,10 @@ fun ViewfinderRadarOverlay(
             val includeRawPoints = effectiveHudMode == HudOverlayMode.RAW_POINTS_LEGACY
             val lollipops = if (!geomChanged &&
                 projectionCache.lastFrameRef === activeFrame &&
+                projectionCache.lastCustomPerceptionRef === activeCustom &&
                 projectionCache.lastFusedSceneRef === activeFusedScene &&
                 projectionCache.lastHudMode == effectiveHudMode &&
+                projectionCache.lastTrackerSourceMode == effectiveTrackerSource &&
                 projectionCache.lastConfirmedOnly == confirmedTracksOnly &&
                 projectionCache.lastFusionMode == fusionDisplayMode
             ) {
@@ -268,11 +281,15 @@ fun ViewfinderRadarOverlay(
                     includeFootprints = false,
                     confirmedTracksOnly = confirmedTracksOnly,
                     fusedScene = activeFusedScene,
-                    fusionDisplayMode = fusionDisplayMode
+                    fusionDisplayMode = fusionDisplayMode,
+                    customPerception = activeCustom,
+                    trackerSourceMode = effectiveTrackerSource
                 ).also {
                     projectionCache.lastFrameRef = activeFrame
+                    projectionCache.lastCustomPerceptionRef = activeCustom
                     projectionCache.lastFusedSceneRef = activeFusedScene
                     projectionCache.lastHudMode = effectiveHudMode
+                    projectionCache.lastTrackerSourceMode = effectiveTrackerSource
                     projectionCache.lastConfirmedOnly = confirmedTracksOnly
                     projectionCache.lastFusionMode = fusionDisplayMode
                     projectionCache.cachedLollipops = it
@@ -295,6 +312,8 @@ fun ViewfinderRadarOverlay(
                         target.isAccTarget -> HUD_COLOR_ACC
                         isFusionLinkedActive && target.fusionStatus == FusionTrackStatus.CONFIRMED_FUSED -> HUD_COLOR_FUSED
                         isFusionLinkedActive && target.fusionStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED -> HUD_COLOR_CLUTTER
+                        target.isCustomTrack && target.isStationaryTarget -> HUD_COLOR_CUSTOM_STATIC
+                        target.isCustomTrack -> HUD_COLOR_CUSTOM_DYNAMIC
                         target.isTracked && target.isStationaryTarget -> HUD_COLOR_TRACK_STATIONARY
                         target.isTracked -> HUD_COLOR_TRACK
                         else -> HUD_COLOR_STATIONARY
@@ -344,6 +363,8 @@ fun ViewfinderRadarOverlay(
                         lollipop.isAccTarget -> HUD_COLOR_ACC
                         isFusionLinkedActive && lollipop.fusionStatus == FusionTrackStatus.CONFIRMED_FUSED -> HUD_COLOR_FUSED
                         isFusionLinkedActive && lollipop.fusionStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED -> HUD_COLOR_CLUTTER
+                        lollipop.isCustomTrack && lollipop.isStationaryTarget -> HUD_COLOR_CUSTOM_STATIC
+                        lollipop.isCustomTrack -> HUD_COLOR_CUSTOM_DYNAMIC
                         lollipop.isTracked && lollipop.isStationaryTarget -> HUD_COLOR_TRACK_STATIONARY
                         lollipop.isTracked -> HUD_COLOR_TRACK
                         lollipop.dopplerMps < -0.5f -> HUD_COLOR_CLOSING

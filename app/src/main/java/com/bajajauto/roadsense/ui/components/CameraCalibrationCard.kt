@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.sp
 import com.bajajauto.roadsense.HudOverlayMode
 import com.bajajauto.roadsense.fusion.model.CalibrationParameters
 import com.bajajauto.roadsense.imu.ImuTelemetryState
+import com.bajajauto.roadsense.perception.TrackerSourceMode
 import java.util.Locale
 
 /**
@@ -30,6 +31,8 @@ fun CameraCalibrationCard(
     isRadarOverlayEnabled: Boolean,
     hudOverlayMode: HudOverlayMode = HudOverlayMode.TRACKS_LOLLIPOP_80M,
     onCycleHudOverlayMode: (() -> Unit)? = null,
+    cameraTrackerSourceMode: TrackerSourceMode = TrackerSourceMode.ONBOARD,
+    onCycleCameraTrackerSourceMode: (() -> Unit)? = null,
     isBenchTimingLogEnabled: Boolean? = null,
     onToggleBenchTimingLogs: (() -> Unit)? = null,
     imuTelemetry: ImuTelemetryState? = null,
@@ -305,8 +308,37 @@ fun CameraCalibrationCard(
                             text = "Mode: ${hudOverlayMode.label}",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
+                    }
+
+                    if (onCycleCameraTrackerSourceMode != null) {
+                        val srcTint = when (cameraTrackerSourceMode) {
+                            TrackerSourceMode.ONBOARD -> Color(0xFFFFD54F)
+                            TrackerSourceMode.CUSTOM -> Color(0xFF00E5FF)
+                            TrackerSourceMode.DUAL -> Color(0xFFCE93D8)
+                        }
+                        OutlinedButton(
+                            onClick = onCycleCameraTrackerSourceMode,
+                            enabled = isRadarOverlayEnabled,
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = srcTint
+                            ),
+                            modifier = Modifier
+                                .weight(0.85f)
+                                .height(32.dp)
+                        ) {
+                            Text(
+                                text = "Src: ${cameraTrackerSourceMode.shortLabel}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
 
                     if (onToggleBenchTimingLogs != null && isBenchTimingLogEnabled != null) {

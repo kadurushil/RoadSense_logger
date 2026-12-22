@@ -237,7 +237,7 @@ fun FullscreenSbsPreview(
                         onClick = { viewModel.toggleRadarOverlay() }
                     )
 
-                    // HUD Mode Cycle (only when HUD is ON)
+                    // HUD Mode Cycle & Independent Camera Track Source (only when HUD is ON)
                     if (isRadarOverlayEnabled) {
                         SbsFloatingChip(
                             label = debugState.hudOverlayMode.label,
@@ -245,6 +245,22 @@ fun FullscreenSbsPreview(
                             selectedBg = Color(0xFF006064).copy(alpha = 0.75f),
                             selectedFg = Color(0xFF80DEEA),
                             onClick = { viewModel.cycleHudOverlayMode() }
+                        )
+                        val camTrkMode = debugState.cameraTrackerSourceMode
+                        SbsFloatingChip(
+                            label = "Cam:${camTrkMode.shortLabel}",
+                            selected = camTrkMode.needsCustomEngine,
+                            selectedBg = if (camTrkMode == com.bajajauto.roadsense.perception.TrackerSourceMode.DUAL) {
+                                Color(0xFF4A148C).copy(alpha = 0.78f)
+                            } else {
+                                Color(0xFF006064).copy(alpha = 0.80f)
+                            },
+                            selectedFg = if (camTrkMode == com.bajajauto.roadsense.perception.TrackerSourceMode.DUAL) {
+                                Color(0xFFCE93D8)
+                            } else {
+                                Color(0xFF00E5FF)
+                            },
+                            onClick = { viewModel.cycleCameraTrackerSourceMode() }
                         )
                     }
 
@@ -541,9 +557,11 @@ private fun FullscreenSbsCameraPane(
 
                 if (isRadarOverlayEnabled) {
                     val radarFrameState = viewModel.latestFrame.collectAsState()
+                    val customSnapState = viewModel.latestCustomPerception.collectAsState()
                     val overlayFrameProducer: () -> RadarFrame? = remember(radarFrameState) { { radarFrameState.value } }
                     ViewfinderRadarOverlay(
                         radarFrameProducer = overlayFrameProducer,
+                        customPerceptionProducer = { customSnapState.value },
                         fusedSceneProducer = { viewModel.latestFusedScene.value },
                         calibrationParams = calibrationParams,
                         intrinsics = activeIntrinsics,

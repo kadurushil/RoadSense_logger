@@ -7,6 +7,8 @@ import com.bajajauto.roadsense.fusion.model.FusionTrackStatus
 import com.bajajauto.roadsense.models.RadarFrame
 import com.bajajauto.roadsense.models.RadarPoint
 import com.bajajauto.roadsense.models.RadarTrack
+import com.bajajauto.roadsense.perception.CustomPerceptionSnapshot
+import com.bajajauto.roadsense.perception.TrackerSourceMode
 import kotlin.math.*
 
 /**
@@ -518,12 +520,16 @@ object SpatialProjectionEngine {
         includeFootprints: Boolean = true,
         confirmedTracksOnly: Boolean = false,
         fusedScene: FusedSceneSnapshot? = null,
-        fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.RAW_RADAR
+        fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.RAW_RADAR,
+        customPerception: CustomPerceptionSnapshot? = null,
+        trackerSourceMode: TrackerSourceMode = TrackerSourceMode.ONBOARD
     ): List<ProjectedRadarLollipop> {
         val roadZ = -abs(params.radarHeightM.takeIf { it > 0.1f } ?: 0.95f)
         val proj = PrecomputedProjection(params, intrinsics, viewWidth, viewHeight)
-        val lollipops = ArrayList<ProjectedRadarLollipop>(radarFrame.tracks.size + 4)
-        val isFusionLinkedActive = fusionDisplayMode.isFusionActive && fusedScene?.isVisionLinked == true
+        val extraCap = if (trackerSourceMode.needsCustomEngine && customPerception != null) customPerception.tracks.size else 0
+        val lollipops = ArrayList<ProjectedRadarLollipop>(radarFrame.tracks.size + extraCap + 4)
+        val isFusionLinkedActive = trackerSourceMode != TrackerSourceMode.CUSTOM &&
+            fusionDisplayMode.isFusionActive && fusedScene?.isVisionLinked == true
 
         val fcwAlert = radarFrame.canOutputs?.fcw
         val accTarget = radarFrame.canOutputs?.acc
@@ -589,116 +595,193 @@ object SpatialProjectionEngine {
             }
         }
 
-        // 1. Process Active Tracked Targets (TLV Type 3)
+        val includeOnboard = trackerSourceMode != TrackerSourceMode.CUSTOM
+        val includeCustom = trackerSourceMode.needsCustomEngine && customPerception != null
+
+        // 1. Process Active Tracked Targets (Onboard TLV Type 3)
         val trackedPositions = if (includeUntrackedPoints) mutableListOf<Pair<Float, Float>>() else null
-        for ((index, track) in radarFrame.tracks.withIndex()) {
-            if (confirmedTracksOnly && !track.isConfirmedOrCoasted) continue
-            val fusedTrack = if (isFusionLinkedActive) fusedScene?.radarStatusByTid?.get(track.tid) else null
-            val fStatus = fusedTrack?.status
-            if (isFusionLinkedActive &&
-                fusionDisplayMode == FusionDisplayMode.FUSED_CLEAN &&
-                fStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED
-            ) {
-                continue
-            }
-            val x = track.x
-            val y = track.y
-            if (y <= 0.5f) continue
-
-            val range = sqrt(x * x + y * y)
-            if (maxRangeM > 0f && range > maxRangeM) continue
-
-            trackedPositions?.add(Pair(x, y))
-
-            val isFcw = (index == matchedFcwIndex)
-            val isAcc = (index == matchedAccIndex)
-            val fcwStage = if (isFcw) (fcwAlert?.stage ?: 0) else 0
-
-            // Ground base anchor (road surface)
-            val basePt = proj.project(x, y, roadZ) ?: continue
-
-            // Head centroid (raised to vehicle body center of mass, ~0.80m above road)
-            val headZ = roadZ + 0.80f
-            val headPt = proj.project(x, y, headZ) ?: continue
-
-            // Ground footprint ellipse (skipped in lightweight Foxglove HUD mode)
-            val footprint = if (includeFootprints) {
-                val rx = (track.xSize / 2f).coerceIn(0.7f, 1.4f)
-                val ry = (track.ySize / 2f).coerceIn(0.7f, 1.6f)
-                calculateGroundFootprintEllipse(x, y, rx, ry, params, intrinsics, viewWidth, viewHeight, 12)
-            } else null
-
-            val adasTag = when {
-                isFcw && isAcc -> " [FCW+ACC]"
-                isFcw -> " [FCW]"
-                isAcc -> " [ACC]"
-                else -> ""
-            }
-            val label = if (isFusionLinkedActive) {
-                when {
-                    fStatus == FusionTrackStatus.CONFIRMED_FUSED ->
-                        "${fusedTrack.shortClassTag}$adasTag • ${range.toInt()}m"
-                    isFcw || isAcc ->
-                        "${adasTag.trim()} • ${range.toInt()}m"
-                    else -> "" // Hide noisy radar track IDs on unfused/clutter tracks in Fusion modes
+        if (includeOnboard) {
+            for ((index, track) in radarFrame.tracks.withIndex()) {
+                if (confirmedTracksOnly && !track.isConfirmedOrCoasted) continue
+                val fusedTrack = if (isFusionLinkedActive) fusedScene?.radarStatusByTid?.get(track.tid) else null
+                val fStatus = fusedTrack?.status
+                if (isFusionLinkedActive &&
+                    fusionDisplayMode == FusionDisplayMode.FUSED_CLEAN &&
+                    fStatus == FusionTrackStatus.RADAR_CLUTTER_SUPPRESSED
+                ) {
+                    continue
                 }
-            } else {
-                "ID:${track.tid}$adasTag • ${range.toInt()}m"
+                val x = track.x
+                val y = track.y
+                if (y <= 0.5f) continue
+
+                val range = sqrt(x * x + y * y)
+                if (maxRangeM > 0f && range > maxRangeM) continue
+
+                trackedPositions?.add(Pair(x, y))
+
+                val isFcw = (index == matchedFcwIndex)
+                val isAcc = (index == matchedAccIndex)
+                val fcwStage = if (isFcw) (fcwAlert?.stage ?: 0) else 0
+
+                // Ground base anchor (road surface)
+                val basePt = proj.project(x, y, roadZ) ?: continue
+
+                // Head centroid (raised to vehicle body center of mass, ~0.80m above road)
+                val headZ = roadZ + 0.80f
+                val headPt = proj.project(x, y, headZ) ?: continue
+
+                // Ground footprint ellipse (skipped in lightweight Foxglove HUD mode)
+                val footprint = if (includeFootprints) {
+                    val rx = (track.xSize / 2f).coerceIn(0.7f, 1.4f)
+                    val ry = (track.ySize / 2f).coerceIn(0.7f, 1.6f)
+                    calculateGroundFootprintEllipse(x, y, rx, ry, params, intrinsics, viewWidth, viewHeight, 12)
+                } else null
+
+                val adasTag = when {
+                    isFcw && isAcc -> " [FCW+ACC]"
+                    isFcw -> " [FCW]"
+                    isAcc -> " [ACC]"
+                    else -> ""
+                }
+                val label = if (isFusionLinkedActive) {
+                    when {
+                        fStatus == FusionTrackStatus.CONFIRMED_FUSED ->
+                            "${fusedTrack.shortClassTag}$adasTag • ${range.toInt()}m"
+                        isFcw || isAcc ->
+                            "${adasTag.trim()} • ${range.toInt()}m"
+                        else -> "" // Hide noisy radar track IDs on unfused/clutter tracks in Fusion modes
+                    }
+                } else {
+                    "ID:${track.tid}$adasTag • ${range.toInt()}m"
+                }
+
+                lollipops.add(
+                    ProjectedRadarLollipop(
+                        basePt = basePt,
+                        headPt = headPt,
+                        footprint = footprint,
+                        depthM = basePt.depthM,
+                        rangeM = range,
+                        isTracked = true,
+                        trackId = track.tid,
+                        dopplerMps = track.vy,
+                        snrDb = 35f,
+                        label = label,
+                        isFcwTarget = isFcw,
+                        isAccTarget = isAcc,
+                        fcwStage = fcwStage,
+                        isStationaryTarget = track.isStationary,
+                        fusionStatus = fStatus,
+                        semanticLabel = fusedTrack?.semanticLabel,
+                        isCustomTrack = false
+                    )
+                )
             }
 
-            lollipops.add(
-                ProjectedRadarLollipop(
-                    basePt = basePt,
-                    headPt = headPt,
-                    footprint = footprint,
-                    depthM = basePt.depthM,
-                    rangeM = range,
-                    isTracked = true,
-                    trackId = track.tid,
-                    dopplerMps = track.vy,
-                    snrDb = 35f,
-                    label = label,
-                    isFcwTarget = isFcw,
-                    isAccTarget = isAcc,
-                    fcwStage = fcwStage,
-                    isStationaryTarget = track.isStationary,
-                    fusionStatus = fStatus,
-                    semanticLabel = fusedTrack?.semanticLabel
-                )
-            )
+            // 1.5 Fallback Dedicated FCW Target Synthesis (if no track matched but radar firmware raised active FCW alert)
+            if (fcwAlert != null && fcwAlert.stage > 0 && matchedFcwIndex == null && fcwAlert.targetY > 0.5f) {
+                val fx = fcwAlert.targetX
+                val fy = fcwAlert.targetY
+                val range = sqrt(fx * fx + fy * fy)
+                if (maxRangeM <= 0f || range <= maxRangeM) {
+                    val basePt = proj.project(fx, fy, roadZ)
+                    val headPt = proj.project(fx, fy, roadZ + 0.80f)
+                    if (basePt != null && headPt != null) {
+                        val footprint = if (includeFootprints) {
+                            calculateGroundFootprintEllipse(fx, fy, 0.90f, 1.20f, params, intrinsics, viewWidth, viewHeight, 12)
+                        } else null
+                        lollipops.add(
+                            ProjectedRadarLollipop(
+                                basePt = basePt,
+                                headPt = headPt,
+                                footprint = footprint,
+                                depthM = basePt.depthM,
+                                rangeM = range,
+                                isTracked = true,
+                                trackId = fcwTrackId,
+                                dopplerMps = fcwAlert.targetVy,
+                                snrDb = 40f,
+                                label = "[FCW S${fcwAlert.stage}] • ${range.toInt()}m",
+                                isFcwTarget = true,
+                                isAccTarget = false,
+                                fcwStage = fcwAlert.stage,
+                                isCustomTrack = false
+                            )
+                        )
+                        trackedPositions?.add(Pair(fx, fy))
+                    }
+                }
+            }
         }
 
-        // 1.5 Fallback Dedicated FCW Target Synthesis (if no track matched but radar firmware arised active FCW alert)
-        if (fcwAlert != null && fcwAlert.stage > 0 && matchedFcwIndex == null && fcwAlert.targetY > 0.5f) {
-            val fx = fcwAlert.targetX
-            val fy = fcwAlert.targetY
-            val range = sqrt(fx * fx + fy * fy)
-            if (maxRangeM <= 0f || range <= maxRangeM) {
-                val basePt = proj.project(fx, fy, roadZ)
-                val headPt = proj.project(fx, fy, roadZ + 0.80f)
-                if (basePt != null && headPt != null) {
-                    val footprint = if (includeFootprints) {
-                        calculateGroundFootprintEllipse(fx, fy, 0.90f, 1.20f, params, intrinsics, viewWidth, viewHeight, 12)
-                    } else null
-                    lollipops.add(
-                        ProjectedRadarLollipop(
-                            basePt = basePt,
-                            headPt = headPt,
-                            footprint = footprint,
-                            depthM = basePt.depthM,
-                            rangeM = range,
-                            isTracked = true,
-                            trackId = fcwTrackId,
-                            dopplerMps = fcwAlert.targetVy,
-                            snrDb = 40f,
-                            label = "[FCW S${fcwAlert.stage}] • ${range.toInt()}m",
-                            isFcwTarget = true,
-                            isAccTarget = false,
-                            fcwStage = fcwAlert.stage
-                        )
-                    )
-                    trackedPositions?.add(Pair(fx, fy))
+        // 1B. Process C++17 Custom Perception Tracks when CUSTOM or DUAL camera overlay is selected
+        if (includeCustom) {
+            val customSnap = customPerception!!
+            val cTracks = customSnap.tracks
+            val cHints = customSnap.trackClassHints
+            val cZones = customSnap.trackAdasZones
+            val cZs = customSnap.trackZs
+            for (i in cTracks.indices) {
+                val track = cTracks[i]
+                if (confirmedTracksOnly && !track.isConfirmedOrCoasted) continue
+                val x = track.x
+                val y = track.y
+                if (y <= 0.5f) continue
+
+                val range = sqrt(x * x + y * y)
+                if (maxRangeM > 0f && range > maxRangeM) continue
+                trackedPositions?.add(Pair(x, y))
+
+                val basePt = proj.project(x, y, roadZ) ?: continue
+                val elevM = if (i < cZs.size && cZs[i].isFinite()) cZs[i].coerceIn(0f, 2.5f) else 0f
+                val headZ = roadZ + maxOf(0.80f, elevM)
+                val headPt = proj.project(x, y, headZ) ?: continue
+
+                val footprint = if (includeFootprints) {
+                    val rx = (track.minorSize / 2f).coerceIn(0.45f, 1.4f)
+                    val ry = (track.majorSize / 2f).coerceIn(0.55f, 2.2f)
+                    calculateGroundFootprintEllipse(x, y, rx, ry, params, intrinsics, viewWidth, viewHeight, 12)
+                } else null
+
+                val clsTag = when (if (i < cHints.size) cHints[i] else -1) {
+                    1 -> "VEH"
+                    2 -> "VRU"
+                    3 -> "STAT"
+                    4 -> "PRK"
+                    5 -> "HAZ"
+                    6 -> "POLE"
+                    7 -> "WALL"
+                    else -> if (track.isStationary) "STAT" else "OBJ"
                 }
+                val zoneTag = if (i < cZones.size && cZones[i] == 0) "*" else ""
+                val idPrefix = when {
+                    track.tid >= 20001 -> "P${track.tid - 20000}"
+                    track.tid >= 10001 -> "S${track.tid - 10000}"
+                    else -> "D${track.tid}"
+                }
+                val label = "$idPrefix $clsTag$zoneTag • ${range.toInt()}m"
+
+                lollipops.add(
+                    ProjectedRadarLollipop(
+                        basePt = basePt,
+                        headPt = headPt,
+                        footprint = footprint,
+                        depthM = basePt.depthM,
+                        rangeM = range,
+                        isTracked = true,
+                        trackId = track.tid,
+                        dopplerMps = track.vy,
+                        snrDb = 35f,
+                        label = label,
+                        isFcwTarget = false,
+                        isAccTarget = false,
+                        fcwStage = 0,
+                        isStationaryTarget = track.isStationary,
+                        semanticLabel = clsTag,
+                        isCustomTrack = true
+                    )
+                )
             }
         }
 
@@ -835,5 +918,6 @@ data class ProjectedRadarLollipop(
     val fcwStage: Int = 0,
     val isStationaryTarget: Boolean = false,
     val fusionStatus: FusionTrackStatus? = null,
-    val semanticLabel: String? = null
+    val semanticLabel: String? = null,
+    val isCustomTrack: Boolean = false
 )

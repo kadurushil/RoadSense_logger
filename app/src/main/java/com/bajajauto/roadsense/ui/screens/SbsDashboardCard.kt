@@ -38,6 +38,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.bajajauto.roadsense.HudOverlayMode
 import com.bajajauto.roadsense.camera.CameraEngineState
 import com.bajajauto.roadsense.models.RadarFrame
+import com.bajajauto.roadsense.perception.TrackerSourceMode
 import com.bajajauto.roadsense.ui.RadarViewModel
 import com.bajajauto.roadsense.ui.components.IsolatedVisionDetectionOverlay
 import com.bajajauto.roadsense.ui.components.RadarBevPlot
@@ -341,6 +342,31 @@ private fun SbsCameraFeedPane(
                             )
                         }
                     }
+
+                    // Camera Overlay Track Source Cycling Chip (Onb -> Cust -> Dual, independent from BEV)
+                    val camTrkMode = debugState.cameraTrackerSourceMode
+                    val (srcBg, srcFg) = when (camTrkMode) {
+                        TrackerSourceMode.ONBOARD -> Color(0xFF1E2530) to Color(0xFFFFD54F)
+                        TrackerSourceMode.CUSTOM -> Color(0xFF006064).copy(alpha = 0.65f) to Color(0xFF00E5FF)
+                        TrackerSourceMode.DUAL -> Color(0xFF4A148C).copy(alpha = 0.6f) to Color(0xFFCE93D8)
+                    }
+                    Surface(
+                        onClick = { viewModel.cycleCameraTrackerSourceMode() },
+                        shape = RoundedCornerShape(4.dp),
+                        color = srcBg,
+                        contentColor = srcFg,
+                        modifier = Modifier.height(20.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                            Text(
+                                text = "Cam:${camTrkMode.shortLabel}",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
 
                 // AI Vision Toggle Chip (strictly disabled during active recording)
@@ -453,8 +479,10 @@ private fun SbsCameraFeedPane(
                                 val radarFrameState = viewModel.latestFrame.collectAsState()
                                 remember(radarFrameState) { { radarFrameState.value } }
                             }
+                            val customSnapState = viewModel.latestCustomPerception.collectAsState()
                             ViewfinderRadarOverlay(
                                 radarFrameProducer = overlayFrameProducer,
+                                customPerceptionProducer = { customSnapState.value },
                                 fusedSceneProducer = { viewModel.latestFusedScene.value },
                                 calibrationParams = calibrationParams,
                                 intrinsics = activeIntrinsics,

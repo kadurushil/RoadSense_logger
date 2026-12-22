@@ -10,7 +10,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -232,6 +234,10 @@ fun FullscreenCameraPreview(
 
                 // Right: Focus, HUD, Range Arcs, Nudge, and Record Buttons
                 Row(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(start = 8.dp)
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -306,6 +312,36 @@ fun FullscreenCameraPreview(
                     )
 
                     if (isRadarOverlayEnabled) {
+                        val fsDebugState by com.bajajauto.roadsense.DebugToggles.state.collectAsState()
+                        FilterChip(
+                            selected = true,
+                            onClick = { viewModel.cycleHudOverlayMode() },
+                            label = { Text(fsDebugState.hudOverlayMode.label, fontSize = 10.sp, maxLines = 1, softWrap = false) },
+                            modifier = Modifier.height(28.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Color(0xFF006064).copy(alpha = 0.5f),
+                                selectedLabelColor = Color(0xFF80DEEA)
+                            )
+                        )
+                        val camTrkMode = fsDebugState.cameraTrackerSourceMode
+                        FilterChip(
+                            selected = camTrkMode.needsCustomEngine,
+                            onClick = { viewModel.cycleCameraTrackerSourceMode() },
+                            label = { Text("Src:${camTrkMode.shortLabel}", fontSize = 10.sp, maxLines = 1, softWrap = false) },
+                            modifier = Modifier.height(28.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = if (camTrkMode == com.bajajauto.roadsense.perception.TrackerSourceMode.DUAL) {
+                                    Color(0xFF4A148C).copy(alpha = 0.55f)
+                                } else {
+                                    Color(0xFF006064).copy(alpha = 0.65f)
+                                },
+                                selectedLabelColor = if (camTrkMode == com.bajajauto.roadsense.perception.TrackerSourceMode.DUAL) {
+                                    Color(0xFFCE93D8)
+                                } else {
+                                    Color(0xFF00E5FF)
+                                }
+                            )
+                        )
                         FilterChip(
                             selected = isRadarArcsEnabled,
                             onClick = { viewModel.setRadarArcsEnabled(!isRadarArcsEnabled) },
@@ -441,8 +477,10 @@ private fun FullscreenRadarOverlay(
     modifier: Modifier = Modifier
 ) {
     val radarFrameState = viewModel.latestFrame.collectAsState()
+    val customSnapState = viewModel.latestCustomPerception.collectAsState()
     ViewfinderRadarOverlay(
         radarFrameProducer = { radarFrameState.value },
+        customPerceptionProducer = { customSnapState.value },
         fusedSceneProducer = { viewModel.latestFusedScene.value },
         calibrationParams = calibrationParams,
         intrinsics = activeIntrinsics,

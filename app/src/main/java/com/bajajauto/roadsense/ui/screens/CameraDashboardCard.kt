@@ -96,6 +96,7 @@ fun CameraDashboardCard(
     val debugState by viewModel.debugToggleState.collectAsState()
     val activeIntrinsics by viewModel.activeIntrinsics.collectAsState()
     val radarFrameState = viewModel.latestFrame.collectAsState()
+    val customSnapState = viewModel.latestCustomPerception.collectAsState()
 
     var previewWidth by remember { mutableIntStateOf(1920) }
     var previewHeight by remember { mutableIntStateOf(1080) }
@@ -184,6 +185,7 @@ fun CameraDashboardCard(
                         if (isRadarOverlayEnabled) {
                             ViewfinderRadarOverlay(
                                 radarFrameProducer = { radarFrameState.value },
+                                customPerceptionProducer = { customSnapState.value },
                                 fusedSceneProducer = { viewModel.latestFusedScene.value },
                                 calibrationParams = calibrationParams,
                                 intrinsics = activeIntrinsics,
@@ -261,6 +263,8 @@ fun CameraDashboardCard(
                     isRadarOverlayEnabled = isRadarOverlayEnabled,
                     hudOverlayMode = debugState.hudOverlayMode,
                     onCycleHudOverlayMode = { viewModel.cycleHudOverlayMode() },
+                    cameraTrackerSourceMode = debugState.cameraTrackerSourceMode,
+                    onCycleCameraTrackerSourceMode = { viewModel.cycleCameraTrackerSourceMode() },
                     isBenchTimingLogEnabled = if (debugState.masterDebugEnabled) debugState.canvasTimingLogs else null,
                     onToggleBenchTimingLogs = if (debugState.masterDebugEnabled) {
                         { viewModel.setBenchTimingLogging(!debugState.canvasTimingLogs) }
@@ -370,6 +374,7 @@ fun CameraDashboardCard(
                         if (isRadarOverlayEnabled) {
                             ViewfinderRadarOverlay(
                                 radarFrameProducer = { radarFrameState.value },
+                                customPerceptionProducer = { customSnapState.value },
                                 fusedSceneProducer = { viewModel.latestFusedScene.value },
                                 calibrationParams = calibrationParams,
                                 intrinsics = activeIntrinsics,
