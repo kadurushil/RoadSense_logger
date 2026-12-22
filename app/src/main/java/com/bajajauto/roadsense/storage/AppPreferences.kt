@@ -3,6 +3,7 @@ package com.bajajauto.roadsense.storage
 import android.content.Context
 import android.content.SharedPreferences
 import com.bajajauto.roadsense.HudOverlayMode
+import com.bajajauto.roadsense.perception.TrackerSourceMode
 import com.bajajauto.roadsense.camera.CameraFrameRate
 import com.bajajauto.roadsense.camera.CameraResolution
 import com.bajajauto.roadsense.chart.ChartLayoutMode
@@ -60,6 +61,7 @@ class AppPreferences(context: Context) {
         private const val KEY_BEV_CONFIRMED_ONLY = "bev_confirmed_tracks_only"
         private const val KEY_FUSION_DISPLAY_MODE = "fusion_display_mode"
         private const val KEY_HUD_OVERLAY_MODE = "hud_overlay_mode"
+        private const val KEY_CAMERA_TRACKER_SOURCE_MODE = "camera_tracker_source_mode"
 
         private const val KEY_CAMERA_RES = "camera_resolution"
         private const val KEY_CAMERA_FPS = "camera_fps"
@@ -148,6 +150,17 @@ class AppPreferences(context: Context) {
             }
         }
         set(value) = prefs.edit().putString(KEY_HUD_OVERLAY_MODE, value.name).apply()
+
+    var cameraTrackerSourceMode: TrackerSourceMode
+        get() {
+            val name = prefs.getString(KEY_CAMERA_TRACKER_SOURCE_MODE, TrackerSourceMode.ONBOARD.name)
+            return try {
+                TrackerSourceMode.valueOf(name ?: TrackerSourceMode.ONBOARD.name)
+            } catch (_: Exception) {
+                TrackerSourceMode.ONBOARD
+            }
+        }
+        set(value) = prefs.edit().putString(KEY_CAMERA_TRACKER_SOURCE_MODE, value.name).apply()
 
     var bevPointColorMode: BevPointColorMode
         get() {

@@ -77,6 +77,8 @@ fun LiveMetricsBar(
     batteryPct: Int,
     batteryTempC: Float,
     cpuUsagePct: Int = 0,
+    cpuActiveCores: Float = 0f,
+    cpuTotalCores: Int = 8,
     cpuTempC: Float? = null,
     syncTelemetry: LiveSyncTelemetry = LiveSyncTelemetry(),
     onSyncClick: () -> Unit = {},
@@ -100,6 +102,8 @@ fun LiveMetricsBar(
         batteryPct = batteryPct,
         batteryTempC = batteryTempC,
         cpuUsagePct = cpuUsagePct,
+        cpuActiveCores = cpuActiveCores,
+        cpuTotalCores = cpuTotalCores,
         cpuTempC = cpuTempC,
         syncGrade = syncTelemetry.liveGrade,
         syncDeltaMs = syncTelemetry.camToImuDeltaMs,
@@ -152,13 +156,13 @@ private fun LiveMetricsCanvasHud(
     val labelPaint = remember(scaledDensity) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF90A4AE.toInt()
-            textSize = 9.5f * scaledDensity
+            textSize = 9.0f * scaledDensity
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
     }
     val valuePaint = remember(scaledDensity) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 10.2f * scaledDensity
+            textSize = 9.6f * scaledDensity
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         }
     }
@@ -195,9 +199,9 @@ private fun LiveMetricsCanvasHud(
         bgRect.set(0f, 0f, w, h)
         nc.drawRoundRect(bgRect, cornerPx, cornerPx, bgPaint)
 
-        val padX = 8f * density
-        val pillGap = 10f * density
-        val labelValGap = 3.5f * density
+        val padX = 7f * density
+        val pillGap = 7.5f * density
+        val labelValGap = 2.5f * density
 
         val colorGreen = 0xFF00E676.toInt()
         val colorMint = 0xFF69F0AE.toInt()
@@ -239,11 +243,24 @@ private fun LiveMetricsCanvasHud(
         }
         val svText = "${snap.satellitesUsed}/${snap.satellitesInView}"
 
-        val cpuColor = if (snap.cpuUsagePct > 80) colorRed else if (snap.cpuUsagePct > 40) colorAmber else colorGreen
-        val cpuText = if (snap.cpuTempC != null) {
-            String.format(Locale.US, "%d%% %.0f°C", snap.cpuUsagePct, snap.cpuTempC)
+        // Thermal-aware thresholds across total 0-100% capacity & active cores:
+        //   Green:  <= 15% total & < 1.2c (light/idle)
+        //   Amber:  > 15% total or >= 1.2c (active multi-sensor + custom tracker)
+        //   Red:    > 30% total or >= 2.4c (heavy multi-core burn; excludes Camera HAL / MediaCodec PIDs)
+        val cpuColor = when {
+            snap.cpuUsagePct > 30 || snap.cpuActiveCores >= 2.4f -> colorRed
+            snap.cpuUsagePct > 15 || snap.cpuActiveCores >= 1.2f -> colorAmber
+            else -> colorGreen
+        }
+        val cpuFullText = if (snap.cpuTempC != null) {
+            String.format(Locale.US, "%d%% (%.1f/%dc) %.0f°C", snap.cpuUsagePct, snap.cpuActiveCores, snap.cpuTotalCores, snap.cpuTempC)
         } else {
-            "${snap.cpuUsagePct}%"
+            String.format(Locale.US, "%d%% (%.1f/%dc)", snap.cpuUsagePct, snap.cpuActiveCores, snap.cpuTotalCores)
+        }
+        val cpuCompactText = if (snap.cpuTempC != null) {
+            String.format(Locale.US, "%d%%•%.1fc %.0f°C", snap.cpuUsagePct, snap.cpuActiveCores, snap.cpuTempC)
+        } else {
+            String.format(Locale.US, "%d%%•%.1fc", snap.cpuUsagePct, snap.cpuActiveCores)
         }
 
         val batColor = when {
@@ -280,15 +297,59 @@ private fun LiveMetricsCanvasHud(
 
         if (isLandscape) {
             val baseY = (h / 2f) - textOffsetY
-            val fullLandLeftWidth = padX +
-                measurePill("RADAR", snap.radarPill.fullValue) +
+            val accText = if (snap.accuracyMeters > 0f) {
+                if (snap.accuracyMeters >= 10f) {
+                    String.format(Locale.US, "±%.0fm", snap.accuracyMeters)
+                } else {
+                    String.format(Locale.US, "±%.1fm", snap.accuracyMeters)
+                }
+            } else null
+
+            val svsW = measurePill("SVs", svText)
+            val accW = if (accText != null) measurePill("ACC", accText) else 0f
+            val centerCount = if (accText != null) 2 else 1
+
+            val fullLeftW = measurePill("RAD", snap.radarPill.fullValue) +
                 measurePill("CAM", snap.camPill.fullValue) +
                 measurePill("GPS", snap.gpsPill.fullValue) +
                 measurePill("IMU", snap.imuPill.fullValue) +
                 measurePill("SYNC", syncText) +
-                measurePill("CAN", snap.canPill.fullValue) +
-                (5f * pillGap)
-            val useFullLand = fullLandLeftWidth <= (w * 0.62f)
+                measurePill("CAN", snap.canPill.fullValue)
+            val compactLeftW = measurePill("RAD", snap.radarPill.compactValue) +
+                measurePill("CAM", snap.camPill.compactValue) +
+                measurePill("GPS", snap.gpsPill.compactValue) +
+                measurePill("IMU", snap.imuPill.compactValue) +
+                measurePill("SYNC", syncText) +
+                measurePill("CAN", snap.canPill.compactValue)
+
+            val batW = valuePaint.measureText(batText)
+            val cpuFullW = measurePill("CPU", cpuFullText)
+            val cpuCompactW = measurePill("CPU", cpuCompactText)
+            val totalPills = 6 + centerCount + 2
+
+            // Only keep verbose "OK" & "(x.x/8c)" when all pills fit cleanly with zero overlap
+            val fullTotalNeed = (2f * padX) + fullLeftW + svsW + accW + cpuFullW + batW + ((totalPills - 1) * pillGap)
+            val useFullLand = fullTotalNeed <= w
+            val cpuText = if (useFullLand) cpuFullText else cpuCompactText
+            val cpuW = if (useFullLand) cpuFullW else cpuCompactW
+
+            val compactContentW = (2f * padX) + compactLeftW + svsW + accW + cpuW + batW
+            val landGap = if (useFullLand) {
+                pillGap
+            } else {
+                ((w - compactContentW) / (totalPills - 1).coerceAtLeast(1)).coerceIn(3.5f * density, pillGap)
+            }
+
+            // 1. Anchor Right-aligned BAT & CPU first so nothing can ever paint over them
+            valuePaint.color = batColor
+            val batX = w - padX - batW
+            nc.drawText(batText, batX, baseY, valuePaint)
+
+            val cpuStartX = batX - landGap - cpuW
+            drawPill(cpuStartX, baseY, "CPU", cpuText, cpuColor, 0f)
+            val rightLimit = cpuStartX - landGap
+
+            // 2. Left 6 sensor pills (full vs compact)
             val rText = if (useFullLand) snap.radarPill.fullValue else snap.radarPill.compactValue
             val cText = if (useFullLand) snap.camPill.fullValue else snap.camPill.compactValue
             val gText = if (useFullLand) snap.gpsPill.fullValue else snap.gpsPill.compactValue
@@ -296,53 +357,40 @@ private fun LiveMetricsCanvasHud(
             val canValText = if (useFullLand) snap.canPill.fullValue else snap.canPill.compactValue
 
             var curX = padX
-            curX = drawPill(curX, baseY, "RADAR", rText, radarColor)
-            curX = drawPill(curX, baseY, "CAM", cText, camColor)
-            curX = drawPill(curX, baseY, "GPS", gText, gpsColor)
-            curX = drawPill(curX, baseY, "IMU", iText, imuColor)
+            curX = drawPill(curX, baseY, "RAD", rText, radarColor, landGap)
+            curX = drawPill(curX, baseY, "CAM", cText, camColor, landGap)
+            curX = drawPill(curX, baseY, "GPS", gText, gpsColor, landGap)
+            curX = drawPill(curX, baseY, "IMU", iText, imuColor, landGap)
 
             val syncStartX = curX
-            curX = drawPill(curX, baseY, "SYNC", syncText, syncColor)
+            curX = drawPill(curX, baseY, "SYNC", syncText, syncColor, landGap)
             hitBounds.syncLeft = syncStartX - 4f * density
             hitBounds.syncRight = curX
             hitBounds.syncTop = 0f
             hitBounds.syncBottom = h
 
             val canStartX = curX
-            curX = drawPill(curX, baseY, "CAN", canValText, canColor)
+            curX = drawPill(curX, baseY, "CAN", canValText, canColor, landGap)
             hitBounds.canLeft = canStartX - 4f * density
             hitBounds.canRight = curX
             hitBounds.canTop = 0f
             hitBounds.canBottom = h
 
-            // Center-right SVs & ACC
-            var midX = (w * 0.62f).coerceAtLeast(curX + pillGap)
-            midX = drawPill(midX, baseY, "SVs", svText, svColor)
-            if (snap.accuracyMeters > 0f) {
-                val accColor = if (snap.accuracyMeters <= 2.5f) colorGreen else colorAmber
-                val accText = if (snap.accuracyMeters >= 10f) {
-                    String.format(Locale.US, "±%.0fm", snap.accuracyMeters)
-                } else {
-                    String.format(Locale.US, "±%.1fm", snap.accuracyMeters)
+            // 3. Center-right SVs & ACC strictly bounded left of `rightLimit` (CPU start)
+            val centerBlockW = svsW + if (accText != null) (landGap + accW) else 0f
+            var midX = ((curX + rightLimit - centerBlockW) * 0.5f).coerceAtLeast(curX)
+            if (midX + svsW <= rightLimit) {
+                midX = drawPill(midX, baseY, "SVs", svText, svColor, landGap)
+                if (accText != null && midX + accW <= rightLimit) {
+                    val accColor = if (snap.accuracyMeters <= 2.5f) colorGreen else colorAmber
+                    drawPill(midX, baseY, "ACC", accText, accColor, 0f)
                 }
-                drawPill(midX, baseY, "ACC", accText, accColor)
             }
-
-            // Right-aligned CPU & Battery
-            valuePaint.color = batColor
-            val batW = valuePaint.measureText(batText)
-            val batX = w - padX - batW
-            nc.drawText(batText, batX, baseY, valuePaint)
-
-            val cpuLabelW = labelPaint.measureText("CPU")
-            val cpuValW = valuePaint.measureText(cpuText)
-            val cpuStartX = batX - pillGap - cpuLabelW - labelValGap - cpuValW
-            drawPill(cpuStartX, baseY, "CPU", cpuText, cpuColor)
         } else {
             val row1Y = (h * 0.28f) - textOffsetY
             val row2Y = (h * 0.76f) - textOffsetY
 
-            val fullRow1Sum = measurePill("RADAR", snap.radarPill.fullValue) +
+            val fullRow1Sum = measurePill("RAD", snap.radarPill.fullValue) +
                 measurePill("CAM", snap.camPill.fullValue) +
                 measurePill("GPS", snap.gpsPill.fullValue) +
                 measurePill("IMU", snap.imuPill.fullValue) +
@@ -355,7 +403,7 @@ private fun LiveMetricsCanvasHud(
             val iText = if (useFullRow1) snap.imuPill.fullValue else snap.imuPill.compactValue
 
             val compactRow1Sum = if (useFullRow1) fullRow1Sum else (
-                measurePill("RADAR", rText) +
+                measurePill("RAD", rText) +
                     measurePill("CAM", cText) +
                     measurePill("GPS", gText) +
                     measurePill("IMU", iText) +
@@ -368,7 +416,7 @@ private fun LiveMetricsCanvasHud(
             }
 
             var curX = padX
-            curX = drawPill(curX, row1Y, "RADAR", rText, radarColor, r1Gap)
+            curX = drawPill(curX, row1Y, "RAD", rText, radarColor, r1Gap)
             curX = drawPill(curX, row1Y, "CAM", cText, camColor, r1Gap)
             curX = drawPill(curX, row1Y, "GPS", gText, gpsColor, r1Gap)
             curX = drawPill(curX, row1Y, "IMU", iText, imuColor, r1Gap)
@@ -387,9 +435,9 @@ private fun LiveMetricsCanvasHud(
             nc.drawText(batText, batX, row2Y, valuePaint)
 
             val cpuLabelW = labelPaint.measureText("CPU")
-            val cpuValW = valuePaint.measureText(cpuText)
+            val cpuValW = valuePaint.measureText(cpuCompactText)
             val cpuStartX = batX - pillGap - cpuLabelW - labelValGap - cpuValW
-            drawPill(cpuStartX, row2Y, "CPU", cpuText, cpuColor)
+            drawPill(cpuStartX, row2Y, "CPU", cpuCompactText, cpuColor)
 
             var r2X = padX
             r2X = drawPill(r2X, row2Y, "SVs", svText, svColor, 6f * density)

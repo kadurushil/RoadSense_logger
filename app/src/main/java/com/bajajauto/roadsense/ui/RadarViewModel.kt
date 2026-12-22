@@ -123,6 +123,8 @@ data class LiveMetricsSnapshot(
     val batteryTempC: Float = 0.0f,
     val isCharging: Boolean = false,
     val cpuUsagePct: Int = 0,
+    val cpuActiveCores: Float = 0f,
+    val cpuTotalCores: Int = 8,
     val cpuTempC: Float? = null,
     val syncGrade: String = "IDLE",
     val syncDeltaMs: Float = 0.0f,
@@ -793,9 +795,6 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     init {
         // Sync baud rate from connection manager to packet assembler for accurate SOF physical byte timing
         packetAssembler.baudRate = connectionManager.currentDataBaudRate
-        if (appPreferences.visionExtrinsicsMode == com.bajajauto.roadsense.vision.VisionExtrinsicsMode.HANDHELD_DYNAMIC) {
-            setBevArMode(true)
-        }
         cameraEngine.onCameraSelectionChangedListener = {
             visionController.onCameraLensChanged()
         }
@@ -933,6 +932,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         DebugToggles.setBevConfirmedTracksOnly(appPreferences.bevConfirmedTracksOnly)
         DebugToggles.setFusionDisplayMode(appPreferences.fusionDisplayMode)
         DebugToggles.setHudOverlayMode(appPreferences.hudOverlayMode)
+        DebugToggles.setCameraTrackerSourceMode(appPreferences.cameraTrackerSourceMode)
 
         // Register fusion engine ahead of UI renderers so latestFusedScene updates in lockstep with each paced 20 Hz RadarFrame
         customPerceptionWorker.addSnapshotListener { snap ->
@@ -1001,14 +1001,17 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                 gnssFixesThisSec = 0
                 if (_gnssHz.value != gHz) _gnssHz.value = gHz
 
-                // 1. Process CPU usage %
+                // 1. Process CPU load: 0–100% of total device cores + active full-core equivalents
                 val curCpuTimeMs = android.os.Process.getElapsedCpuTime()
                 val curWallTimeMs = SystemClock.elapsedRealtime()
                 val dCpu = curCpuTimeMs - lastCpuTimeMs
                 val dWall = curWallTimeMs - lastWallTimeMs
                 var usage = _cpuUsagePct.value
+                var activeCores = _liveMetricsSnapshot.value.cpuActiveCores
                 if (dWall > 0) {
-                    usage = ((dCpu.toFloat() / (dWall * numCores)) * 100f).toInt().coerceIn(0, 100)
+                    val ratio = dCpu.toFloat() / dWall
+                    usage = ((ratio / numCores) * 100f).toInt().coerceIn(0, 100)
+                    activeCores = kotlin.math.round(ratio.coerceIn(0f, numCores.toFloat()) * 10f) / 10f
                     if (_cpuUsagePct.value != usage) _cpuUsagePct.value = usage
                 }
                 lastCpuTimeMs = curCpuTimeMs
@@ -1304,6 +1307,8 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                     batteryTempC = batTemp,
                     isCharging = isBatteryCharging,
                     cpuUsagePct = usage,
+                    cpuActiveCores = activeCores,
+                    cpuTotalCores = numCores,
                     cpuTempC = cTemp,
                     syncGrade = sync.liveGrade,
                     syncDeltaMs = sync.camToImuDeltaMs,
@@ -1460,12 +1465,13 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                         chartFrameChannel.trySend(decoded)
                         displayPacer.enqueueFrame(decoded)
 
-                        // Plan #134/135: Dispatch to isolated C++17 Custom Perception Worker ONLY when enabled
-                        // (Zero CPU cost when ONBOARD; auto-pauses at ThermalSeverity.CRITICAL; raw radar_frames.bin untouched).
-                        val trkMode = DebugToggles.bevTrackerSourceMode
+                        // Plan #134/135: Dispatch to isolated C++17 Custom Perception Worker when enabled by BEV or Camera overlay
+                        // (Zero CPU cost when both are ONBOARD; auto-pauses at ThermalSeverity.CRITICAL; raw radar_frames.bin untouched).
+                        val bevTrkMode = DebugToggles.bevTrackerSourceMode
+                        val camTrkMode = DebugToggles.cameraTrackerSourceMode
                         val wantDogma = DebugToggles.bevShowDogmaGrid
                         val wantStructs = DebugToggles.bevShowSceneStructures
-                        val needCustom = trkMode.needsCustomEngine || wantDogma || wantStructs
+                        val needCustom = bevTrkMode.needsCustomEngine || camTrkMode.needsCustomEngine || wantDogma || wantStructs
                         val isThermalCritical = currentThermalSeverity == ThermalSeverity.CRITICAL
                         if (isThermalCritical && needCustom) {
                             if (!customThermalPausedLogged) {
@@ -1816,26 +1822,40 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         DebugToggles.setBevConfirmedTracksOnly(enabled)
     }
 
+    private fun resetCustomWorkerIfUnused() {
+        if (!DebugToggles.bevTrackerSourceMode.needsCustomEngine &&
+            !DebugToggles.cameraTrackerSourceMode.needsCustomEngine &&
+            !DebugToggles.bevShowDogmaGrid &&
+            !DebugToggles.bevShowSceneStructures
+        ) {
+            customPerceptionWorker.requestReset()
+        }
+    }
+
     fun cycleBevTrackerSourceMode() {
         val next = DebugToggles.bevTrackerSourceMode.next()
         DebugToggles.setBevTrackerSourceMode(next)
-        if (!next.needsCustomEngine && !DebugToggles.bevShowDogmaGrid && !DebugToggles.bevShowSceneStructures) {
-            customPerceptionWorker.requestReset()
-        }
+        resetCustomWorkerIfUnused()
+    }
+
+    fun setCameraTrackerSourceMode(mode: TrackerSourceMode) {
+        DebugToggles.setCameraTrackerSourceMode(mode)
+        appPreferences.cameraTrackerSourceMode = mode
+        resetCustomWorkerIfUnused()
+    }
+
+    fun cycleCameraTrackerSourceMode() {
+        setCameraTrackerSourceMode(DebugToggles.cameraTrackerSourceMode.next())
     }
 
     fun setBevShowDogmaGrid(enabled: Boolean) {
         DebugToggles.setBevShowDogmaGrid(enabled)
-        if (!enabled && !DebugToggles.bevTrackerSourceMode.needsCustomEngine && !DebugToggles.bevShowSceneStructures) {
-            customPerceptionWorker.requestReset()
-        }
+        resetCustomWorkerIfUnused()
     }
 
     fun setBevShowSceneStructures(enabled: Boolean) {
         DebugToggles.setBevShowSceneStructures(enabled)
-        if (!enabled && !DebugToggles.bevTrackerSourceMode.needsCustomEngine && !DebugToggles.bevShowDogmaGrid) {
-            customPerceptionWorker.requestReset()
-        }
+        resetCustomWorkerIfUnused()
     }
 
     fun setFusionDisplayMode(mode: FusionDisplayMode) {
@@ -2840,7 +2860,6 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectVisionExtrinsicsMode(mode: com.bajajauto.roadsense.vision.VisionExtrinsicsMode) {
         visionController.selectExtrinsicsMode(mode)
-        setBevArMode(mode == com.bajajauto.roadsense.vision.VisionExtrinsicsMode.HANDHELD_DYNAMIC)
     }
 
     fun selectVisionHandheldHeightPreset(preset: com.bajajauto.roadsense.vision.HandheldHeightPreset) {

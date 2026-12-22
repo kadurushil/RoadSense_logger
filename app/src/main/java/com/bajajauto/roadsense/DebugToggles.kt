@@ -40,7 +40,7 @@ data class DebugToggleSnapshot(
     val bevShowClusters: Boolean = false,
     val bevShowGrid: Boolean = true,
     val useGlBevRenderer: Boolean = true,
-    val bev3dMode: Boolean = false,
+    val bev3dMode: Boolean = true,
     val bevArMode: Boolean = false,
     val bevTrailEnabled: Boolean = false,
     val bevPointColorMode: BevPointColorMode = BevPointColorMode.AUTO,
@@ -55,6 +55,7 @@ data class DebugToggleSnapshot(
     val bevTrackOrientationMode: BevTrackOrientationMode = BevTrackOrientationMode.VELOCITY,
     val bevConfirmedTracksOnly: Boolean = false,
     val bevTrackerSourceMode: TrackerSourceMode = TrackerSourceMode.ONBOARD,
+    val cameraTrackerSourceMode: TrackerSourceMode = TrackerSourceMode.ONBOARD,
     val bevShowDogmaGrid: Boolean = false,
     val bevShowSceneStructures: Boolean = false,
     val fusionDisplayMode: FusionDisplayMode = FusionDisplayMode.FUSED_DIAGNOSTIC,
@@ -130,7 +131,7 @@ object DebugToggles {
         private set
 
     @Volatile
-    var bev3dMode: Boolean = false
+    var bev3dMode: Boolean = true
         private set
 
     @Volatile
@@ -187,6 +188,10 @@ object DebugToggles {
 
     @Volatile
     var bevTrackerSourceMode: TrackerSourceMode = TrackerSourceMode.ONBOARD
+        private set
+
+    @Volatile
+    var cameraTrackerSourceMode: TrackerSourceMode = TrackerSourceMode.ONBOARD
         private set
 
     @Volatile
@@ -412,6 +417,11 @@ object DebugToggles {
         publishState()
     }
 
+    fun setCameraTrackerSourceMode(mode: TrackerSourceMode) {
+        cameraTrackerSourceMode = mode
+        publishState()
+    }
+
     fun setBevShowDogmaGrid(enabled: Boolean) {
         bevShowDogmaGrid = enabled
         publishState()
@@ -435,7 +445,7 @@ object DebugToggles {
         bevShowClusters = false
         bevShowGrid = true
         useGlBevRenderer = true
-        bev3dMode = false
+        bev3dMode = true
         bevArMode = false
         bevTrailEnabled = false
         bevPointColorMode = BevPointColorMode.AUTO
@@ -450,6 +460,7 @@ object DebugToggles {
         bevTrackOrientationMode = BevTrackOrientationMode.VELOCITY
         bevConfirmedTracksOnly = false
         bevTrackerSourceMode = TrackerSourceMode.ONBOARD
+        cameraTrackerSourceMode = TrackerSourceMode.ONBOARD
         bevShowDogmaGrid = false
         bevShowSceneStructures = false
         fusionDisplayMode = FusionDisplayMode.FUSED_DIAGNOSTIC
@@ -488,6 +499,7 @@ object DebugToggles {
             bevTrackOrientationMode = bevTrackOrientationMode,
             bevConfirmedTracksOnly = bevConfirmedTracksOnly,
             bevTrackerSourceMode = bevTrackerSourceMode,
+            cameraTrackerSourceMode = cameraTrackerSourceMode,
             bevShowDogmaGrid = bevShowDogmaGrid,
             bevShowSceneStructures = bevShowSceneStructures,
             fusionDisplayMode = fusionDisplayMode,

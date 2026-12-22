@@ -108,18 +108,67 @@ class DebugTogglesTest {
     }
 
     @Test
-    fun bev3dModeAndTrailDefaultOffAndToggleReactively() {
-        assertFalse(DebugToggles.bev3dMode)
+    fun bev3dModeDefaultsOnAndTrailDefaultsOffAndToggleReactively() {
+        assertTrue("BEV plot must start in GL + 3D mode by default", DebugToggles.bev3dMode)
+        assertFalse("BEV AR mode must default OFF", DebugToggles.bevArMode)
         assertFalse(DebugToggles.bevTrailEnabled)
 
-        DebugToggles.setBev3dMode(true)
+        DebugToggles.setBev3dMode(false)
         DebugToggles.setBevTrailEnabled(true)
-        assertTrue(DebugToggles.state.value.bev3dMode)
+        assertFalse(DebugToggles.state.value.bev3dMode)
         assertTrue(DebugToggles.state.value.bevTrailEnabled)
 
+        DebugToggles.setBevArMode(true)
+        assertTrue(DebugToggles.state.value.bevArMode)
+        assertTrue("Enabling AR automatically enables 3D mode", DebugToggles.state.value.bev3dMode)
+
         DebugToggles.resetDefaults()
-        assertFalse(DebugToggles.state.value.bev3dMode)
+        assertTrue(DebugToggles.state.value.bev3dMode)
+        assertFalse(DebugToggles.state.value.bevArMode)
         assertFalse(DebugToggles.state.value.bevTrailEnabled)
+    }
+
+    @Test
+    fun cameraTrackerSourceModeDefaultsOnboardAndIsIndependentFromBev() {
+        assertEquals(
+            com.bajajauto.roadsense.perception.TrackerSourceMode.ONBOARD,
+            DebugToggles.state.value.cameraTrackerSourceMode
+        )
+        assertEquals(
+            com.bajajauto.roadsense.perception.TrackerSourceMode.ONBOARD,
+            DebugToggles.state.value.bevTrackerSourceMode
+        )
+
+        DebugToggles.setCameraTrackerSourceMode(com.bajajauto.roadsense.perception.TrackerSourceMode.CUSTOM)
+        assertEquals(
+            com.bajajauto.roadsense.perception.TrackerSourceMode.CUSTOM,
+            DebugToggles.state.value.cameraTrackerSourceMode
+        )
+        assertEquals(
+            "BEV source remains ONBOARD when Camera source changes",
+            com.bajajauto.roadsense.perception.TrackerSourceMode.ONBOARD,
+            DebugToggles.state.value.bevTrackerSourceMode
+        )
+
+        DebugToggles.setBevTrackerSourceMode(com.bajajauto.roadsense.perception.TrackerSourceMode.DUAL)
+        assertEquals(
+            com.bajajauto.roadsense.perception.TrackerSourceMode.DUAL,
+            DebugToggles.state.value.bevTrackerSourceMode
+        )
+        assertEquals(
+            com.bajajauto.roadsense.perception.TrackerSourceMode.CUSTOM,
+            DebugToggles.state.value.cameraTrackerSourceMode
+        )
+
+        DebugToggles.resetDefaults()
+        assertEquals(
+            com.bajajauto.roadsense.perception.TrackerSourceMode.ONBOARD,
+            DebugToggles.state.value.cameraTrackerSourceMode
+        )
+        assertEquals(
+            com.bajajauto.roadsense.perception.TrackerSourceMode.ONBOARD,
+            DebugToggles.state.value.bevTrackerSourceMode
+        )
     }
 
     @Test
