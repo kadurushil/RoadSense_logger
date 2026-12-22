@@ -6,15 +6,18 @@ Converts a RoadSense multi-sensor recording session directory into a standardize
 self-contained, Zstandard-compressed Foxglove MCAP (.mcap) file.
 
 Supported Channels & Modalities:
-  - /radar/points        : foxglove.PointCloud (3D Doppler-colored point cloud, radar_link)
-  - /radar/clusters      : foxglove.PointCloud (3D Hardware DBSCAN cluster centroids, radar_link)
-  - /radar/tracks        : foxglove.SceneUpdate (3D oriented cuboids, velocity vectors, ADAS-highlighted labels)
-  - /radar/diagnostics   : roadsense.RadarDiagnostics (TLV 4 tracker stats, ego dynamics, road boundaries)
-  - /radar/adas          : roadsense.RadarAdas (TLV 6 FCW alert stage/TTC, ACC POI, BSD warning)
-  - /camera/video        : foxglove.CompressedVideo (H.264 Annex B bitstream, camera_optical)
-  - /camera/calib        : foxglove.CameraCalibration (Pinhole intrinsics K, D, R, P)
-  - /gnss/fix            : foxglove.LocationFix (Satellite GPS track, speed, bearing in wgs84)
-  - /gnss/network        : foxglove.LocationFix (Cellular / Wi-Fi coarse network triangulation, wgs84)
+  - /radar/points           : foxglove.PointCloud (3D Doppler-colored point cloud, radar_link)
+  - /radar/clusters         : foxglove.PointCloud (3D Hardware DBSCAN clusters + extent/flags, radar_link)
+  - /radar/tracks           : foxglove.SceneUpdate (3D oriented cuboids, velocity vectors, ADAS-highlighted labels)
+  - /radar/tracks_telemetry : roadsense.RadarTracks (TLV 3 full EKF track array: status, TTI, risk, conf, stationary)
+  - /radar/diagnostics      : roadsense.RadarDiagnostics (TLV 4 tracker stats, ego dynamics, road boundaries, ax, imu_stuck)
+  - /radar/adas             : roadsense.RadarAdas (TLV 6 FCW alert stage/TTC, ACC POI, BSD warning)
+  - /radar/version          : roadsense.RadarVersion (TLV 7 DSS/MSS/Tracking firmware versions)
+  - /camera/video           : foxglove.CompressedVideo (H.264 Annex B bitstream, camera_optical)
+  - /camera/calib           : foxglove.CameraCalibration (Pinhole intrinsics K, D, R, P)
+  - /gnss/fix               : foxglove.LocationFix (Satellite GPS track, covariance, speed, bearing in wgs84)
+  - /gnss/network           : foxglove.LocationFix (Cellular / Wi-Fi coarse network triangulation, wgs84)
+  - /gnss/telemetry         : roadsense.GnssTelemetry (Satellites used/in-view, accuracy, speed, bearing, NMEA DOPs)
   - /imu/data            : roadsense.Imu (100 Hz raw phone accelerometer, gyroscope, linear acc, raw Euler angles)
   - /imu/vehicle         : roadsense.ImuVehicle (100 Hz transformed vehicle body kinematics in base_link FLU)
   - /imu/pose            : foxglove.PoseInFrame (100 Hz vehicle orientation quaternion in base_link)
@@ -443,12 +446,24 @@ def parse_radar_stream(radar_bin_path, progress_state=None):
                             y_val = y_raw * inv_q
                             vx_val = 0.0
                             vy_val = 0.0
+                            x_size = xs_raw * inv_q
+                            y_size = ys_raw * inv_q
+                            num_pts_val = int(num_pts)
+                            is_out_val = int(is_out)
+                            is_stat_val = int(is_stat)
+                            is_dead_val = int(is_dead)
                         elif stride >= 10:
                             x_raw, y_raw, xs_raw, ys_raw, cid = struct.unpack_from("<hhhhH", tlv_data, coff)
                             x_val = x_raw * inv_q
                             y_val = y_raw * inv_q
                             vx_val = xs_raw * inv_q
                             vy_val = ys_raw * inv_q
+                            x_size = 0.0
+                            y_size = 0.0
+                            num_pts_val = 0
+                            is_out_val = 0
+                            is_stat_val = 0
+                            is_dead_val = 0
                         else:
                             x_raw, y_raw, xs_raw, ys_raw = struct.unpack_from("<hhhh", tlv_data, coff)
                             cid = i + 1
@@ -456,6 +471,12 @@ def parse_radar_stream(radar_bin_path, progress_state=None):
                             y_val = y_raw * inv_q
                             vx_val = 0.0
                             vy_val = 0.0
+                            x_size = xs_raw * inv_q
+                            y_size = ys_raw * inv_q
+                            num_pts_val = 0
+                            is_out_val = 0
+                            is_stat_val = 0
+                            is_dead_val = 0
 
                         dist = math.hypot(x_val, y_val)
                         rad_speed = (x_val * vx_val + y_val * vy_val) / dist if dist > 0 and (vx_val != 0.0 or vy_val != 0.0) else 0.0
@@ -466,7 +487,14 @@ def parse_radar_stream(radar_bin_path, progress_state=None):
                             safe_float(-x_val),      # Left lateral offset (ROS +Y)
                             0.0,                     # Ground contact (Z=0.0)
                             safe_float(rad_speed),   # Radial speed (m/s)
-                            20.0                     # Fixed cluster synthetic intensity (dB)
+                            20.0,                    # Fixed cluster synthetic intensity (dB)
+                            safe_float(x_size),      # Cluster lateral extent (m)
+                            safe_float(y_size),      # Cluster longitudinal extent (m)
+                            float(cid),              # Hardware cluster ID
+                            float(num_pts_val),      # Constituent points count
+                            float(is_out_val),       # Dynamic outlier flag (0/1)
+                            float(is_stat_val),      # Stationary in-corridor flag (0/1)
+                            float(is_dead_val)       # Bumper dead-zone flag (0/1)
                         ))
 
                 # TLV 3: EKF Tracked Objects (28B v2.2 / 20B / 14B / 12B)
@@ -493,6 +521,9 @@ def parse_radar_stream(radar_bin_path, progress_state=None):
                             tti_sec = (tti_raw * 0.01) if tti_raw >= 0 else 100.0
                             risk_val = int(risk)
                             cid_val = int(cid)
+                            is_stat_val = bool(is_stat)
+                            ttc_cat_val = int(ttc_cat)
+                            conf_val = int(conf)
                         elif stride >= 20:
                             x_raw, y_raw, vx_raw, vy_raw, maj_raw, min_raw, ori_raw, tid, status, res = struct.unpack_from(
                                 "<hhhhhhhHHH", tlv_data, toff
@@ -500,6 +531,7 @@ def parse_radar_stream(radar_bin_path, progress_state=None):
                             x_val, y_val, vx_val, vy_val = x_raw * inv_q, y_raw * inv_q, vx_raw * inv_q, vy_raw * inv_q
                             maj_val, min_val = maj_raw * inv_q, min_raw * inv_q
                             ori_deg, tti_sec, risk_val = ori_raw * 0.1, 100.0, 0
+                            is_stat_val, ttc_cat_val, conf_val = False, 0, 100
                         else:
                             x_raw, y_raw, vx_raw, vy_raw, xs_raw, ys_raw, tid = struct.unpack_from(
                                 "<hhhhhhH", tlv_data, toff
@@ -507,6 +539,7 @@ def parse_radar_stream(radar_bin_path, progress_state=None):
                             x_val, y_val, vx_val, vy_val = x_raw * inv_q, y_raw * inv_q, vx_raw * inv_q, vy_raw * inv_q
                             # In legacy 14B: xs_raw is cluster lateral extent, ys_raw is longitudinal extent
                             maj_val, min_val, ori_deg, status, tti_sec, risk_val = (ys_raw * inv_q) * 0.5, (xs_raw * inv_q) * 0.5, 0.0, 3, 100.0, 0
+                            is_stat_val, ttc_cat_val, conf_val = False, 0, 100
 
                         if status == 0 or status == 5 or (x_val == 0.0 and y_val == 0.0 and vx_val == 0.0 and vy_val == 0.0):
                             continue
@@ -534,7 +567,10 @@ def parse_radar_stream(radar_bin_path, progress_state=None):
                             "height": 1.5,
                             "heading_deg": safe_float(ori_deg),
                             "tti": safe_float(tti_sec),
-                            "risk": risk_val
+                            "risk": risk_val,
+                            "is_stationary": is_stat_val,
+                            "ttc_cat": ttc_cat_val,
+                            "confidence_pct": conf_val
                         })
 
             # TLV 4: Tracker Diagnostics (48 Bytes)
@@ -553,7 +589,9 @@ def parse_radar_stream(radar_bin_path, progress_state=None):
                     "ego_yaw_rate": safe_float(d[9]),
                     "road_boundary_left_x": safe_float(d[10]),
                     "road_boundary_right_x": safe_float(d[11]),
-                    "tracker_proc_time_us": int(d[13])
+                    "ax_dynamics": safe_float(d[12]),
+                    "tracker_proc_time_us": int(d[13]),
+                    "imu_stuck_flag": bool(d[14])
                 }
 
             # TLV 5: Powertrain & Vehicle CAN Inputs (56 Bytes)
@@ -734,10 +772,11 @@ def _count_csv_rows_fast(csv_path):
         return 0
 
 
-def parse_imu_csv(imu_csv_path, gnss_csv_path=None, calib_params=None):
-    """Generator yielding (raw_sample, vehicle_sample) tuples from imu_frames.csv.
+def parse_imu_csv(imu_path, gnss_csv_path=None, calib_params=None):
+    """Generator yielding (raw_sample, vehicle_sample) tuples from imu_frames.bin or imu_frames.csv.
     
-    Delegates to modular tools.imu.ImuSessionProcessor:
+    Delegates to modular tools.imu.ImuSessionProcessor (with automatic RIMM v1 binary
+    and legacy CSV fallback):
     - raw_sample: Unmodified phone HAL sensor coordinates (for /imu/data)
     - vehicle_sample: Transformed into vehicle body frame (base_link ISO 8855 FLU),
       compensated for 6-DOF windshield mounting angles (pitchDeg, rollDeg, cameraYawDeg),
@@ -745,11 +784,11 @@ def parse_imu_csv(imu_csv_path, gnss_csv_path=None, calib_params=None):
     """
     from tools.imu.processor import ImuSessionProcessor
     processor = ImuSessionProcessor(calib_params=calib_params)
-    yield from processor.process_stream(imu_csv_path, gnss_csv_path=gnss_csv_path)
+    yield from processor.process_stream(imu_path, gnss_csv_path=gnss_csv_path)
 
 
 def parse_gnss_csv(gnss_csv_path):
-    """Generator yielding GNSS fixes from gnss_fixes.csv with nanosecond timestamps."""
+    """Generator yielding GNSS fixes from gnss_fixes.csv with nanosecond timestamps and satellite counts."""
     if not os.path.isfile(gnss_csv_path):
         return
     import csv
@@ -758,25 +797,102 @@ def parse_gnss_csv(gnss_csv_path):
         for row in reader:
             try:
                 mono_ns = int(row["elapsed_realtime_ns"])
+                utc_time_ms = int(row["utc_time_ms"]) if row.get("utc_time_ms") else None
                 lat = float(row["latitude"])
                 lon = float(row["longitude"])
                 alt = float(row["altitude_m"]) if row.get("altitude_m") else 0.0
                 speed = float(row["speed_mps"]) if row.get("speed_mps") else 0.0
+                speed_kmh = float(row["speed_kmh"]) if row.get("speed_kmh") else (speed * 3.6)
                 bearing = float(row["bearing_deg"]) if row.get("bearing_deg") else 0.0
                 accuracy = float(row["accuracy_m"]) if row.get("accuracy_m") else 0.0
                 provider = row.get("provider", "gps").strip().lower()
+                sats_used, sats_in_view = 0, 0
+                sat_raw = (row.get("satellites") or "").strip()
+                if "/" in sat_raw:
+                    parts = sat_raw.split("/", 1)
+                    try:
+                        sats_used = int(parts[0])
+                        sats_in_view = int(parts[1])
+                    except ValueError:
+                        pass
                 yield {
                     "mono_ns": mono_ns,
+                    "utc_time_ms": utc_time_ms,
                     "lat": lat,
                     "lon": lon,
                     "alt": alt,
                     "speed": speed,
+                    "speed_kmh": speed_kmh,
                     "bearing": bearing,
                     "accuracy": accuracy,
-                    "provider": provider
+                    "provider": provider,
+                    "satellites_used": sats_used,
+                    "satellites_in_view": sats_in_view,
                 }
             except (ValueError, KeyError):
                 continue
+
+
+def parse_gnss_nmea(nmea_path):
+    """
+    Parses raw NMEA sentences (`$GxGGA`, `$GxGSA`) into a dict keyed by UTC `hhmmss`
+    so GNSS fixes can be enriched with fix quality and HDOP/VDOP/PDOP.
+    """
+    by_utc = {}
+    if not nmea_path or not os.path.isfile(nmea_path):
+        return by_utc
+    current_hhmmss = None
+    with open(nmea_path, "r", encoding="utf-8", errors="ignore") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line.startswith("$"):
+                continue
+            if "*" in line:
+                line = line.split("*", 1)[0]
+            fields = line.split(",")
+            talker_msg = fields[0][1:]
+            if len(talker_msg) < 5:
+                continue
+            msg_type = talker_msg[2:5].upper()
+            if msg_type == "GGA" and len(fields) >= 9:
+                utc_raw = fields[1].strip()
+                if len(utc_raw) >= 6:
+                    hhmmss = utc_raw[:6]
+                    current_hhmmss = hhmmss
+                    rec = by_utc.setdefault(hhmmss, {})
+                    try:
+                        if fields[6]:
+                            rec["fix_quality"] = int(fields[6])
+                    except ValueError:
+                        pass
+                    try:
+                        if fields[7]:
+                            rec["nmea_sats_used"] = int(fields[7])
+                    except ValueError:
+                        pass
+                    try:
+                        if fields[8]:
+                            rec["hdop"] = float(fields[8])
+                    except ValueError:
+                        pass
+            elif msg_type == "GSA" and len(fields) >= 18 and current_hhmmss:
+                rec = by_utc.setdefault(current_hhmmss, {})
+                try:
+                    if fields[15]:
+                        rec["pdop"] = float(fields[15])
+                except ValueError:
+                    pass
+                try:
+                    if fields[16]:
+                        rec.setdefault("hdop", float(fields[16]))
+                except ValueError:
+                    pass
+                try:
+                    if fields[17]:
+                        rec["vdop"] = float(fields[17])
+                except ValueError:
+                    pass
+    return by_utc
 
 
 def parse_camera_video_frames(video_mp4_path, frames_csv_path, sync_master=None, flip_video=False, hwaccel="auto", pct_start=30.0, pct_end=95.0):
@@ -1329,9 +1445,8 @@ def convert_session_to_mcap(
 
     session_log = os.path.join(session_dir, "session_debug.log")
 
-    imu_csv = os.path.join(session_dir, "imu", "imu_frames.csv")
-    if not os.path.isfile(imu_csv):
-        imu_csv = os.path.join(session_dir, "imu_frames.csv")
+    from tools.imu.reader import count_imu_records, resolve_imu_path
+    imu_path, is_imu_bin = resolve_imu_path(session_dir)
 
     # 3.1 Initialize Master Timeline Synchronizer
     sync_master = None
@@ -1418,7 +1533,9 @@ def convert_session_to_mcap(
                         "ego_yaw_rate": {"type": "number"},
                         "road_boundary_left_x": {"type": "number"},
                         "road_boundary_right_x": {"type": "number"},
-                        "tracker_proc_time_us": {"type": "integer"}
+                        "ax_dynamics": {"type": "number"},
+                        "tracker_proc_time_us": {"type": "integer"},
+                        "imu_stuck_flag": {"type": "boolean"}
                     }
                 }).encode("utf-8")
             )
@@ -1426,6 +1543,95 @@ def convert_session_to_mcap(
                 topic="/radar/diagnostics",
                 message_encoding="json",
                 schema_id=diags_schema_id
+            )
+
+            tracks_telem_schema_id = writer._writer.register_schema(
+                name="roadsense.RadarTracks",
+                encoding="jsonschema",
+                data=json.dumps({
+                    "type": "object",
+                    "properties": {
+                        "radar_frame_id_rel": {"type": "integer"},
+                        "radar_frame_id_abs": {"type": "integer"},
+                        "track_count": {"type": "integer"},
+                        "tracks": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "tid": {"type": "integer"},
+                                    "cid": {"type": "integer"},
+                                    "status": {"type": "integer"},
+                                    "x_fwd": {"type": "number"},
+                                    "y_left": {"type": "number"},
+                                    "vx_fwd": {"type": "number"},
+                                    "vy_left": {"type": "number"},
+                                    "major_size": {"type": "number"},
+                                    "minor_size": {"type": "number"},
+                                    "heading_deg": {"type": "number"},
+                                    "tti": {"type": "number"},
+                                    "risk": {"type": "integer"},
+                                    "is_stationary": {"type": "boolean"},
+                                    "ttc_cat": {"type": "integer"},
+                                    "confidence_pct": {"type": "integer"}
+                                }
+                            }
+                        }
+                    }
+                }).encode("utf-8")
+            )
+            tracks_telem_chan_id = writer._writer.register_channel(
+                topic="/radar/tracks_telemetry",
+                message_encoding="json",
+                schema_id=tracks_telem_schema_id
+            )
+
+            version_schema_id = writer._writer.register_schema(
+                name="roadsense.RadarVersion",
+                encoding="jsonschema",
+                data=json.dumps({
+                    "type": "object",
+                    "properties": {
+                        "radar_frame_id_abs": {"type": "integer"},
+                        "dss_version": {"type": "string"},
+                        "mss_version": {"type": "string"},
+                        "tracking_version": {"type": "string"}
+                    }
+                }).encode("utf-8")
+            )
+            version_chan_id = writer._writer.register_channel(
+                topic="/radar/version",
+                message_encoding="json",
+                schema_id=version_schema_id
+            )
+
+            gnss_telem_schema_id = writer._writer.register_schema(
+                name="roadsense.GnssTelemetry",
+                encoding="jsonschema",
+                data=json.dumps({
+                    "type": "object",
+                    "properties": {
+                        "latitude": {"type": "number"},
+                        "longitude": {"type": "number"},
+                        "altitude_m": {"type": "number"},
+                        "speed_mps": {"type": "number"},
+                        "speed_kmh": {"type": "number"},
+                        "bearing_deg": {"type": "number"},
+                        "accuracy_m": {"type": "number"},
+                        "provider": {"type": "string"},
+                        "satellites_used": {"type": "integer"},
+                        "satellites_in_view": {"type": "integer"},
+                        "hdop": {"type": "number"},
+                        "vdop": {"type": "number"},
+                        "pdop": {"type": "number"},
+                        "fix_quality": {"type": "integer"}
+                    }
+                }).encode("utf-8")
+            )
+            gnss_telem_chan_id = writer._writer.register_channel(
+                topic="/gnss/telemetry",
+                message_encoding="json",
+                schema_id=gnss_telem_schema_id
             )
 
             # Register Sync Ground Truth Frame Info Schema
@@ -1639,7 +1845,7 @@ def convert_session_to_mcap(
             # 6. Stream & Transcode Multimodal Sensors
             print("[+] Processing and writing sensor streams...")
 
-            # Setup PointCloud Fields Descriptor once
+            # Setup PointCloud Fields Descriptor once (TLV 1 raw 5-float; TLV 2 extended 12-float)
             point_fields = [
                 PackedElementField(name="x", offset=0, type=PackedElementField.NumericType.FLOAT32),
                 PackedElementField(name="y", offset=4, type=PackedElementField.NumericType.FLOAT32),
@@ -1647,9 +1853,19 @@ def convert_session_to_mcap(
                 PackedElementField(name="velocity", offset=12, type=PackedElementField.NumericType.FLOAT32),
                 PackedElementField(name="snr", offset=16, type=PackedElementField.NumericType.FLOAT32)
             ]
+            cluster_fields = point_fields + [
+                PackedElementField(name="x_size", offset=20, type=PackedElementField.NumericType.FLOAT32),
+                PackedElementField(name="y_size", offset=24, type=PackedElementField.NumericType.FLOAT32),
+                PackedElementField(name="cid", offset=28, type=PackedElementField.NumericType.FLOAT32),
+                PackedElementField(name="num_pts", offset=32, type=PackedElementField.NumericType.FLOAT32),
+                PackedElementField(name="is_outlier", offset=36, type=PackedElementField.NumericType.FLOAT32),
+                PackedElementField(name="is_stationary", offset=40, type=PackedElementField.NumericType.FLOAT32),
+                PackedElementField(name="is_dead_zone", offset=44, type=PackedElementField.NumericType.FLOAT32)
+            ]
 
             # Ingest Radar Frames
             radar_speed_by_abs = {}
+            last_emitted_version = None
             if os.path.isfile(radar_bin):
                 print(f"    - Ingesting Radar Point Clouds & EKF Tracks: {radar_bin}")
                 print(f"[PROGRESS] {json.dumps({'step': 'radar_start', 'desc': 'Ingesting Radar Point Clouds & EKF Tracks', 'pct': _mcap_pct(0.05), 'eta_s': 0})}", flush=True)
@@ -1697,10 +1913,10 @@ def convert_session_to_mcap(
                         cls_msg.timestamp.seconds = sec
                         cls_msg.timestamp.nanos = nano
                         cls_msg.frame_id = "radar_link"
-                        cls_msg.point_stride = 20
-                        cls_msg.fields.extend(point_fields)
-                        c_buf = bytearray(len(cls_pts) * 20)
-                        struct.pack_into(f"<{len(cls_pts)*5}f", c_buf, 0, *[val for pt in cls_pts for val in pt])
+                        cls_msg.point_stride = 48
+                        cls_msg.fields.extend(cluster_fields)
+                        c_buf = bytearray(len(cls_pts) * 48)
+                        struct.pack_into(f"<{len(cls_pts)*12}f", c_buf, 0, *[val for pt in cls_pts for val in pt])
                         cls_msg.data = bytes(c_buf)
 
                         writer.write_message("/radar/clusters", cls_msg, log_time=utc_ns)
@@ -1888,6 +2104,22 @@ def convert_session_to_mcap(
                     writer.write_message("/radar/tracks", su_msg, log_time=utc_ns)
                     count_msg("/radar/tracks")
 
+                    # 6.2.2 Structured Hardware EKF Tracks Telemetry (TLV 3 full fields)
+                    if tracks:
+                        tracks_payload = {
+                            "radar_frame_id_rel": radar_count,
+                            "radar_frame_id_abs": r_frame["hw_frame_num"],
+                            "track_count": len(tracks),
+                            "tracks": tracks,
+                        }
+                        writer._writer.add_message(
+                            channel_id=tracks_telem_chan_id,
+                            log_time=utc_ns,
+                            data=json.dumps(tracks_payload).encode("utf-8"),
+                            publish_time=utc_ns
+                        )
+                        count_msg("/radar/tracks_telemetry")
+
                     # 6.3 Vehicle Powertrain CAN Inputs (TLV 5)
                     if r_frame["can_inputs"]:
                         r_frame["can_inputs"]["radar_frame_id_rel"] = radar_count
@@ -1923,9 +2155,27 @@ def convert_session_to_mcap(
                         )
                         count_msg("/radar/adas")
 
+                    # 6.6 Subsystem Firmware Version Info (TLV 7 - emitted once or on change)
+                    ver_info = r_frame.get("version_info")
+                    if ver_info:
+                        ver_key = (ver_info["dss_version"], ver_info["mss_version"], ver_info["tracking_version"])
+                        if ver_key != last_emitted_version:
+                            last_emitted_version = ver_key
+                            ver_payload = dict(ver_info)
+                            ver_payload["radar_frame_id_abs"] = r_frame["hw_frame_num"]
+                            writer._writer.add_message(
+                                channel_id=version_chan_id,
+                                log_time=utc_ns,
+                                data=json.dumps(ver_payload).encode("utf-8"),
+                                publish_time=utc_ns
+                            )
+                            count_msg("/radar/version")
+
             # Ingest GNSS Fixes (Decouple satellite GPS from cellular/network triangulation)
+            gnss_nmea_path = os.path.join(session_dir, "gnss", "gnss_raw.nmea")
+            nmea_by_hhmmss = parse_gnss_nmea(gnss_nmea_path) if os.path.isfile(gnss_nmea_path) else {}
             if os.path.isfile(gnss_csv):
-                print(f"    - Ingesting GNSS Fixes: {gnss_csv}")
+                print(f"    - Ingesting GNSS Fixes & Telemetry: {gnss_csv}")
                 print(f"[PROGRESS] {json.dumps({'step': 'gnss', 'desc': 'Ingesting GNSS Satellite Fixes', 'pct': _mcap_pct(0.22)})}", flush=True)
                 all_gnss = list(parse_gnss_csv(gnss_csv))
                 has_satellite_gps = any(f["provider"] == "gps" for f in all_gnss)
@@ -1945,6 +2195,12 @@ def convert_session_to_mcap(
                     loc_msg.velocity.x = fix["speed"] * math.sin(math.radians(fix["bearing"]))
                     loc_msg.velocity.y = fix["speed"] * math.cos(math.radians(fix["bearing"]))
                     loc_msg.velocity.z = 0.0
+                    acc_m = fix["accuracy"]
+                    if acc_m > 0.0:
+                        var_xy = acc_m * acc_m
+                        var_z = (acc_m * 1.5) ** 2
+                        loc_msg.position_covariance.extend([var_xy, 0.0, 0.0, 0.0, var_xy, 0.0, 0.0, 0.0, var_z])
+                        loc_msg.position_covariance_type = LocationFix.PositionCovarianceType.APPROXIMATED
 
                     is_network = (fix["provider"] == "network" and has_satellite_gps)
                     if is_network:
@@ -1959,10 +2215,39 @@ def convert_session_to_mcap(
                         writer.write_message("/gnss/fix", loc_msg, log_time=utc_ns)
                         count_msg("/gnss/fix")
 
+                    telem_payload = {
+                        "latitude": fix["lat"],
+                        "longitude": fix["lon"],
+                        "altitude_m": fix["alt"],
+                        "speed_mps": fix["speed"],
+                        "speed_kmh": fix["speed_kmh"],
+                        "bearing_deg": fix["bearing"],
+                        "accuracy_m": acc_m,
+                        "provider": fix["provider"],
+                        "satellites_used": fix["satellites_used"],
+                        "satellites_in_view": fix["satellites_in_view"],
+                    }
+                    if nmea_by_hhmmss:
+                        utc_sec = (fix["utc_time_ms"] // 1000) if fix.get("utc_time_ms") else (utc_ns // 1_000_000_000)
+                        hhmmss = datetime.fromtimestamp(utc_sec, tz=timezone.utc).strftime("%H%M%S")
+                        nmea_extra = nmea_by_hhmmss.get(hhmmss)
+                        if nmea_extra:
+                            for k in ("hdop", "vdop", "pdop", "fix_quality"):
+                                if k in nmea_extra:
+                                    telem_payload[k] = nmea_extra[k]
+                    writer._writer.add_message(
+                        channel_id=gnss_telem_chan_id,
+                        log_time=utc_ns,
+                        data=json.dumps(telem_payload).encode("utf-8"),
+                        publish_time=utc_ns
+                    )
+                    count_msg("/gnss/telemetry")
+
             # Ingest IMU Telemetry (Full rate Protobuf on /imu/data & /imu/vehicle; 50 Hz PoseInFrame on /imu/pose)
-            if os.path.isfile(imu_csv):
-                print(f"    - Ingesting IMU Telemetry (Binary Protobuf): {imu_csv}")
-                total_imu_rows = _count_csv_rows_fast(imu_csv)
+            if imu_path and os.path.isfile(imu_path):
+                fmt_label = "RIMM v1 binary" if is_imu_bin else "legacy CSV"
+                print(f"    - Ingesting IMU Telemetry (Binary Protobuf, {fmt_label}): {imu_path}")
+                total_imu_rows = count_imu_records(imu_path)
                 print(f"[PROGRESS] {json.dumps({'step': 'imu', 'desc': 'Ingesting IMU Telemetry (Protobuf)', 'current': 0, 'total': total_imu_rows, 'pct': _mcap_pct(0.24), 'unit': 'rows/s'})}", flush=True)
                 last_pose_utc_ns = 0
                 imu_count = 0
@@ -1978,7 +2263,7 @@ def convert_session_to_mcap(
                 raw_w = getattr(writer, "_writer", None)
                 w_channels = getattr(writer, "_channels", None)
 
-                for imu_sample, imu_vehicle in parse_imu_csv(imu_csv, gnss_csv_path=gnss_csv, calib_params=calib_params):
+                for imu_sample, imu_vehicle in parse_imu_csv(imu_path, gnss_csv_path=gnss_csv, calib_params=calib_params):
                     utc_ns = imu_sample["mono_ns"] + time_offset_ns
                     _populate_imu_proto(imu_raw_cls, imu_sample, out_msg=raw_imu_msg)
                     if raw_imu_cid is not None and raw_w is not None:
@@ -2356,6 +2641,17 @@ def convert_session_to_mcap(
                         data=cf.read()
                     )
                 print("    - Embedded attachment: radar_camera_calib.json")
+
+            if os.path.isfile(gnss_nmea_path):
+                with open(gnss_nmea_path, "rb") as nf:
+                    writer._writer.add_attachment(
+                        create_time=start_wall_ms * 1_000_000,
+                        log_time=start_wall_ms * 1_000_000,
+                        name="gnss_raw.nmea",
+                        media_type="text/plain",
+                        data=nf.read()
+                    )
+                print("    - Embedded attachment: gnss_raw.nmea")
 
             # Embed default RoadSense Cockpit Layout (prefers ROADSENSE_Layout_RUSHIL.json, falls back to RoadSense_Cockpit_Layout.json)
             layouts_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "foxglove_layouts")
