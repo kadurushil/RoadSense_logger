@@ -376,7 +376,8 @@ fun SignalChartCanvas(
 
         val xTickCount = 5
         val numBuckets = (plotWidth * 0.28f).toInt().coerceIn(48, min(240, decimationBuckets.size))
-        val useDecimation = sampleCount > 0 && (endIdx - startIdx + 1) > (numBuckets * 3 / 2)
+        // Raise decimation threshold to 1,200 visible samples (~60s @ 20 Hz) to avoid bucket-boundary aliasing in <=60s windows
+        val useDecimation = sampleCount > 0 && (endIdx - startIdx + 1) > maxOf(1200, numBuckets * 3 / 2)
         val tickTextOffset = -(axisTextPaint.ascent() + axisTextPaint.descent()) * 0.5f
 
         for (laneIdx in 0 until laneCount) {

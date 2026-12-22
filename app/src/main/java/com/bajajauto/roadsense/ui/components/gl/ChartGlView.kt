@@ -3,6 +3,7 @@ package com.bajajauto.roadsense.ui.components.gl
 import android.annotation.SuppressLint
 import android.content.Context
 import android.opengl.GLSurfaceView
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import androidx.compose.runtime.Composable
@@ -13,6 +14,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
@@ -32,6 +34,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -208,6 +212,8 @@ fun ChartGlView(
     val viewportRef = remember { AtomicReference(0 to 0) }
     val configRef = remember { AtomicReference(ChartGlConfig()) }
     val rebuildTrigger = remember { Channel<Unit>(Channel.CONFLATED) }
+    val isLifecycleResumed = remember { AtomicBoolean(true) }
+    val lastSampleElapsedMs = remember { AtomicLong(0L) }
 
     val debugSnapshot by DebugToggles.state.collectAsState()
     val perfLogEnabled = debugSnapshot.uiPerfProfilingLogs || debugSnapshot.masterDebugEnabled
@@ -265,9 +271,30 @@ fun ChartGlView(
         rebuildTrigger.trySend(Unit)
     }
 
+    // 60 Hz VSync-locked smooth scrolling while live (0 Compose recompositions; capped at ~60 Hz on 120 Hz screens).
+    // Pauses automatically when lifecycle is paused, buffer is empty, or telemetry feed is stale (>200 ms).
+    LaunchedEffect(isPaused, panOffsetSec) {
+        if (!isPaused && panOffsetSec <= 0.001) {
+            var lastTriggerNs = 0L
+            while (true) {
+                withFrameNanos { frameNs ->
+                    if (frameNs - lastTriggerNs >= 15_500_000L &&
+                        isLifecycleResumed.get() &&
+                        viewModel.signalChartBuffer.size > 0 &&
+                        (SystemClock.elapsedRealtime() - lastSampleElapsedMs.get()) <= 200L
+                    ) {
+                        lastTriggerNs = frameNs
+                        rebuildTrigger.trySend(Unit)
+                    }
+                }
+            }
+        }
+    }
+
     // Subscribe to 20 Hz telemetry ticks off-thread (zero Compose recompositions)
     LaunchedEffect(viewModel, isPaused) {
         viewModel.chartSampleTick.collectLatest {
+            lastSampleElapsedMs.set(SystemClock.elapsedRealtime())
             if (!isPaused) {
                 rebuildTrigger.trySend(Unit)
             }
@@ -283,7 +310,18 @@ fun ChartGlView(
                 val cfg = configRef.get().copy(widthPx = vw, heightPx = vh)
                 val atlas = atlasRef.get()
                 val targetBuf = tripleBuffer.acquireWorkerBuffer()
-                geometryBuilder.buildFrame(targetBuf, viewModel.signalChartBuffer, cfg, atlas)
+                val liveClockSec = if (!cfg.isPaused) {
+                    SystemClock.elapsedRealtimeNanos() / 1_000_000_000.0
+                } else {
+                    Double.NaN
+                }
+                geometryBuilder.buildFrame(
+                    out = targetBuf,
+                    ringBuffer = viewModel.signalChartBuffer,
+                    config = cfg,
+                    atlas = atlas,
+                    liveClockSec = liveClockSec
+                )
                 tripleBuffer.publishWorkerBuffer()
                 glViewRef.get()?.requestRender()
             }
@@ -295,10 +333,12 @@ fun ChartGlView(
             val view = glViewRef.get() ?: return@LifecycleEventObserver
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
+                    isLifecycleResumed.set(true)
                     view.onResume()
                     rebuildTrigger.trySend(Unit)
                 }
                 Lifecycle.Event.ON_PAUSE -> {
+                    isLifecycleResumed.set(false)
                     view.onPause()
                 }
                 else -> Unit

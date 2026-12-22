@@ -147,6 +147,11 @@ android {
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.all { test ->
+            if ((test.javaVersion.majorVersion.toIntOrNull() ?: 0) >= 24) {
+                test.jvmArgs("--enable-native-access=ALL-UNNAMED")
+            }
+        }
     }
 }
 

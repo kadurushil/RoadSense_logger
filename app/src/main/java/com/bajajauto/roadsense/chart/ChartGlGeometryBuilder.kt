@@ -327,7 +327,8 @@ class ChartGlGeometryBuilder(
         ringBuffer: SignalChartRingBuffer,
         config: ChartGlConfig,
         atlas: BevGlyphAtlasMetrics,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        liveClockSec: Double = Double.NaN
     ) {
         out.solidPool.clear()
         out.linePool.clear()
@@ -408,8 +409,14 @@ class ChartGlGeometryBuilder(
         val plotAreaBottom = (canvasH - bottomAxisPx).coerceAtLeast(plotAreaTop + 24f)
         val plotAreaH = plotAreaBottom - plotAreaTop
 
-        val latestTimeSec = if (sampleCount > 0) tsArray[sampleCount - 1] else 0.0
-        val oldestTimeSec = if (sampleCount > 0) tsArray[0] else latestTimeSec
+        val latestSampleTimeSec = if (sampleCount > 0) tsArray[sampleCount - 1] else 0.0
+        val oldestTimeSec = if (sampleCount > 0) tsArray[0] else latestSampleTimeSec
+        // Advance live head smoothly at 60 Hz between 20 Hz samples (clamped to +120 ms if feed stalls)
+        val latestTimeSec = if (!config.isPaused && sampleCount > 0 && liveClockSec.isFinite()) {
+            liveClockSec.coerceIn(latestSampleTimeSec, latestSampleTimeSec + 0.12)
+        } else {
+            latestSampleTimeSec
+        }
         val maxPanSec = max(0.0, (latestTimeSec - oldestTimeSec) - (config.timeWindowSec * 0.1))
         val effectivePanSec = config.panOffsetSec.coerceIn(0.0, maxPanSec)
         val tEnd = latestTimeSec - effectivePanSec
@@ -478,7 +485,8 @@ class ChartGlGeometryBuilder(
 
         val xTickCount = 5
         val numBuckets = (plotWidth * 0.28f).toInt().coerceIn(48, min(240, decimationBuckets.size))
-        val useDecimation = sampleCount > 0 && (endIdx - startIdx + 1) > (numBuckets * 3 / 2)
+        // Raise decimation threshold to 1,200 visible samples (~60s @ 20 Hz) to avoid bucket-boundary aliasing in <=60s windows
+        val useDecimation = sampleCount > 0 && (endIdx - startIdx + 1) > maxOf(1200, numBuckets * 3 / 2)
         val halfTracePx = 0.9f * density
         val axisTextPx = 9.0f * scaledDensity
         val unitTextPx = 8.5f * scaledDensity
