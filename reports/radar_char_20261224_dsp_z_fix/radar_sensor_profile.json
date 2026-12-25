@@ -1,0 +1,250 @@
+{
+  "schema_version": "1.0",
+  "generated_utc": "2026-12-24T08:55:08.486681+00:00",
+  "sensor": "TI_AWR1843BOOST_CustomMRR",
+  "firmware_binding": {
+    "dss_version": "3.6.2",
+    "mss_version": "1.1.0",
+    "tracking_version": "1.1.9",
+    "dominant_xyz_q_format": 7,
+    "quantization_step_m": 0.007812
+  },
+  "provenance": {
+    "num_sessions": 1,
+    "sessions": [
+      "session_20261224_114349"
+    ],
+    "vision_matched_sessions": [
+      "session_20261224_114349"
+    ],
+    "total_radar_frames": 28239
+  },
+  "polar_noise_model": {
+    "sigma_r_m": 0.05,
+    "sigma_theta_deg_boresight": 0.452,
+    "sigma_theta_sec2_coeff": 1.0,
+    "sigma_vr_mps_floor": 0.387,
+    "static_doppler_99p5_mps": 0.65,
+    "moving_world_vr_static_gate_mps": 1.1
+  },
+  "z_trust_model": {
+    "sigma_z0_m": 0.4959,
+    "sigma_z_per_meter_range": 0.058,
+    "reliable_max_range_m": 17.31,
+    "overhead_z_min_m": 2.4,
+    "ground_z_max_m": 2.1,
+    "use_z_in_dbscan": false
+  },
+  "antenna_rcs_model": {
+    "azimuth_grid_deg": [
+      -60.0,
+      -55.0,
+      -50.0,
+      -45.0,
+      -40.0,
+      -35.0,
+      -30.0,
+      -25.0,
+      -20.0,
+      -15.0,
+      -10.0,
+      -5.0,
+      0.0,
+      5.0,
+      10.0,
+      15.0,
+      20.0,
+      25.0,
+      30.0,
+      35.0,
+      40.0,
+      45.0,
+      50.0,
+      55.0,
+      60.0
+    ],
+    "two_way_gain_lut_db": [
+      -20.015,
+      -12.141,
+      -12.146,
+      -11.605,
+      -10.114,
+      -10.966,
+      -13.14,
+      -11.982,
+      -10.081,
+      -10.58,
+      -6.181,
+      -0.792,
+      0.0,
+      0.015,
+      -1.158,
+      -2.346,
+      -3.15,
+      -5.838,
+      -8.194,
+      -10.164,
+      -12.151,
+      -11.928,
+      -11.2,
+      -11.324,
+      -20.015
+    ],
+    "fit_k_az_db_per_rad2": 18.251,
+    "boresight_ref_rcs_db": 77.822,
+    "empirical_snr_vs_log10r_slope_db_per_dec": -4.36,
+    "rcs_foliage_upper_db": 63.43,
+    "rcs_signboard_specular_db": 80.0,
+    "foliage_snr_temp_std_min_db": 3.35,
+    "foliage_micro_doppler_min_mps": 0.31
+  },
+  "multipath_gates": {
+    "sidelobe_dr_m": 0.8,
+    "sidelobe_dvr_mps": 0.35,
+    "sidelobe_min_daz_deg": 8.0,
+    "sidelobe_min_dsnr_db": 10.0,
+    "double_bounce_dr_m": 1.5,
+    "double_bounce_dvr_mps": 0.6,
+    "double_bounce_max_daz_deg": 6.0,
+    "wake_behind_min_m": 1.0,
+    "wake_behind_max_m": 7.0,
+    "wake_max_daz_deg": 3.5,
+    "wake_min_dsnr_db": 6.0
+  },
+  "class_x_range_priors_lut": {
+    "truck_bus": {
+      "0-15m": {
+        "n_instances": 2233,
+        "num_points_p50": 6.0,
+        "rcs_raw_p25": 58.519,
+        "rcs_raw_p50": 61.965,
+        "rcs_raw_p75": 65.422,
+        "extent_xy_p50_m": 2.789,
+        "snr_std_p50_db": 3.946
+      },
+      "15-30m": {
+        "n_instances": 1317,
+        "num_points_p50": 4.0,
+        "rcs_raw_p25": 69.017,
+        "rcs_raw_p50": 72.373,
+        "rcs_raw_p75": 76.185,
+        "extent_xy_p50_m": 2.094,
+        "snr_std_p50_db": 3.355
+      },
+      "30-50m": {
+        "n_instances": 263,
+        "num_points_p50": 3.0,
+        "rcs_raw_p25": 77.753,
+        "rcs_raw_p50": 80.279,
+        "rcs_raw_p75": 84.226,
+        "extent_xy_p50_m": 2.232,
+        "snr_std_p50_db": 2.681
+      },
+      "50-80m": {
+        "n_instances": 36,
+        "num_points_p50": 5.0,
+        "rcs_raw_p25": 87.828,
+        "rcs_raw_p50": 91.19,
+        "rcs_raw_p75": 92.221,
+        "extent_xy_p50_m": 6.178,
+        "snr_std_p50_db": 2.839
+      }
+    },
+    "car": {
+      "0-15m": {
+        "n_instances": 925,
+        "num_points_p50": 6.0,
+        "rcs_raw_p25": 59.935,
+        "rcs_raw_p50": 62.922,
+        "rcs_raw_p75": 66.69,
+        "extent_xy_p50_m": 2.279,
+        "snr_std_p50_db": 3.849
+      },
+      "15-30m": {
+        "n_instances": 1203,
+        "num_points_p50": 3.0,
+        "rcs_raw_p25": 67.893,
+        "rcs_raw_p50": 71.04,
+        "rcs_raw_p75": 74.464,
+        "extent_xy_p50_m": 1.536,
+        "snr_std_p50_db": 2.634
+      },
+      "30-50m": {
+        "n_instances": 319,
+        "num_points_p50": 2.0,
+        "rcs_raw_p25": 77.494,
+        "rcs_raw_p50": 79.527,
+        "rcs_raw_p75": 81.411,
+        "extent_xy_p50_m": 2.548,
+        "snr_std_p50_db": 1.933
+      },
+      "50-80m": {
+        "n_instances": 68,
+        "num_points_p50": 2.0,
+        "rcs_raw_p25": 85.45,
+        "rcs_raw_p50": 86.522,
+        "rcs_raw_p75": 88.789,
+        "extent_xy_p50_m": 1.409,
+        "snr_std_p50_db": 1.548
+      }
+    },
+    "two_wheeler": {
+      "0-15m": {
+        "n_instances": 482,
+        "num_points_p50": 4.0,
+        "rcs_raw_p25": 59.878,
+        "rcs_raw_p50": 62.505,
+        "rcs_raw_p75": 65.265,
+        "extent_xy_p50_m": 1.363,
+        "snr_std_p50_db": 3.674
+      },
+      "15-30m": {
+        "n_instances": 65,
+        "num_points_p50": 2.0,
+        "rcs_raw_p25": 66.362,
+        "rcs_raw_p50": 68.312,
+        "rcs_raw_p75": 70.918,
+        "extent_xy_p50_m": 1.392,
+        "snr_std_p50_db": 3.421
+      }
+    },
+    "person": {
+      "0-15m": {
+        "n_instances": 1665,
+        "num_points_p50": 3.0,
+        "rcs_raw_p25": 58.987,
+        "rcs_raw_p50": 61.484,
+        "rcs_raw_p75": 64.159,
+        "extent_xy_p50_m": 1.363,
+        "snr_std_p50_db": 3.138
+      },
+      "15-30m": {
+        "n_instances": 808,
+        "num_points_p50": 2.0,
+        "rcs_raw_p25": 67.178,
+        "rcs_raw_p50": 69.678,
+        "rcs_raw_p75": 72.537,
+        "extent_xy_p50_m": 0.989,
+        "snr_std_p50_db": 2.284
+      },
+      "30-50m": {
+        "n_instances": 67,
+        "num_points_p50": 1.0,
+        "rcs_raw_p25": 76.749,
+        "rcs_raw_p50": 78.935,
+        "rcs_raw_p75": 81.319,
+        "extent_xy_p50_m": 1.434,
+        "snr_std_p50_db": 2.02
+      },
+      "50-80m": {
+        "n_instances": 11,
+        "num_points_p50": 1.0,
+        "rcs_raw_p25": 84.09,
+        "rcs_raw_p50": 84.913,
+        "rcs_raw_p75": 88.019,
+        "extent_xy_p50_m": 6.882,
+        "snr_std_p50_db": 1.352
+      }
+    }
+  }
+}
