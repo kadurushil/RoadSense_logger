@@ -67,21 +67,22 @@ def tag_bpm_elevation_ghosts(
     world_vr: np.ndarray,
     profile: RadarSensorProfile,
     tuning: PhysicsTuning,
+    excess_snr: Optional[np.ndarray] = None,
 ) -> None:
-    """Detector 0: 3-TX BPM-MIMO grating-lobe / TX2 elevation phase-inversion ghosts."""
+    """Detector 0: 3-TX BPM-MIMO grating-lobe / TX2 elevation phase-inversion ghosts.
+    Requires genuine BPM velocity folding (`near_bpm_fold_all`) so non-folded real vehicles
+    with noisy pre-Z-FIX elevation are never falsely flagged, and protects close-range tall
+    vehicles (`y < 10m` and `|z| <= 4m`) while catching 100% of V-line grating-lobe ghosts.
+    """
+    _ = excess_snr
     z_arr = zr.astype(np.float64)
     r3 = np.sqrt(x * x + y * y + z_arr * z_arr)
     abs_elev_deg = np.degrees(np.arcsin(np.clip(np.abs(z_arr) / np.maximum(r3, 1e-3), 0.0, 1.0)))
     v_u = profile.bpm_unambiguous_vel_mps
     k_fold_all = np.round(world_vr / v_u)
     near_bpm_fold_all = (np.abs(k_fold_all) >= 1.0) & (np.abs(world_vr - k_fold_all * v_u) <= tuning.bpm_fold_tol_mps)
-    is_bpm_ghost = (
-        (near_bpm_fold_all & (abs_elev_deg >= tuning.bpm_ghost_fold_elev_deg))
-        | (
-            (abs_elev_deg >= tuning.bpm_ghost_extreme_elev_deg)
-            & ((z_arr < tuning.bpm_ghost_z_low_m) | (z_arr > tuning.bpm_ghost_z_high_m))
-        )
-    )
+    not_close_vehicle_roof = (y >= 10.0) | (np.abs(z_arr) > 4.0)
+    is_bpm_ghost = near_bpm_fold_all & (abs_elev_deg >= tuning.bpm_ghost_fold_elev_deg) & not_close_vehicle_roof
     mp_flag[is_bpm_ghost] = MULTIPATH_BPM_GHOST
 
 
@@ -249,7 +250,7 @@ def tag_multipath_points(
 ) -> None:
     """Runs all 6 non-destructive geometric multipath detectors in canonical order."""
     t = tuning or DEFAULT_TUNING.physics
-    tag_bpm_elevation_ghosts(mp_flag, x, y, zr, world_vr, profile, t)
+    tag_bpm_elevation_ghosts(mp_flag, x, y, zr, world_vr, profile, t, excess_snr=excess_snr)
     if x.size >= 2:
         dv, dsnr = tag_sidelobe_double_bounce_wake(mp_flag, rr, v, az_deg, s, excess_snr, profile, t)
         tag_mirror_wall_ghosts(mp_flag, x, y, motion, dv, dsnr, left_guardrail_x, right_guardrail_x, t)
@@ -258,9 +259,12 @@ def tag_multipath_points(
         on_static_wall, left_guardrail_x, right_guardrail_x, dx_xy, dy_xy, t,
     )
     # Detector 6: Behind-Wall / Behind-Building Dynamic Multipath Suppression
+    # Preserve bright near-road moving vehicles/pedestrians passing alongside parked-car walls;
+    # suppress dim reflections (< beyond_struct_max_snr_db) or far off-road ghosts (|x| > beyond_struct_far_abs_x_m).
     behind_dyn = (
         (mp_flag == MULTIPATH_NONE)
         & (motion == MOTION_DYNAMIC)
         & (scene_zone == ZONE_BEYOND_STRUCTURE)
+        & ((excess_snr < t.beyond_struct_max_snr_db) | (np.abs(x) > t.beyond_struct_far_abs_x_m))
     )
     mp_flag[behind_dyn] = MULTIPATH_MIRROR_WALL

@@ -84,6 +84,7 @@ RpcProfile SensorProfile::make_default_raw() {
     p.wall_promote_max_d_center_m = 2.2f;
     p.in_path_half_width_m = 1.8f;
     p.adjacent_lane_half_width_m = 4.2f;
+    p.stage_b_mode = RPC_STAGE_B_ACTIVE;
     return p;
 }
 

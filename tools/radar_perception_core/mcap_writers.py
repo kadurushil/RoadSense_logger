@@ -78,7 +78,20 @@ def build_tracks_scene_update(
             else:
                 cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.10, 0.95, 0.55, 0.52
         else:
-            if t.is_stationary:
+            cls_h = t.class_hint
+            if cls_h == "TRUCK_BUS":
+                cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.05, 0.45, 0.98, 0.76
+            elif cls_h in ("CAR", "VEHICLE"):
+                cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.02, 0.78, 0.95, 0.72
+            elif cls_h == "TWO_WHEELER":
+                cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.85, 0.30, 0.95, 0.74
+            elif cls_h in ("PEDESTRIAN", "VRU"):
+                cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.98, 0.20, 0.65, 0.78
+            elif cls_h == "POLE":
+                cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.98, 0.88, 0.12, 0.68
+            elif cls_h == "WALL_BARRIER":
+                cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.92, 0.16, 0.24, 0.65
+            elif t.is_stationary:
                 cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.96, 0.62, 0.04, 0.58
             else:
                 cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.02, 0.78, 0.95, 0.72
@@ -108,7 +121,9 @@ def build_tracks_scene_update(
         txt.pose.position.y = fy_left
         txt.pose.position.z = box_h + (0.75 if live_style else 0.42)
         tag = ("LS" if t.is_stationary else "LD") if live_style else ("S" if t.is_stationary else "D")
-        txt.text = f"{tag}{t.tid} {spd:.1f}m/s ({t.confidence_pct}%)"
+        cls_tag = f" {t.class_hint}" if t.class_hint and t.class_hint != "UNKNOWN" else ""
+        preal_tag = f" R:{t.p_real_pct}%" if hasattr(t, "p_real_pct") and t.p_real_pct < 100 else ""
+        txt.text = f"{tag}{t.tid}{cls_tag} {spd:.1f}m/s ({t.class_confidence_pct or t.confidence_pct}%{preal_tag})"
         txt.font_size = 0.34 if live_style else 0.38
         txt.billboard = True
         if live_style:

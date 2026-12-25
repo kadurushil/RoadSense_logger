@@ -87,9 +87,9 @@ void tag_multipath_artifacts(
         const double k_fold = std::nearbyint(wvr / v_u);
         const bool near_bpm_fold = (std::fabs(k_fold) >= 1.0) &&
                                    (std::fabs(wvr - k_fold * v_u) <= t.bpm_fold_tol_mps);
-        if ((near_bpm_fold && abs_elev_deg >= t.bpm_ghost_fold_elev_deg) ||
-            (abs_elev_deg >= t.bpm_ghost_extreme_elev_deg &&
-             (z < t.bpm_ghost_z_low_m || z > t.bpm_ghost_z_high_m))) {
+        if (near_bpm_fold &&
+            abs_elev_deg >= t.bpm_ghost_fold_elev_deg &&
+            (y >= 10.0 || std::fabs(z) > 4.0)) {
             out_multipath_flag[i] = RPC_MULTIPATH_BPM_GHOST;
         }
     }
@@ -243,10 +243,14 @@ void tag_multipath_artifacts(
     }
 
     // 6) Behind-wall / behind-building dynamic multipath suppression
+    // Preserve bright near-road moving vehicles/pedestrians passing alongside parked-car walls;
+    // suppress dim reflections (< beyond_struct_max_snr_db) or far off-road ghosts (|x| > beyond_struct_far_abs_x_m).
     for (int32_t i = 0; i < n; ++i) {
         if (out_multipath_flag[i] == RPC_MULTIPATH_NONE &&
             motion_class[i] == RPC_MOTION_DYNAMIC &&
-            scene_zone[i] == RPC_ZONE_BEYOND_STRUCTURE) {
+            scene_zone[i] == RPC_ZONE_BEYOND_STRUCTURE &&
+            (static_cast<double>(excess_snr[i]) < t.beyond_struct_max_snr_db ||
+             std::fabs(static_cast<double>(xr[i])) > t.beyond_struct_far_abs_x_m)) {
             out_multipath_flag[i] = RPC_MULTIPATH_MIRROR_WALL;
         }
         if (out_multipath_flag[i] != RPC_MULTIPATH_NONE) {

@@ -64,6 +64,10 @@ _CLASS_NAMES = {
     5: "STATIC_HAZARD",
     6: "POLE",
     7: "WALL_BARRIER",
+    8: "CAR",
+    9: "TRUCK_BUS",
+    10: "TWO_WHEELER",
+    11: "PEDESTRIAN",
 }
 
 _STRUCT_LABELS = {
@@ -118,6 +122,7 @@ class _RpcProfileC(ctypes.Structure):
         ("wall_promote_max_d_center_m", ctypes.c_float),
         ("in_path_half_width_m", ctypes.c_float),
         ("adjacent_lane_half_width_m", ctypes.c_float),
+        ("stage_b_mode", ctypes.c_int32),
     ]
 
 
@@ -174,6 +179,7 @@ class _RpcTrackOutputC(ctypes.Structure):
         ("semantic_source", ctypes.c_int32),
         ("adas_zone", ctypes.c_int32),
         ("class_confidence_pct", ctypes.c_int32),
+        ("p_real_pct", ctypes.c_int32),
     ]
 
 
@@ -351,6 +357,7 @@ def _profile_to_c(profile: RadarSensorProfile) -> _RpcProfileC:
     c.wall_promote_max_d_center_m = float(profile.wall_promote_max_d_center_m)
     c.in_path_half_width_m = float(profile.in_path_half_width_m)
     c.adjacent_lane_half_width_m = float(profile.adjacent_lane_half_width_m)
+    c.stage_b_mode = int(getattr(profile, "stage_b_mode", 2))
     return c
 
 
@@ -553,6 +560,7 @@ class NativeRadarPerceptionEngine:
                     semantic_source=int(tc.semantic_source),
                     adas_zone=int(tc.adas_zone),
                     class_confidence_pct=int(tc.class_confidence_pct),
+                    p_real_pct=int(tc.p_real_pct),
                 )
             )
 

@@ -30,6 +30,7 @@
 #include "physics/physics_preprocessor.hpp"
 #include "profile/sensor_profile.hpp"
 #include "scene/road_corridor.hpp"
+#include "scene/track_classifier.hpp"
 #include "scene/track_promoter.hpp"
 #include "tracking/gtrack_manager.hpp"
 
@@ -66,6 +67,8 @@ private:
     StaticOccupancyGrid occupancy_grid_;
     GtrackDynamicTracker dynamic_tracker_;
     TrackPromoter track_promoter_;
+    StageBTrackClassifier stage_b_classifier_;
+    int32_t frame_counter_ = 0;
 
     // Pre-allocated per-frame scratch buffers
     float zr_up_[RPC_MAX_POINTS];

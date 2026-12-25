@@ -157,6 +157,7 @@ class TrackOutput:
     semantic_source: int = SEMANTIC_SOURCE_DYNAMIC_EKF
     adas_zone: int = ADAS_ZONE_OUTER_CONTEXT
     class_confidence_pct: int = 0
+    p_real_pct: int = 100
 
     @property
     def is_confirmed_or_coasted(self) -> bool:

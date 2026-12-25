@@ -459,27 +459,62 @@ def _build_custom_tracks_scene_update(res: PerceptionFrameResult, utc_ns: int):
             cube.size.z = 1.2
             cube.color.r, cube.color.g, cube.color.b, cube.color.a = 1.0, 0.72, 0.08, 0.65
             prefix = "S"
-        elif t.class_hint == "VRU":
-            # Magenta for Vulnerable Road Users (pedestrians / cyclists)
-            cube.size.z = 1.6
-            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 1.0, 0.25, 0.75, 0.80
+        elif t.class_hint == "TRUCK_BUS":
+            # Deep Royal Blue for Heavy Vehicles (Trucks / Buses)
+            cube.size.z = 2.4
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.05, 0.45, 0.98, 0.78
+            prefix = "D"
+        elif t.class_hint in ("CAR", "VEHICLE"):
+            # Bright Cyan for Cars / 4-Wheelers
+            cube.size.z = 1.4
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.00, 0.85, 1.00, 0.74
+            prefix = "D"
+        elif t.class_hint == "TWO_WHEELER":
+            # Vivid Purple for Motorcycles / Two-Wheelers
+            cube.size.z = 1.45
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.82, 0.30, 0.98, 0.78
+            prefix = "D"
+        elif t.class_hint in ("PEDESTRIAN", "VRU"):
+            # Hot Pink / Magenta for Pedestrians / VRUs
+            cube.size.z = 1.65
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 1.00, 0.22, 0.65, 0.82
             prefix = "D"
         else:
-            # Bright Cyan for Dynamic GTRACK vehicles / moving tracks
+            # Fallback Cyan for Dynamic tracks
             cube.size.z = 1.4
-            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.0, 0.90, 1.0, 0.72
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.00, 0.90, 1.00, 0.72
             prefix = "D"
+
+        spd = math.hypot(t.vx, t.vy)
+        if (not t.is_stationary) and spd > 0.35:
+            arrow = ent.arrows.add()
+            arrow.pose.position.x = x_flu
+            arrow.pose.position.y = y_flu
+            arrow.pose.position.z = 0.5 * cube.size.z
+            v_yaw = math.atan2(-float(t.vx), float(t.vy))
+            arrow.pose.orientation.z = math.sin(0.5 * v_yaw)
+            arrow.pose.orientation.w = math.cos(0.5 * v_yaw)
+            arrow.shaft_length = min(6.0, spd * 0.5)
+            arrow.shaft_diameter = 0.14
+            arrow.head_length = 0.35
+            arrow.head_diameter = 0.30
+            arrow.color.r, arrow.color.g, arrow.color.b, arrow.color.a = (
+                cube.color.r,
+                cube.color.g,
+                cube.color.b,
+                0.95,
+            )
 
         txt = ent.texts.add()
         txt.pose.position.x = x_flu
         txt.pose.position.y = y_flu
-        txt.pose.position.z = 1.15
+        txt.pose.position.z = max(1.15, 0.5 * cube.size.z + 0.55)
         txt.billboard = True
         txt.font_size = 0.55
         txt.scale_invariant = False
-        spd = math.hypot(t.vx, t.vy)
         zone_tag = " [PATH]" if t.adas_zone == 0 else (" [ADJ]" if t.adas_zone == 1 else "")
-        txt.text = f"{prefix}{t.tid} {t.class_hint}{zone_tag} {spd:.1f}m/s ({t.confidence_pct}%)"
+        preal_tag = f" R:{t.p_real_pct}%" if (not t.is_stationary and hasattr(t, "p_real_pct") and t.p_real_pct < 100) else ""
+        txt.text = f"{prefix}{t.tid} {t.class_hint}{zone_tag} {spd:.1f}m/s ({t.confidence_pct}%{preal_tag})"
         txt.color.r, txt.color.g, txt.color.b, txt.color.a = 1.0, 1.0, 1.0, 0.95
 
     return su

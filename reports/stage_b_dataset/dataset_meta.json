@@ -1,0 +1,802 @@
+{
+  "feature_names": [
+    "excess_snr_mean_db",
+    "excess_snr_max_db",
+    "rcs_proxy_p50_db",
+    "rcs_proxy_p90_db",
+    "snr_spatial_std_db",
+    "snr_temporal_std_db",
+    "snr_range_slope",
+    "snr_above_bg_margin_db",
+    "num_points_mean",
+    "num_points_max",
+    "num_points_std",
+    "num_points_range_norm",
+    "major_size_m",
+    "minor_size_m",
+    "area_m2",
+    "aspect_ratio",
+    "point_density",
+    "ori_vel_align_deg",
+    "world_speed_mps",
+    "world_speed_std_mps",
+    "accel_mag_mps2",
+    "radial_vel_spread_mps",
+    "doppler_geom_err_mps",
+    "world_displacement_m",
+    "straightness_ratio",
+    "lat_to_lon_vel_ratio",
+    "bpm_alias_prox_mps",
+    "age_frames",
+    "hits",
+    "hit_rate",
+    "miss_streak_max",
+    "pred_pos_err_ema_m",
+    "existence_prob",
+    "range_m",
+    "abs_azimuth_deg",
+    "z_trusted_mean_m",
+    "z_trusted_std_m",
+    "multipath_tag_frac",
+    "brighter_same_range_dsnr_db",
+    "behind_bright_target_score",
+    "scene_zone",
+    "d_lat_road_center_m",
+    "dogma_occ_under",
+    "dogma_foliage_frac_under",
+    "is_stationary_flag"
+  ],
+  "label_names": [
+    "IGNORE",
+    "HARD_NOISE_GHOST",
+    "CAR",
+    "TRUCK_BUS",
+    "TWO_WHEELER",
+    "PEDESTRIAN",
+    "STATIC_STRUCT"
+  ],
+  "split_names": [
+    "TRAIN",
+    "VAL",
+    "HOLDOUT_1218",
+    "HOLDOUT_1224"
+  ],
+  "session_ids": [
+    "session_20261021_112414",
+    "session_20261120_112453",
+    "session_20261124_120846",
+    "session_20261209_172815",
+    "session_20261216_165154",
+    "session_20261217_170854",
+    "session_20261218_143022",
+    "session_20261223_121519",
+    "session_20261223_122525",
+    "session_20261223_123036",
+    "session_20261224_113828",
+    "session_20261224_114349"
+  ],
+  "total_rows": 750932,
+  "total_labeled_rows": 312076,
+  "per_session": [
+    {
+      "session_id": "session_20261021_112414",
+      "split": "TRAIN",
+      "radar_frames": 15944,
+      "vision_synced": 15914,
+      "rows": 43806,
+      "row_counts": {
+        "IGNORE": 25500,
+        "STATIC_STRUCT": 1836,
+        "HARD_NOISE_GHOST": 11514,
+        "TWO_WHEELER": 327,
+        "TRUCK_BUS": 3114,
+        "PEDESTRIAN": 887,
+        "CAR": 628
+      },
+      "track_counts": {
+        "IGNORE": 1517,
+        "STATIC_STRUCT": 294,
+        "HARD_NOISE_GHOST": 572,
+        "TWO_WHEELER": 11,
+        "TRUCK_BUS": 30,
+        "PEDESTRIAN": 16,
+        "CAR": 33
+      },
+      "elapsed_s": 17.7
+    },
+    {
+      "session_id": "session_20261120_112453",
+      "split": "TRAIN",
+      "radar_frames": 40024,
+      "vision_synced": 40004,
+      "rows": 86846,
+      "row_counts": {
+        "IGNORE": 44357,
+        "HARD_NOISE_GHOST": 39072,
+        "STATIC_STRUCT": 374,
+        "PEDESTRIAN": 761,
+        "CAR": 1095,
+        "TRUCK_BUS": 976,
+        "TWO_WHEELER": 211
+      },
+      "track_counts": {
+        "IGNORE": 2822,
+        "HARD_NOISE_GHOST": 2436,
+        "STATIC_STRUCT": 40,
+        "PEDESTRIAN": 33,
+        "CAR": 68,
+        "TRUCK_BUS": 41,
+        "TWO_WHEELER": 11
+      },
+      "elapsed_s": 50.5
+    },
+    {
+      "session_id": "session_20261124_120846",
+      "split": "TRAIN",
+      "radar_frames": 9279,
+      "vision_synced": 9259,
+      "rows": 19506,
+      "row_counts": {
+        "HARD_NOISE_GHOST": 6166,
+        "IGNORE": 12145,
+        "STATIC_STRUCT": 786,
+        "PEDESTRIAN": 274,
+        "TWO_WHEELER": 103,
+        "TRUCK_BUS": 32
+      },
+      "track_counts": {
+        "HARD_NOISE_GHOST": 432,
+        "IGNORE": 836,
+        "STATIC_STRUCT": 155,
+        "PEDESTRIAN": 12,
+        "TWO_WHEELER": 3,
+        "TRUCK_BUS": 3
+      },
+      "elapsed_s": 12.0
+    },
+    {
+      "session_id": "session_20261209_172815",
+      "split": "VAL",
+      "radar_frames": 28176,
+      "vision_synced": 28157,
+      "rows": 114238,
+      "row_counts": {
+        "TRUCK_BUS": 4853,
+        "IGNORE": 67679,
+        "CAR": 8463,
+        "HARD_NOISE_GHOST": 20818,
+        "TWO_WHEELER": 2162,
+        "STATIC_STRUCT": 5006,
+        "PEDESTRIAN": 5257
+      },
+      "track_counts": {
+        "TRUCK_BUS": 102,
+        "IGNORE": 3583,
+        "CAR": 142,
+        "HARD_NOISE_GHOST": 1208,
+        "TWO_WHEELER": 26,
+        "STATIC_STRUCT": 705,
+        "PEDESTRIAN": 153
+      },
+      "elapsed_s": 51.5
+    },
+    {
+      "session_id": "session_20261216_165154",
+      "split": "VAL",
+      "radar_frames": 43150,
+      "vision_synced": 43131,
+      "rows": 142751,
+      "row_counts": {
+        "HARD_NOISE_GHOST": 38081,
+        "IGNORE": 75916,
+        "STATIC_STRUCT": 6973,
+        "CAR": 8522,
+        "PEDESTRIAN": 6647,
+        "TRUCK_BUS": 5687,
+        "TWO_WHEELER": 925
+      },
+      "track_counts": {
+        "HARD_NOISE_GHOST": 2253,
+        "IGNORE": 4165,
+        "STATIC_STRUCT": 971,
+        "CAR": 153,
+        "PEDESTRIAN": 177,
+        "TRUCK_BUS": 105,
+        "TWO_WHEELER": 18
+      },
+      "elapsed_s": 83.7
+    },
+    {
+      "session_id": "session_20261217_170854",
+      "split": "VAL",
+      "radar_frames": 21770,
+      "vision_synced": 21751,
+      "rows": 69227,
+      "row_counts": {
+        "IGNORE": 39182,
+        "PEDESTRIAN": 2195,
+        "HARD_NOISE_GHOST": 19667,
+        "STATIC_STRUCT": 4231,
+        "TRUCK_BUS": 1843,
+        "CAR": 2079,
+        "TWO_WHEELER": 30
+      },
+      "track_counts": {
+        "IGNORE": 2343,
+        "PEDESTRIAN": 53,
+        "HARD_NOISE_GHOST": 1173,
+        "STATIC_STRUCT": 645,
+        "TRUCK_BUS": 28,
+        "CAR": 42,
+        "TWO_WHEELER": 3
+      },
+      "elapsed_s": 35.5
+    },
+    {
+      "session_id": "session_20261218_143022",
+      "split": "HOLDOUT_1218",
+      "radar_frames": 36022,
+      "vision_synced": 36001,
+      "rows": 135022,
+      "row_counts": {
+        "HARD_NOISE_GHOST": 18133,
+        "IGNORE": 88150,
+        "CAR": 6216,
+        "PEDESTRIAN": 8224,
+        "STATIC_STRUCT": 6001,
+        "TRUCK_BUS": 8216,
+        "TWO_WHEELER": 82
+      },
+      "track_counts": {
+        "HARD_NOISE_GHOST": 1186,
+        "IGNORE": 4107,
+        "CAR": 121,
+        "PEDESTRIAN": 179,
+        "STATIC_STRUCT": 829,
+        "TRUCK_BUS": 179,
+        "TWO_WHEELER": 7
+      },
+      "elapsed_s": 63.8
+    },
+    {
+      "session_id": "session_20261223_121519",
+      "split": "TRAIN",
+      "radar_frames": 7603,
+      "vision_synced": 7583,
+      "rows": 24567,
+      "row_counts": {
+        "HARD_NOISE_GHOST": 3079,
+        "IGNORE": 16601,
+        "STATIC_STRUCT": 1932,
+        "PEDESTRIAN": 2955
+      },
+      "track_counts": {
+        "HARD_NOISE_GHOST": 226,
+        "IGNORE": 721,
+        "STATIC_STRUCT": 131,
+        "PEDESTRIAN": 43
+      },
+      "elapsed_s": 9.7
+    },
+    {
+      "session_id": "session_20261223_122525",
+      "split": "TRAIN",
+      "radar_frames": 4893,
+      "vision_synced": 4877,
+      "rows": 18619,
+      "row_counts": {
+        "IGNORE": 16514,
+        "PEDESTRIAN": 683,
+        "HARD_NOISE_GHOST": 552,
+        "STATIC_STRUCT": 512,
+        "CAR": 358
+      },
+      "track_counts": {
+        "IGNORE": 634,
+        "PEDESTRIAN": 20,
+        "HARD_NOISE_GHOST": 43,
+        "STATIC_STRUCT": 41,
+        "CAR": 27
+      },
+      "elapsed_s": 7.1
+    },
+    {
+      "session_id": "session_20261223_123036",
+      "split": "TRAIN",
+      "radar_frames": 3390,
+      "vision_synced": 3374,
+      "rows": 9328,
+      "row_counts": {
+        "IGNORE": 6563,
+        "STATIC_STRUCT": 564,
+        "CAR": 160,
+        "HARD_NOISE_GHOST": 1668,
+        "PEDESTRIAN": 353,
+        "TRUCK_BUS": 20
+      },
+      "track_counts": {
+        "IGNORE": 404,
+        "STATIC_STRUCT": 92,
+        "CAR": 5,
+        "HARD_NOISE_GHOST": 131,
+        "PEDESTRIAN": 3,
+        "TRUCK_BUS": 2
+      },
+      "elapsed_s": 4.3
+    },
+    {
+      "session_id": "session_20261224_113828",
+      "split": "TRAIN",
+      "radar_frames": 6329,
+      "vision_synced": 6310,
+      "rows": 12918,
+      "row_counts": {
+        "HARD_NOISE_GHOST": 5163,
+        "CAR": 60,
+        "IGNORE": 6828,
+        "STATIC_STRUCT": 775,
+        "PEDESTRIAN": 83,
+        "TRUCK_BUS": 9
+      },
+      "track_counts": {
+        "HARD_NOISE_GHOST": 263,
+        "CAR": 5,
+        "IGNORE": 473,
+        "STATIC_STRUCT": 133,
+        "PEDESTRIAN": 4,
+        "TRUCK_BUS": 1
+      },
+      "elapsed_s": 9.3
+    },
+    {
+      "session_id": "session_20261224_114349",
+      "split": "HOLDOUT_1224",
+      "radar_frames": 28239,
+      "vision_synced": 28222,
+      "rows": 74104,
+      "row_counts": {
+        "HARD_NOISE_GHOST": 23663,
+        "IGNORE": 39421,
+        "PEDESTRIAN": 1338,
+        "STATIC_STRUCT": 5596,
+        "TWO_WHEELER": 399,
+        "CAR": 866,
+        "TRUCK_BUS": 2821
+      },
+      "track_counts": {
+        "HARD_NOISE_GHOST": 1264,
+        "IGNORE": 2767,
+        "PEDESTRIAN": 35,
+        "STATIC_STRUCT": 858,
+        "TWO_WHEELER": 10,
+        "CAR": 40,
+        "TRUCK_BUS": 77
+      },
+      "elapsed_s": 47.8
+    }
+  ],
+  "sample_ghosts": [
+    {
+      "session": "session_20261021_112414",
+      "tid": 10105,
+      "is_stat": true,
+      "frame": 198,
+      "x": -4.25,
+      "y": 6.63,
+      "snr": 10.2,
+      "fov_fr": 3
+    },
+    {
+      "session": "session_20261021_112414",
+      "tid": 10109,
+      "is_stat": true,
+      "frame": 201,
+      "x": -3.25,
+      "y": 7.13,
+      "snr": 8.8,
+      "fov_fr": 5
+    },
+    {
+      "session": "session_20261021_112414",
+      "tid": 22,
+      "is_stat": false,
+      "frame": 210,
+      "x": 2.66,
+      "y": 37.84,
+      "snr": 7.5,
+      "fov_fr": 4
+    },
+    {
+      "session": "session_20261120_112453",
+      "tid": 10002,
+      "is_stat": true,
+      "frame": 13,
+      "x": -2.07,
+      "y": 8.07,
+      "snr": -2.7,
+      "fov_fr": 52
+    },
+    {
+      "session": "session_20261120_112453",
+      "tid": 10009,
+      "is_stat": true,
+      "frame": 78,
+      "x": -1.75,
+      "y": 7.75,
+      "snr": -4.3,
+      "fov_fr": 13
+    },
+    {
+      "session": "session_20261120_112453",
+      "tid": 10010,
+      "is_stat": true,
+      "frame": 102,
+      "x": -2.75,
+      "y": 8.25,
+      "snr": 4.1,
+      "fov_fr": 18
+    },
+    {
+      "session": "session_20261124_120846",
+      "tid": 10001,
+      "is_stat": true,
+      "frame": 4,
+      "x": -8.0,
+      "y": 23.42,
+      "snr": 3.0,
+      "fov_fr": 4
+    },
+    {
+      "session": "session_20261124_120846",
+      "tid": 10002,
+      "is_stat": true,
+      "frame": 5,
+      "x": -7.25,
+      "y": 27.75,
+      "snr": 3.1,
+      "fov_fr": 3
+    },
+    {
+      "session": "session_20261124_120846",
+      "tid": 10008,
+      "is_stat": true,
+      "frame": 34,
+      "x": -5.75,
+      "y": 27.25,
+      "snr": -0.2,
+      "fov_fr": 178
+    },
+    {
+      "session": "session_20261209_172815",
+      "tid": 10072,
+      "is_stat": true,
+      "frame": 300,
+      "x": 7.25,
+      "y": 15.24,
+      "snr": -0.6,
+      "fov_fr": 11
+    },
+    {
+      "session": "session_20261209_172815",
+      "tid": 10075,
+      "is_stat": true,
+      "frame": 310,
+      "x": 1.14,
+      "y": 27.36,
+      "snr": 0.3,
+      "fov_fr": 44
+    },
+    {
+      "session": "session_20261209_172815",
+      "tid": 10077,
+      "is_stat": true,
+      "frame": 315,
+      "x": -0.75,
+      "y": 34.74,
+      "snr": 3.6,
+      "fov_fr": 13
+    },
+    {
+      "session": "session_20261216_165154",
+      "tid": 10001,
+      "is_stat": true,
+      "frame": 3,
+      "x": -2.09,
+      "y": 16.19,
+      "snr": 1.3,
+      "fov_fr": 8
+    },
+    {
+      "session": "session_20261216_165154",
+      "tid": 10003,
+      "is_stat": true,
+      "frame": 8,
+      "x": -3.25,
+      "y": 4.25,
+      "snr": 8.2,
+      "fov_fr": 12
+    },
+    {
+      "session": "session_20261216_165154",
+      "tid": 10004,
+      "is_stat": true,
+      "frame": 9,
+      "x": 0.25,
+      "y": 4.75,
+      "snr": 4.1,
+      "fov_fr": 133
+    },
+    {
+      "session": "session_20261217_170854",
+      "tid": 10030,
+      "is_stat": true,
+      "frame": 155,
+      "x": -2.25,
+      "y": 10.67,
+      "snr": 2.7,
+      "fov_fr": 19
+    },
+    {
+      "session": "session_20261217_170854",
+      "tid": 50,
+      "is_stat": false,
+      "frame": 178,
+      "x": -5.35,
+      "y": 10.95,
+      "snr": 6.4,
+      "fov_fr": 15
+    },
+    {
+      "session": "session_20261217_170854",
+      "tid": 10036,
+      "is_stat": true,
+      "frame": 183,
+      "x": -2.25,
+      "y": 8.33,
+      "snr": 6.7,
+      "fov_fr": 23
+    },
+    {
+      "session": "session_20261218_143022",
+      "tid": 10003,
+      "is_stat": true,
+      "frame": 32,
+      "x": -3.25,
+      "y": 12.25,
+      "snr": 1.0,
+      "fov_fr": 8
+    },
+    {
+      "session": "session_20261218_143022",
+      "tid": 10012,
+      "is_stat": true,
+      "frame": 122,
+      "x": -3.25,
+      "y": 12.97,
+      "snr": 0.8,
+      "fov_fr": 29
+    }
+  ],
+  "sample_positives": [
+    {
+      "session": "session_20261021_112414",
+      "tid": 10131,
+      "label": "TWO_WHEELER",
+      "frame": 229,
+      "x": -1.34,
+      "y": 10.74,
+      "snr": -2.1,
+      "matched": 17,
+      "fov_fr": 40
+    },
+    {
+      "session": "session_20261021_112414",
+      "tid": 10172,
+      "label": "TRUCK_BUS",
+      "frame": 303,
+      "x": -0.25,
+      "y": 30.93,
+      "snr": -0.6,
+      "matched": 6,
+      "fov_fr": 7
+    },
+    {
+      "session": "session_20261120_112453",
+      "tid": 140,
+      "label": "PEDESTRIAN",
+      "frame": 1576,
+      "x": -1.43,
+      "y": 14.93,
+      "snr": -3.5,
+      "matched": 83,
+      "fov_fr": 172
+    },
+    {
+      "session": "session_20261120_112453",
+      "tid": 248,
+      "label": "CAR",
+      "frame": 3165,
+      "x": 2.13,
+      "y": 5.22,
+      "snr": 2.7,
+      "matched": 5,
+      "fov_fr": 5
+    },
+    {
+      "session": "session_20261124_120846",
+      "tid": 20070,
+      "label": "PEDESTRIAN",
+      "frame": 6680,
+      "x": -2.38,
+      "y": 8.05,
+      "snr": 0.0,
+      "matched": 4,
+      "fov_fr": 4
+    },
+    {
+      "session": "session_20261124_120846",
+      "tid": 2366,
+      "label": "PEDESTRIAN",
+      "frame": 6789,
+      "x": 2.35,
+      "y": 19.16,
+      "snr": -1.9,
+      "matched": 13,
+      "fov_fr": 22
+    },
+    {
+      "session": "session_20261209_172815",
+      "tid": 10001,
+      "label": "TRUCK_BUS",
+      "frame": 5,
+      "x": 0.25,
+      "y": 8.31,
+      "snr": 0.0,
+      "matched": 61,
+      "fov_fr": 64
+    },
+    {
+      "session": "session_20261209_172815",
+      "tid": 10017,
+      "label": "CAR",
+      "frame": 60,
+      "x": 0.25,
+      "y": 7.25,
+      "snr": -1.0,
+      "matched": 10,
+      "fov_fr": 10
+    },
+    {
+      "session": "session_20261216_165154",
+      "tid": 10186,
+      "label": "CAR",
+      "frame": 346,
+      "x": -1.25,
+      "y": 58.15,
+      "snr": 5.9,
+      "matched": 5,
+      "fov_fr": 14
+    },
+    {
+      "session": "session_20261216_165154",
+      "tid": 10205,
+      "label": "CAR",
+      "frame": 356,
+      "x": 1.29,
+      "y": 69.21,
+      "snr": 4.5,
+      "matched": 2,
+      "fov_fr": 3
+    },
+    {
+      "session": "session_20261217_170854",
+      "tid": 33,
+      "label": "PEDESTRIAN",
+      "frame": 96,
+      "x": -2.13,
+      "y": 3.6,
+      "snr": 22.6,
+      "matched": 18,
+      "fov_fr": 19
+    },
+    {
+      "session": "session_20261217_170854",
+      "tid": 40,
+      "label": "PEDESTRIAN",
+      "frame": 120,
+      "x": -2.15,
+      "y": 4.83,
+      "snr": 5.0,
+      "matched": 39,
+      "fov_fr": 48
+    },
+    {
+      "session": "session_20261218_143022",
+      "tid": 137,
+      "label": "CAR",
+      "frame": 519,
+      "x": 2.82,
+      "y": 8.5,
+      "snr": 1.4,
+      "matched": 8,
+      "fov_fr": 8
+    },
+    {
+      "session": "session_20261218_143022",
+      "tid": 145,
+      "label": "CAR",
+      "frame": 530,
+      "x": 3.47,
+      "y": 7.08,
+      "snr": 4.5,
+      "matched": 4,
+      "fov_fr": 5
+    },
+    {
+      "session": "session_20261223_121519",
+      "tid": 10491,
+      "label": "PEDESTRIAN",
+      "frame": 1177,
+      "x": 0.25,
+      "y": 12.12,
+      "snr": 5.3,
+      "matched": 108,
+      "fov_fr": 154
+    },
+    {
+      "session": "session_20261223_121519",
+      "tid": 607,
+      "label": "PEDESTRIAN",
+      "frame": 1296,
+      "x": 0.06,
+      "y": 6.36,
+      "snr": 9.1,
+      "matched": 65,
+      "fov_fr": 66
+    },
+    {
+      "session": "session_20261223_122525",
+      "tid": 1,
+      "label": "PEDESTRIAN",
+      "frame": 9,
+      "x": -0.63,
+      "y": 6.77,
+      "snr": 3.0,
+      "matched": 26,
+      "fov_fr": 26
+    },
+    {
+      "session": "session_20261223_122525",
+      "tid": 25,
+      "label": "PEDESTRIAN",
+      "frame": 139,
+      "x": -0.71,
+      "y": 7.33,
+      "snr": 2.3,
+      "matched": 53,
+      "fov_fr": 53
+    },
+    {
+      "session": "session_20261223_123036",
+      "tid": 10139,
+      "label": "CAR",
+      "frame": 504,
+      "x": 6.96,
+      "y": 11.95,
+      "snr": 3.4,
+      "matched": 2,
+      "fov_fr": 2
+    },
+    {
+      "session": "session_20261223_123036",
+      "tid": 10144,
+      "label": "CAR",
+      "frame": 513,
+      "x": 7.12,
+      "y": 11.75,
+      "snr": 3.6,
+      "matched": 12,
+      "fov_fr": 14
+    }
+  ]
+}

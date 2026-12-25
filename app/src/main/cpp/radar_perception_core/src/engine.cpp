@@ -47,6 +47,8 @@ void RadarPerceptionEngine::reset() {
     occupancy_grid_.reset();
     dynamic_tracker_.reset();
     track_promoter_.reset();
+    stage_b_classifier_.reset();
+    frame_counter_ = 0;
     num_prev_dynamic_ = 0;
 }
 
@@ -257,6 +259,25 @@ int32_t RadarPerceptionEngine::process_frame(
             out->out_tracks[out_t++] = filtered_stat[i];
         }
     }
+    // Stage B: Vision-Supervised Probabilistic Noise Gate + 4-Class Dynamic Semantic Upgrade (Plan #138)
+    stage_b_classifier_.apply(
+        profile_.raw().stage_b_mode,
+        frame_counter_,
+        dt_s,
+        n,
+        xr,
+        yr,
+        zr_up_,
+        vr,
+        snr_db,
+        annotations_,
+        ego,
+        occupancy_grid_.raw_log_odds(),
+        corridor_,
+        out->out_tracks,
+        out_t
+    );
+    frame_counter_++;
     out->num_tracks = out_t;
 
     // Stage 2C: Refine 20 Hz Drivable Free-Space Corridor Length & Shoulder Carving

@@ -1397,6 +1397,10 @@ class BevGlVertexPacker(
                 6 -> { r = 1.00f; g = 0.90f; b = 0.12f; pfx = if (t.tid >= 20001) 'P' else 'S'; clsTag = "POLE" }
                 7 -> { r = 0.95f; g = 0.18f; b = 0.26f; pfx = if (t.tid >= 20001) 'W' else 'S'; clsTag = "BARR" }
                 4 -> { r = 1.00f; g = 0.45f; b = 0.08f; pfx = 'S'; clsTag = "PRK" }
+                8 -> { r = 0.00f; g = 0.90f; b = 1.00f; pfx = 'D'; clsTag = "CAR" }
+                9 -> { r = 0.12f; g = 0.55f; b = 1.00f; pfx = 'D'; clsTag = "TRK" }
+                10 -> { r = 0.85f; g = 0.35f; b = 1.00f; pfx = 'D'; clsTag = "2W" }
+                11 -> { r = 1.00f; g = 0.22f; b = 0.62f; pfx = 'D'; clsTag = "PED" }
                 2 -> { r = 1.00f; g = 0.25f; b = 0.75f; pfx = 'D'; clsTag = "VRU" }
                 3, 5 -> { r = 1.00f; g = 0.72f; b = 0.08f; pfx = 'S'; clsTag = "HAZ" }
                 else -> if (t.isStationary) {
@@ -1457,6 +1461,10 @@ class BevGlVertexPacker(
                 6 -> { r = 1.00f; g = 0.90f; b = 0.12f; pfx = if (t.tid >= 20001) 'P' else 'S'; clsTag = "POLE"; boxH = 2.60f }
                 7 -> { r = 0.95f; g = 0.18f; b = 0.26f; pfx = if (t.tid >= 20001) 'W' else 'S'; clsTag = "BARR"; boxH = 1.80f }
                 4 -> { r = 1.00f; g = 0.45f; b = 0.08f; pfx = 'S'; clsTag = "PRK"; boxH = 1.50f }
+                8 -> { r = 0.00f; g = 0.90f; b = 1.00f; pfx = 'D'; clsTag = "CAR"; boxH = 1.55f }
+                9 -> { r = 0.12f; g = 0.55f; b = 1.00f; pfx = 'D'; clsTag = "TRK"; boxH = 2.65f }
+                10 -> { r = 0.85f; g = 0.35f; b = 1.00f; pfx = 'D'; clsTag = "2W"; boxH = 1.45f }
+                11 -> { r = 1.00f; g = 0.22f; b = 0.62f; pfx = 'D'; clsTag = "PED"; boxH = 1.70f }
                 2 -> { r = 1.00f; g = 0.25f; b = 0.75f; pfx = 'D'; clsTag = "VRU"; boxH = 1.65f }
                 3, 5 -> { r = 1.00f; g = 0.72f; b = 0.08f; pfx = 'S'; clsTag = "HAZ"; boxH = 1.25f }
                 else -> if (t.isStationary) {

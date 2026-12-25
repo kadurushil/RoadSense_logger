@@ -1,19 +1,19 @@
 {
-  "passed": 11,
+  "passed": 10,
   "total": 11,
   "scenarios": [
     {
       "scenario": "S1_W2_Wall_Foliage_FrontWall",
       "pass": true,
       "metrics": {
-        "left_wall_or_bldg_obs": 593,
-        "right_foliage_curb_obs": 322,
-        "front_perp_wall_static_obs": 227,
+        "left_wall_or_bldg_obs": 649,
+        "right_foliage_curb_obs": 152,
+        "front_perp_wall_static_obs": 204,
         "right_breakdown": {
-          "FOLIAGE_CURB": 322,
-          "ROAD_OBJECT": 74,
-          "WALL": 46,
-          "POLE_EXEMPT": 39
+          "FOLIAGE_CURB": 152,
+          "ROAD_OBJECT": 80,
+          "WALL": 59,
+          "POLE_EXEMPT": 41
         }
       }
     },
@@ -21,12 +21,11 @@
       "scenario": "S2_W2_Building_Corner_S11405",
       "pass": true,
       "metrics": {
-        "corner_static_track_obs": 88,
+        "corner_static_track_obs": 83,
         "corner_structs": {
-          "FOLIAGE_CURB": 74,
-          "ROAD_OBJECT": 20,
-          "WALL": 112,
-          "POLE_EXEMPT": 12
+          "POLE_EXEMPT": 23,
+          "ROAD_OBJECT": 38,
+          "WALL": 118
         }
       }
     },
@@ -34,44 +33,43 @@
       "scenario": "S3_W3_MidRange_Poles",
       "pass": true,
       "metrics": {
-        "total_pole_exempt_obs": 1943,
-        "mid_range_12_35m_pole_obs": 547,
-        "median_pole_range_m": 9.25
+        "total_pole_exempt_obs": 2490,
+        "mid_range_12_35m_pole_obs": 927,
+        "median_pole_range_m": 10.75
       }
     },
     {
       "scenario": "S4A_W4_FoliageLeft_WallRight",
       "pass": true,
       "metrics": {
-        "left_foliage_or_wall_obs": 1512,
+        "left_foliage_or_wall_obs": 831,
         "right_wall_or_bldg_obs": 1161,
         "left_breakdown": {
-          "FOLIAGE_CURB": 736,
-          "WALL": 662,
-          "POLE_EXEMPT": 424,
-          "ROAD_OBJECT": 20,
-          "HARD_GUARD": 77,
-          "BUILDING": 114
+          "POLE_EXEMPT": 604,
+          "WALL": 593,
+          "ROAD_OBJECT": 7,
+          "FOLIAGE_CURB": 139,
+          "BUILDING": 99,
+          "HARD_GUARD": 55
         },
         "right_breakdown": {
-          "WALL": 905,
-          "FOLIAGE_CURB": 960,
-          "HARD_GUARD": 1,
-          "POLE_EXEMPT": 417,
-          "BUILDING": 256,
+          "WALL": 881,
+          "POLE_EXEMPT": 517,
+          "FOLIAGE_CURB": 191,
+          "BUILDING": 280,
           "ROAD_OBJECT": 5
         }
       }
     },
     {
       "scenario": "S4B_W5_SparseTreeGap_cam16706_16748",
-      "pass": true,
+      "pass": false,
       "metrics": {
         "gap_frames_total": 29,
-        "gap_frames_with_left_foliage_or_wall": 25,
+        "gap_frames_with_left_foliage_or_wall": 28,
         "gap_left_breakdown": {
-          "WALL": 38,
-          "FOLIAGE_CURB": 36
+          "WALL": 40,
+          "FOLIAGE_CURB": 10
         }
       }
     },
@@ -79,12 +77,12 @@
       "scenario": "S5_W9_ParkedCar_and_CoconutTrees",
       "pass": true,
       "metrics": {
-        "parked_car_static_obs": 77,
+        "parked_car_static_obs": 74,
         "right_trees_breakdown": {
-          "WALL": 182,
-          "FOLIAGE_CURB": 221,
-          "POLE_EXEMPT": 17,
-          "ROAD_OBJECT": 2
+          "WALL": 184,
+          "FOLIAGE_CURB": 65,
+          "POLE_EXEMPT": 22,
+          "ROAD_OBJECT": 4
         }
       }
     },
@@ -99,29 +97,29 @@
       "scenario": "S7B_GoldenCrossingPed_S14373",
       "pass": true,
       "metrics": {
-        "dynamic_D_track_obs": 74,
-        "static_S_track_obs": 64
+        "dynamic_D_track_obs": 21,
+        "static_S_track_obs": 41
       }
     },
     {
       "scenario": "S8_W11_StandstillCreepSmoothStop",
       "pass": true,
       "metrics": {
-        "confirmed_dynamic_obs": 1440,
+        "confirmed_dynamic_obs": 566,
         "left_breakdown": {
-          "FOLIAGE_CURB": 989,
-          "WALL": 774,
-          "POLE_EXEMPT": 124,
-          "ROAD_OBJECT": 23,
-          "HARD_GUARD": 35,
-          "BUILDING": 21
+          "POLE_EXEMPT": 177,
+          "WALL": 920,
+          "FOLIAGE_CURB": 376,
+          "ROAD_OBJECT": 41,
+          "HARD_GUARD": 19,
+          "BUILDING": 15
         },
         "right_breakdown": {
-          "WALL": 268,
-          "FOLIAGE_CURB": 427,
-          "POLE_EXEMPT": 107,
-          "ROAD_OBJECT": 47,
-          "BUILDING": 8
+          "WALL": 263,
+          "POLE_EXEMPT": 126,
+          "FOLIAGE_CURB": 134,
+          "ROAD_OBJECT": 22,
+          "BUILDING": 21
         }
       }
     },
@@ -130,20 +128,20 @@
       "pass": true,
       "metrics": {
         "left_breakdown": {
-          "WALL": 745,
-          "FOLIAGE_CURB": 925,
-          "POLE_EXEMPT": 300,
-          "HARD_GUARD": 8,
-          "ROAD_OBJECT": 28,
-          "BUILDING": 166
+          "WALL": 616,
+          "FOLIAGE_CURB": 242,
+          "POLE_EXEMPT": 393,
+          "HARD_GUARD": 6,
+          "ROAD_OBJECT": 26,
+          "BUILDING": 181
         },
         "right_breakdown": {
-          "WALL": 929,
-          "FOLIAGE_CURB": 936,
-          "POLE_EXEMPT": 281,
-          "ROAD_OBJECT": 18,
           "HARD_GUARD": 4,
-          "BUILDING": 193
+          "WALL": 824,
+          "POLE_EXEMPT": 329,
+          "BUILDING": 202,
+          "FOLIAGE_CURB": 185,
+          "ROAD_OBJECT": 1
         }
       }
     },
@@ -151,7 +149,7 @@
       "scenario": "XVAL_1209_LightPole_ID7082",
       "pass": true,
       "metrics": {
-        "pole_exempt_obs": 135
+        "pole_exempt_obs": 284
       }
     }
   ]

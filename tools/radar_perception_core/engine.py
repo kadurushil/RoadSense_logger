@@ -45,6 +45,7 @@ from .grid import StaticOccupancyGrid
 from .physics import PointPhysicsPreprocessor
 from .profile import RadarSensorProfile, SceneStructureProfile
 from .scene import TrackPromotionGate, obb_overlaps
+from .scene.track_classifier import StageBTrackClassifier
 from .tracking import GtrackDynamicTracker
 from .tuning import DEFAULT_TUNING, TrackerTuning
 
@@ -85,6 +86,10 @@ class RadarPerceptionEngine:
             dbscan_tuning=self.tuning.dbscan,
         )
         self.track_promoter = TrackPromotionGate(self.profile, tuning=self.tuning.promoter)
+        self.stage_b_classifier = StageBTrackClassifier(
+            model_path=self.tuning.stage_b_model_path or None,
+            mode=self.tuning.stage_b_mode,
+        )
         self._prev_dyn_tracks: List[TrackOutput] = []
 
     def reset(self) -> None:
@@ -92,6 +97,7 @@ class RadarPerceptionEngine:
         self.occupancy_grid.reset()
         self.dynamic_tracker.reset()
         self.track_promoter.reset()
+        self.stage_b_classifier.reset()
         self._prev_dyn_tracks.clear()
 
     def process_frame(
@@ -244,6 +250,28 @@ class RadarPerceptionEngine:
             )
         else:
             all_tracks = dynamic_tracks + static_tracks
+
+        # Stage B: Vision-Supervised Probabilistic Noise Gate + 4-Class Dynamic Semantic Upgrade
+        if self.stage_b_classifier.enabled and all_tracks:
+            interim_res = PerceptionFrameResult(
+                frame_number=frame_number,
+                mono_ns=mono_ns,
+                ego_state=ego,
+                point_annotations=annotations,
+                tracks=all_tracks,
+                occupancy_grid=grid_snap,
+                road_corridor=road_corridor,
+            )
+            all_tracks = self.stage_b_classifier.apply(
+                frame_idx=frame_number,
+                dt_s=dt_s,
+                xr=xr,
+                yr=yr,
+                zr_up=zr_up,
+                vr=vr,
+                snr_db=snr_db,
+                result=interim_res,
+            )
 
         # Stage 2C: Refine 20 Hz Drivable Free-Space Corridor Length & Shoulder Carving
         if road_corridor is not None:

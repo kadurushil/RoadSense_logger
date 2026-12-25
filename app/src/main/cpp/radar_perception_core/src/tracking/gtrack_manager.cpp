@@ -507,8 +507,16 @@ void GtrackDynamicTracker::update(
                                                   : ((sidelobe_suspect || rate_err > t.conf_rate_err_strict_mps)
                                                          ? t.conf_min_hits_suspect
                                                          : t.conf_min_hits_normal);
-                const double disp_req = on_boundary ? t.conf_disp_req_boundary_m : t.conf_disp_req_normal_m;
+                double disp_req = on_boundary ? t.conf_disp_req_boundary_m : t.conf_disp_req_normal_m;
+                const bool fast_dense_ok = (!sidelobe_suspect && !on_boundary &&
+                                            rate_err <= t.conf_rate_err_strict_mps &&
+                                            slot->hits >= t.conf_fast_dense_hits &&
+                                            slot->last_num_pts > t.conf_fast_dense_min_pts);
+                if (fast_dense_ok) {
+                    disp_req = std::min(disp_req, t.conf_fast_dense_disp_m);
+                }
                 const bool hits_ok = (slot->hits >= min_hits_conf) ||
+                                     fast_dense_ok ||
                                      (!sidelobe_suspect && !on_boundary &&
                                       rate_err <= t.conf_rate_err_strict_mps &&
                                       slot->hits >= t.conf_fast_hits &&

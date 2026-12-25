@@ -1,0 +1,809 @@
+{
+  "tau_real": 0.15,
+  "head1": {
+    "NaiveBayes_Gaussian": {
+      "VAL": {
+        "raw_auc": 0.7411,
+        "smoothed_auc": 0.8058,
+        "pareto": [
+          {
+            "tau_real": 0.05,
+            "ghost_rejected_pct": 47.25,
+            "real_fn_loss_pct": 13.5,
+            "real_retained_pct": 86.5
+          },
+          {
+            "tau_real": 0.08,
+            "ghost_rejected_pct": 48.6,
+            "real_fn_loss_pct": 13.69,
+            "real_retained_pct": 86.31
+          },
+          {
+            "tau_real": 0.1,
+            "ghost_rejected_pct": 49.08,
+            "real_fn_loss_pct": 13.75,
+            "real_retained_pct": 86.25
+          },
+          {
+            "tau_real": 0.12,
+            "ghost_rejected_pct": 49.53,
+            "real_fn_loss_pct": 13.81,
+            "real_retained_pct": 86.19
+          },
+          {
+            "tau_real": 0.15,
+            "ghost_rejected_pct": 50.0,
+            "real_fn_loss_pct": 13.9,
+            "real_retained_pct": 86.1
+          },
+          {
+            "tau_real": 0.18,
+            "ghost_rejected_pct": 50.38,
+            "real_fn_loss_pct": 14.04,
+            "real_retained_pct": 85.96
+          },
+          {
+            "tau_real": 0.2,
+            "ghost_rejected_pct": 50.64,
+            "real_fn_loss_pct": 14.11,
+            "real_retained_pct": 85.89
+          },
+          {
+            "tau_real": 0.25,
+            "ghost_rejected_pct": 51.11,
+            "real_fn_loss_pct": 14.21,
+            "real_retained_pct": 85.79
+          },
+          {
+            "tau_real": 0.3,
+            "ghost_rejected_pct": 51.36,
+            "real_fn_loss_pct": 14.32,
+            "real_retained_pct": 85.68
+          },
+          {
+            "tau_real": 0.35,
+            "ghost_rejected_pct": 51.89,
+            "real_fn_loss_pct": 14.47,
+            "real_retained_pct": 85.53
+          },
+          {
+            "tau_real": 0.4,
+            "ghost_rejected_pct": 52.2,
+            "real_fn_loss_pct": 14.66,
+            "real_retained_pct": 85.34
+          },
+          {
+            "tau_real": 0.5,
+            "ghost_rejected_pct": 52.91,
+            "real_fn_loss_pct": 14.93,
+            "real_retained_pct": 85.07
+          }
+        ]
+      },
+      "HOLDOUT_1218": {
+        "raw_auc": 0.8284,
+        "smoothed_auc": 0.8222,
+        "pareto": [
+          {
+            "tau_real": 0.05,
+            "ghost_rejected_pct": 63.89,
+            "real_fn_loss_pct": 14.61,
+            "real_retained_pct": 85.39
+          },
+          {
+            "tau_real": 0.08,
+            "ghost_rejected_pct": 64.85,
+            "real_fn_loss_pct": 15.27,
+            "real_retained_pct": 84.73
+          },
+          {
+            "tau_real": 0.1,
+            "ghost_rejected_pct": 65.44,
+            "real_fn_loss_pct": 15.58,
+            "real_retained_pct": 84.42
+          },
+          {
+            "tau_real": 0.12,
+            "ghost_rejected_pct": 65.69,
+            "real_fn_loss_pct": 15.8,
+            "real_retained_pct": 84.2
+          },
+          {
+            "tau_real": 0.15,
+            "ghost_rejected_pct": 66.24,
+            "real_fn_loss_pct": 16.08,
+            "real_retained_pct": 83.92
+          },
+          {
+            "tau_real": 0.18,
+            "ghost_rejected_pct": 66.8,
+            "real_fn_loss_pct": 16.37,
+            "real_retained_pct": 83.63
+          },
+          {
+            "tau_real": 0.2,
+            "ghost_rejected_pct": 67.17,
+            "real_fn_loss_pct": 16.5,
+            "real_retained_pct": 83.5
+          },
+          {
+            "tau_real": 0.25,
+            "ghost_rejected_pct": 67.54,
+            "real_fn_loss_pct": 16.76,
+            "real_retained_pct": 83.24
+          },
+          {
+            "tau_real": 0.3,
+            "ghost_rejected_pct": 68.1,
+            "real_fn_loss_pct": 17.06,
+            "real_retained_pct": 82.94
+          },
+          {
+            "tau_real": 0.35,
+            "ghost_rejected_pct": 68.32,
+            "real_fn_loss_pct": 17.34,
+            "real_retained_pct": 82.66
+          },
+          {
+            "tau_real": 0.4,
+            "ghost_rejected_pct": 68.75,
+            "real_fn_loss_pct": 17.56,
+            "real_retained_pct": 82.44
+          },
+          {
+            "tau_real": 0.5,
+            "ghost_rejected_pct": 69.22,
+            "real_fn_loss_pct": 17.98,
+            "real_retained_pct": 82.02
+          }
+        ]
+      },
+      "HOLDOUT_1224": {
+        "raw_auc": 0.7386,
+        "smoothed_auc": 0.791,
+        "pareto": [
+          {
+            "tau_real": 0.05,
+            "ghost_rejected_pct": 47.21,
+            "real_fn_loss_pct": 16.43,
+            "real_retained_pct": 83.57
+          },
+          {
+            "tau_real": 0.08,
+            "ghost_rejected_pct": 48.62,
+            "real_fn_loss_pct": 17.07,
+            "real_retained_pct": 82.93
+          },
+          {
+            "tau_real": 0.1,
+            "ghost_rejected_pct": 49.27,
+            "real_fn_loss_pct": 17.42,
+            "real_retained_pct": 82.58
+          },
+          {
+            "tau_real": 0.12,
+            "ghost_rejected_pct": 49.76,
+            "real_fn_loss_pct": 17.74,
+            "real_retained_pct": 82.26
+          },
+          {
+            "tau_real": 0.15,
+            "ghost_rejected_pct": 50.39,
+            "real_fn_loss_pct": 17.9,
+            "real_retained_pct": 82.1
+          },
+          {
+            "tau_real": 0.18,
+            "ghost_rejected_pct": 51.01,
+            "real_fn_loss_pct": 18.18,
+            "real_retained_pct": 81.82
+          },
+          {
+            "tau_real": 0.2,
+            "ghost_rejected_pct": 51.44,
+            "real_fn_loss_pct": 18.31,
+            "real_retained_pct": 81.69
+          },
+          {
+            "tau_real": 0.25,
+            "ghost_rejected_pct": 52.41,
+            "real_fn_loss_pct": 18.7,
+            "real_retained_pct": 81.3
+          },
+          {
+            "tau_real": 0.3,
+            "ghost_rejected_pct": 53.2,
+            "real_fn_loss_pct": 18.95,
+            "real_retained_pct": 81.05
+          },
+          {
+            "tau_real": 0.35,
+            "ghost_rejected_pct": 53.98,
+            "real_fn_loss_pct": 19.27,
+            "real_retained_pct": 80.73
+          },
+          {
+            "tau_real": 0.4,
+            "ghost_rejected_pct": 54.45,
+            "real_fn_loss_pct": 19.65,
+            "real_retained_pct": 80.35
+          },
+          {
+            "tau_real": 0.5,
+            "ghost_rejected_pct": 55.37,
+            "real_fn_loss_pct": 19.94,
+            "real_retained_pct": 80.06
+          }
+        ]
+      }
+    },
+    "LogisticRegression_L2": {
+      "VAL": {
+        "raw_auc": 0.8431,
+        "smoothed_auc": 0.8428,
+        "pareto": [
+          {
+            "tau_real": 0.05,
+            "ghost_rejected_pct": 1.41,
+            "real_fn_loss_pct": 0.04,
+            "real_retained_pct": 99.96
+          },
+          {
+            "tau_real": 0.08,
+            "ghost_rejected_pct": 3.17,
+            "real_fn_loss_pct": 0.36,
+            "real_retained_pct": 99.64
+          },
+          {
+            "tau_real": 0.1,
+            "ghost_rejected_pct": 4.69,
+            "real_fn_loss_pct": 0.44,
+            "real_retained_pct": 99.56
+          },
+          {
+            "tau_real": 0.12,
+            "ghost_rejected_pct": 6.89,
+            "real_fn_loss_pct": 0.46,
+            "real_retained_pct": 99.54
+          },
+          {
+            "tau_real": 0.15,
+            "ghost_rejected_pct": 10.29,
+            "real_fn_loss_pct": 0.51,
+            "real_retained_pct": 99.49
+          },
+          {
+            "tau_real": 0.18,
+            "ghost_rejected_pct": 13.54,
+            "real_fn_loss_pct": 0.7,
+            "real_retained_pct": 99.3
+          },
+          {
+            "tau_real": 0.2,
+            "ghost_rejected_pct": 16.34,
+            "real_fn_loss_pct": 0.93,
+            "real_retained_pct": 99.07
+          },
+          {
+            "tau_real": 0.25,
+            "ghost_rejected_pct": 23.79,
+            "real_fn_loss_pct": 2.37,
+            "real_retained_pct": 97.63
+          },
+          {
+            "tau_real": 0.3,
+            "ghost_rejected_pct": 29.67,
+            "real_fn_loss_pct": 3.44,
+            "real_retained_pct": 96.56
+          },
+          {
+            "tau_real": 0.35,
+            "ghost_rejected_pct": 34.55,
+            "real_fn_loss_pct": 5.01,
+            "real_retained_pct": 94.99
+          },
+          {
+            "tau_real": 0.4,
+            "ghost_rejected_pct": 39.05,
+            "real_fn_loss_pct": 7.18,
+            "real_retained_pct": 92.82
+          },
+          {
+            "tau_real": 0.5,
+            "ghost_rejected_pct": 48.13,
+            "real_fn_loss_pct": 12.48,
+            "real_retained_pct": 87.52
+          }
+        ]
+      },
+      "HOLDOUT_1218": {
+        "raw_auc": 0.8359,
+        "smoothed_auc": 0.835,
+        "pareto": [
+          {
+            "tau_real": 0.05,
+            "ghost_rejected_pct": 2.05,
+            "real_fn_loss_pct": 0.1,
+            "real_retained_pct": 99.9
+          },
+          {
+            "tau_real": 0.08,
+            "ghost_rejected_pct": 5.39,
+            "real_fn_loss_pct": 0.35,
+            "real_retained_pct": 99.65
+          },
+          {
+            "tau_real": 0.1,
+            "ghost_rejected_pct": 8.71,
+            "real_fn_loss_pct": 0.46,
+            "real_retained_pct": 99.54
+          },
+          {
+            "tau_real": 0.12,
+            "ghost_rejected_pct": 12.74,
+            "real_fn_loss_pct": 0.56,
+            "real_retained_pct": 99.44
+          },
+          {
+            "tau_real": 0.15,
+            "ghost_rejected_pct": 17.85,
+            "real_fn_loss_pct": 0.82,
+            "real_retained_pct": 99.18
+          },
+          {
+            "tau_real": 0.18,
+            "ghost_rejected_pct": 23.93,
+            "real_fn_loss_pct": 1.14,
+            "real_retained_pct": 98.86
+          },
+          {
+            "tau_real": 0.2,
+            "ghost_rejected_pct": 27.65,
+            "real_fn_loss_pct": 1.35,
+            "real_retained_pct": 98.65
+          },
+          {
+            "tau_real": 0.25,
+            "ghost_rejected_pct": 38.07,
+            "real_fn_loss_pct": 2.82,
+            "real_retained_pct": 97.18
+          },
+          {
+            "tau_real": 0.3,
+            "ghost_rejected_pct": 46.0,
+            "real_fn_loss_pct": 4.07,
+            "real_retained_pct": 95.93
+          },
+          {
+            "tau_real": 0.35,
+            "ghost_rejected_pct": 50.93,
+            "real_fn_loss_pct": 5.82,
+            "real_retained_pct": 94.18
+          },
+          {
+            "tau_real": 0.4,
+            "ghost_rejected_pct": 54.93,
+            "real_fn_loss_pct": 7.78,
+            "real_retained_pct": 92.22
+          },
+          {
+            "tau_real": 0.5,
+            "ghost_rejected_pct": 60.66,
+            "real_fn_loss_pct": 11.58,
+            "real_retained_pct": 88.42
+          }
+        ]
+      },
+      "HOLDOUT_1224": {
+        "raw_auc": 0.8357,
+        "smoothed_auc": 0.8339,
+        "pareto": [
+          {
+            "tau_real": 0.05,
+            "ghost_rejected_pct": 1.85,
+            "real_fn_loss_pct": 0.0,
+            "real_retained_pct": 100.0
+          },
+          {
+            "tau_real": 0.08,
+            "ghost_rejected_pct": 3.05,
+            "real_fn_loss_pct": 0.03,
+            "real_retained_pct": 99.97
+          },
+          {
+            "tau_real": 0.1,
+            "ghost_rejected_pct": 3.98,
+            "real_fn_loss_pct": 0.06,
+            "real_retained_pct": 99.94
+          },
+          {
+            "tau_real": 0.12,
+            "ghost_rejected_pct": 5.67,
+            "real_fn_loss_pct": 0.06,
+            "real_retained_pct": 99.94
+          },
+          {
+            "tau_real": 0.15,
+            "ghost_rejected_pct": 8.04,
+            "real_fn_loss_pct": 0.13,
+            "real_retained_pct": 99.87
+          },
+          {
+            "tau_real": 0.18,
+            "ghost_rejected_pct": 10.73,
+            "real_fn_loss_pct": 0.48,
+            "real_retained_pct": 99.52
+          },
+          {
+            "tau_real": 0.2,
+            "ghost_rejected_pct": 12.66,
+            "real_fn_loss_pct": 0.67,
+            "real_retained_pct": 99.33
+          },
+          {
+            "tau_real": 0.25,
+            "ghost_rejected_pct": 17.65,
+            "real_fn_loss_pct": 1.5,
+            "real_retained_pct": 98.5
+          },
+          {
+            "tau_real": 0.3,
+            "ghost_rejected_pct": 23.19,
+            "real_fn_loss_pct": 2.88,
+            "real_retained_pct": 97.12
+          },
+          {
+            "tau_real": 0.35,
+            "ghost_rejected_pct": 28.07,
+            "real_fn_loss_pct": 4.63,
+            "real_retained_pct": 95.37
+          },
+          {
+            "tau_real": 0.4,
+            "ghost_rejected_pct": 32.67,
+            "real_fn_loss_pct": 6.1,
+            "real_retained_pct": 93.9
+          },
+          {
+            "tau_real": 0.5,
+            "ghost_rejected_pct": 43.51,
+            "real_fn_loss_pct": 12.4,
+            "real_retained_pct": 87.6
+          }
+        ]
+      }
+    },
+    "ShallowGBDT_Depth4": {
+      "VAL": {
+        "raw_auc": 0.8429,
+        "smoothed_auc": 0.8457,
+        "pareto": [
+          {
+            "tau_real": 0.05,
+            "ghost_rejected_pct": 0.0,
+            "real_fn_loss_pct": 0.0,
+            "real_retained_pct": 100.0
+          },
+          {
+            "tau_real": 0.08,
+            "ghost_rejected_pct": 0.55,
+            "real_fn_loss_pct": 0.0,
+            "real_retained_pct": 100.0
+          },
+          {
+            "tau_real": 0.1,
+            "ghost_rejected_pct": 3.77,
+            "real_fn_loss_pct": 0.15,
+            "real_retained_pct": 99.85
+          },
+          {
+            "tau_real": 0.12,
+            "ghost_rejected_pct": 9.44,
+            "real_fn_loss_pct": 0.49,
+            "real_retained_pct": 99.51
+          },
+          {
+            "tau_real": 0.15,
+            "ghost_rejected_pct": 16.6,
+            "real_fn_loss_pct": 0.97,
+            "real_retained_pct": 99.03
+          },
+          {
+            "tau_real": 0.18,
+            "ghost_rejected_pct": 21.24,
+            "real_fn_loss_pct": 1.41,
+            "real_retained_pct": 98.59
+          },
+          {
+            "tau_real": 0.2,
+            "ghost_rejected_pct": 23.4,
+            "real_fn_loss_pct": 1.63,
+            "real_retained_pct": 98.37
+          },
+          {
+            "tau_real": 0.25,
+            "ghost_rejected_pct": 27.6,
+            "real_fn_loss_pct": 1.94,
+            "real_retained_pct": 98.06
+          },
+          {
+            "tau_real": 0.3,
+            "ghost_rejected_pct": 31.15,
+            "real_fn_loss_pct": 2.83,
+            "real_retained_pct": 97.17
+          },
+          {
+            "tau_real": 0.35,
+            "ghost_rejected_pct": 35.26,
+            "real_fn_loss_pct": 4.27,
+            "real_retained_pct": 95.73
+          },
+          {
+            "tau_real": 0.4,
+            "ghost_rejected_pct": 39.89,
+            "real_fn_loss_pct": 6.08,
+            "real_retained_pct": 93.92
+          },
+          {
+            "tau_real": 0.5,
+            "ghost_rejected_pct": 48.52,
+            "real_fn_loss_pct": 7.75,
+            "real_retained_pct": 92.25
+          }
+        ]
+      },
+      "HOLDOUT_1218": {
+        "raw_auc": 0.875,
+        "smoothed_auc": 0.8774,
+        "pareto": [
+          {
+            "tau_real": 0.05,
+            "ghost_rejected_pct": 0.0,
+            "real_fn_loss_pct": 0.0,
+            "real_retained_pct": 100.0
+          },
+          {
+            "tau_real": 0.08,
+            "ghost_rejected_pct": 0.74,
+            "real_fn_loss_pct": 0.0,
+            "real_retained_pct": 100.0
+          },
+          {
+            "tau_real": 0.1,
+            "ghost_rejected_pct": 7.35,
+            "real_fn_loss_pct": 0.19,
+            "real_retained_pct": 99.81
+          },
+          {
+            "tau_real": 0.12,
+            "ghost_rejected_pct": 15.96,
+            "real_fn_loss_pct": 0.4,
+            "real_retained_pct": 99.6
+          },
+          {
+            "tau_real": 0.15,
+            "ghost_rejected_pct": 26.16,
+            "real_fn_loss_pct": 0.88,
+            "real_retained_pct": 99.12
+          },
+          {
+            "tau_real": 0.18,
+            "ghost_rejected_pct": 34.16,
+            "real_fn_loss_pct": 1.51,
+            "real_retained_pct": 98.49
+          },
+          {
+            "tau_real": 0.2,
+            "ghost_rejected_pct": 37.2,
+            "real_fn_loss_pct": 2.12,
+            "real_retained_pct": 97.88
+          },
+          {
+            "tau_real": 0.25,
+            "ghost_rejected_pct": 44.54,
+            "real_fn_loss_pct": 3.08,
+            "real_retained_pct": 96.92
+          },
+          {
+            "tau_real": 0.3,
+            "ghost_rejected_pct": 50.68,
+            "real_fn_loss_pct": 4.04,
+            "real_retained_pct": 95.96
+          },
+          {
+            "tau_real": 0.35,
+            "ghost_rejected_pct": 55.67,
+            "real_fn_loss_pct": 4.86,
+            "real_retained_pct": 95.14
+          },
+          {
+            "tau_real": 0.4,
+            "ghost_rejected_pct": 58.49,
+            "real_fn_loss_pct": 5.65,
+            "real_retained_pct": 94.35
+          },
+          {
+            "tau_real": 0.5,
+            "ghost_rejected_pct": 63.21,
+            "real_fn_loss_pct": 8.48,
+            "real_retained_pct": 91.52
+          }
+        ]
+      },
+      "HOLDOUT_1224": {
+        "raw_auc": 0.8466,
+        "smoothed_auc": 0.8466,
+        "pareto": [
+          {
+            "tau_real": 0.05,
+            "ghost_rejected_pct": 0.0,
+            "real_fn_loss_pct": 0.0,
+            "real_retained_pct": 100.0
+          },
+          {
+            "tau_real": 0.08,
+            "ghost_rejected_pct": 0.26,
+            "real_fn_loss_pct": 0.0,
+            "real_retained_pct": 100.0
+          },
+          {
+            "tau_real": 0.1,
+            "ghost_rejected_pct": 2.49,
+            "real_fn_loss_pct": 0.0,
+            "real_retained_pct": 100.0
+          },
+          {
+            "tau_real": 0.12,
+            "ghost_rejected_pct": 8.17,
+            "real_fn_loss_pct": 0.03,
+            "real_retained_pct": 99.97
+          },
+          {
+            "tau_real": 0.15,
+            "ghost_rejected_pct": 16.53,
+            "real_fn_loss_pct": 0.45,
+            "real_retained_pct": 99.55
+          },
+          {
+            "tau_real": 0.18,
+            "ghost_rejected_pct": 19.5,
+            "real_fn_loss_pct": 0.77,
+            "real_retained_pct": 99.23
+          },
+          {
+            "tau_real": 0.2,
+            "ghost_rejected_pct": 21.43,
+            "real_fn_loss_pct": 0.99,
+            "real_retained_pct": 99.01
+          },
+          {
+            "tau_real": 0.25,
+            "ghost_rejected_pct": 24.48,
+            "real_fn_loss_pct": 1.37,
+            "real_retained_pct": 98.63
+          },
+          {
+            "tau_real": 0.3,
+            "ghost_rejected_pct": 27.17,
+            "real_fn_loss_pct": 2.43,
+            "real_retained_pct": 97.57
+          },
+          {
+            "tau_real": 0.35,
+            "ghost_rejected_pct": 31.0,
+            "real_fn_loss_pct": 3.93,
+            "real_retained_pct": 96.07
+          },
+          {
+            "tau_real": 0.4,
+            "ghost_rejected_pct": 36.82,
+            "real_fn_loss_pct": 5.4,
+            "real_retained_pct": 94.6
+          },
+          {
+            "tau_real": 0.5,
+            "ghost_rejected_pct": 49.44,
+            "real_fn_loss_pct": 10.13,
+            "real_retained_pct": 89.87
+          }
+        ]
+      }
+    }
+  },
+  "head2": {
+    "VAL": {
+      "acc_4class": 60.15,
+      "macro_f1": 47.44,
+      "acc_veh_vs_vru": 87.39,
+      "confusion_matrix": [
+        [
+          1316,
+          148,
+          50,
+          47
+        ],
+        [
+          732,
+          672,
+          114,
+          137
+        ],
+        [
+          7,
+          0,
+          0,
+          0
+        ],
+        [
+          232,
+          10,
+          410,
+          860
+        ]
+      ]
+    },
+    "HOLDOUT_1218": {
+      "acc_4class": 66.02,
+      "macro_f1": 52.01,
+      "acc_veh_vs_vru": 87.86,
+      "confusion_matrix": [
+        [
+          2988,
+          1236,
+          570,
+          148
+        ],
+        [
+          896,
+          2216,
+          120,
+          282
+        ],
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          431,
+          100,
+          839,
+          3775
+        ]
+      ]
+    },
+    "HOLDOUT_1224": {
+      "acc_4class": 59.32,
+      "macro_f1": 49.07,
+      "acc_veh_vs_vru": 85.49,
+      "confusion_matrix": [
+        [
+          268,
+          35,
+          122,
+          20
+        ],
+        [
+          329,
+          815,
+          36,
+          231
+        ],
+        [
+          40,
+          0,
+          25,
+          167
+        ],
+        [
+          5,
+          0,
+          288,
+          748
+        ]
+      ]
+    }
+  },
+  "size_kb": 119.5
+}

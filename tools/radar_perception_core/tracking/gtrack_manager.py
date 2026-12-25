@@ -535,12 +535,25 @@ class GtrackDynamicTracker:
                         else (t.conf_min_hits_suspect if (sidelobe_suspect or rate_err > t.conf_rate_err_strict_mps) else t.conf_min_hits_normal)
                     )
                     disp_req = t.conf_disp_req_boundary_m if on_boundary else t.conf_disp_req_normal_m
-                    hits_ok = (slot.hits >= min_hits_conf) or (
+                    fast_dense_ok = (
                         not sidelobe_suspect
                         and not on_boundary
                         and rate_err <= t.conf_rate_err_strict_mps
-                        and slot.hits >= t.conf_fast_hits
-                        and slot.max_world_disp_m >= t.conf_fast_disp_m
+                        and slot.hits >= t.conf_fast_dense_hits
+                        and slot.last_num_pts > t.conf_fast_dense_min_pts
+                    )
+                    if fast_dense_ok:
+                        disp_req = min(disp_req, t.conf_fast_dense_disp_m)
+                    hits_ok = (
+                        (slot.hits >= min_hits_conf)
+                        or fast_dense_ok
+                        or (
+                            not sidelobe_suspect
+                            and not on_boundary
+                            and rate_err <= t.conf_rate_err_strict_mps
+                            and slot.hits >= t.conf_fast_hits
+                            and slot.max_world_disp_m >= t.conf_fast_disp_m
+                        )
                     )
                     lat_ok = (abs(vx_w) <= t.conf_lat_vx_normal_mps) or (
                         slot.hits >= t.conf_lat_vx_high_hits
@@ -684,15 +697,6 @@ class GtrackDynamicTracker:
                 ex_snr_m = float(np.mean(annotations.excess_snr_db[g_idx]))
                 if abs(cx) > t.birth_outer_abs_x_m and (g_idx.size < 2 or ex_snr_m < 0.0):
                     continue
-                if road_corridor is not None:
-                    b_ix = int(math.floor((cx - (-30.0)) / 0.5))
-                    b_iy = int(math.floor((cy - 0.0) / 0.5))
-                    if 0 <= b_iy < road_corridor.zone_grid.shape[0] and 0 <= b_ix < road_corridor.zone_grid.shape[1]:
-                        z_here = int(road_corridor.zone_grid[b_iy, b_ix])
-                        if z_here == ZONE_BEYOND_STRUCTURE:
-                            continue
-                        if z_here == ZONE_ROAD_BOUNDARY and g_idx.size < 2 and ex_snr_m < t.birth_bnd_min_snr_db:
-                            continue
 
                 ov_birth = classify_static_overlap(
                     cx, cy, road_corridor, static_tracks, occ_log_odds, occ_hits, occ_cell_class, tuning=t

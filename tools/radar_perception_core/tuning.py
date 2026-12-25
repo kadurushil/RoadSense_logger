@@ -128,9 +128,9 @@ class PhysicsTuning:
 
     # --- Static occupancy & facade prior demotion + BPM folding guard ---
     bpm_fold_tol_mps: float = 3.5                # Distance to +-k*v_unamb (15.18 m/s) to flag BPM fold (m/s) [range: 1.5..5.0]
-    static_wall_demote_wvr_mps: float = 1.95     # Breakout speed required on mature static cells (m/s) [range: 1.2..3.0]
+    static_wall_demote_wvr_mps: float = 1.40     # Breakout speed required on mature static cells (m/s) [range: 1.0..3.0]
     static_wall_standstill_hi_wvr_mps: float = 7.0  # Demote high-speed ghosts on static cells while stopped (m/s) [range: 4.0..12.0]
-    facade_demote_wvr_mps: float = 2.20          # Breakout speed required on ZONE_ROAD_BOUNDARY facades (m/s) [range: 1.4..3.5]
+    facade_demote_wvr_mps: float = 1.35          # Breakout speed required on ZONE_ROAD_BOUNDARY facades (m/s) [range: 1.0..3.5]
 
     # --- Cluster-level static veto (parked-car Doppler FFT leakage) ---
     anchor_max_wvr_mps: float = 0.72             # Max |world_vr| to qualify as stationary anchor point (m/s) [range: 0.4..1.0]
@@ -149,9 +149,14 @@ class PhysicsTuning:
 
     # --- Multipath Detector 0: 3-TX BPM TX2 elevation phase-inversion ghost ---
     bpm_ghost_fold_elev_deg: float = 19.0        # |elev| cutoff when velocity is near +-15.18 m/s fold (deg) [range: 15.0..25.0]
-    bpm_ghost_extreme_elev_deg: float = 27.0     # Extreme |elev| cutoff regardless of Doppler fold (deg) [range: 20.0..35.0]
-    bpm_ghost_z_low_m: float = -5.5              # Underground Z cutoff for extreme |elev| ghost (m) [range: -8.0..-3.0]
-    bpm_ghost_z_high_m: float = 6.5              # Sky Z cutoff for extreme |elev| ghost (m) [range: 4.5..10.0]
+    bpm_ghost_max_excess_snr_db: float = 3.0     # Preserve bright metallic reflectors (>=3 dB excess SNR) from false BPM tagging [range: 0.0..6.0]
+    bpm_ghost_extreme_elev_deg: float = 27.0     # (Legacy/unused on non-folded points to protect broken-Z close vehicles)
+    bpm_ghost_z_low_m: float = -5.5              # Underground Z cutoff (m) [range: -8.0..-3.0]
+    bpm_ghost_z_high_m: float = 6.5              # Sky Z cutoff (m) [range: 4.5..10.0]
+
+    # --- Multipath Detector 6: Behind-structure dynamic mirror suppression ---
+    beyond_struct_max_snr_db: float = 2.0        # Only flag behind-wall dynamic points if dim (<2 dB) or far outside road [range: 0.0..6.0]
+    beyond_struct_far_abs_x_m: float = 6.5       # Lateral distance beyond which behind-structure dynamic points are always flagged (m) [range: 4.0..10.0]
 
     # --- Multipath Detectors 2 & 3: Double-bounce & Trailing wake guards ---
     double_bounce_min_r_m: float = 2.5           # Min primary reflector range for 2R double-bounce check (m) [range: 1.5..5.0]
@@ -484,13 +489,16 @@ class GtrackTuning:
 
     conf_disp_rate_ratio: float = 0.24           # Min (world_disp/elapsed) / min(world_spd,16) to confirm [range: 0.12..0.45]
     conf_disp_override_m: float = 1.8            # Unconditional displacement override for confirmation (m) [range: 1.0..3.0]
-    conf_min_hits_boundary: int = 8              # Required hits to confirm on ZONE_ROAD_BOUNDARY [range: 5..12]
+    conf_min_hits_boundary: int = 4              # Required hits to confirm on ZONE_ROAD_BOUNDARY [range: 3..10]
     conf_min_hits_suspect: int = 6               # Required hits when sidelobe suspected or rate_err high [range: 4..10]
-    conf_min_hits_normal: int = 4                # Standard hits required to confirm open-road track [range: 3..6]
-    conf_fast_hits: int = 3                      # Fast-track confirmation hits on clean open road [range: 2..5]
-    conf_fast_disp_m: float = 1.0                # Min world displacement for 3-hit fast-track confirmation (m) [range: 0.6..2.0]
-    conf_disp_req_boundary_m: float = 1.80       # Min world displacement to confirm on road boundary (m) [range: 1.0..3.0]
-    conf_disp_req_normal_m: float = 0.60         # Min world displacement to confirm on open road (m) [range: 0.3..1.2]
+    conf_min_hits_normal: int = 3                # Standard hits required to confirm open-road track [range: 2..6]
+    conf_fast_hits: int = 2                      # Fast-track confirmation hits on clean open road [range: 2..5]
+    conf_fast_disp_m: float = 1.0                # Min world displacement for fast-track confirmation (m) [range: 0.6..2.0]
+    conf_fast_dense_hits: int = 2                # Fast-track hits when cluster has > conf_fast_dense_min_pts points [range: 2..4]
+    conf_fast_dense_min_pts: int = 4             # Strict '>' point-count threshold (>4 means >=5 pts) for 2-hit fast confirm [range: 3..8]
+    conf_fast_dense_disp_m: float = 0.20         # Min world displacement for 2-hit dense (>4 pts) fast confirm (m) [range: 0.1..0.6]
+    conf_disp_req_boundary_m: float = 0.80       # Min world displacement to confirm on road boundary (m) [range: 0.4..2.0]
+    conf_disp_req_normal_m: float = 0.45         # Min world displacement to confirm on open road (m) [range: 0.2..1.0]
     conf_rate_err_strict_mps: float = 1.35       # Rate error above this forces suspect hit count (m/s) [range: 0.8..2.2]
     conf_lat_vx_normal_mps: float = 2.2          # Max |vx_w| for immediate lateral confirmation (m/s) [range: 1.2..3.5]
     conf_lat_vx_high_mps: float = 6.5            # Max |vx_w| allowed even after extra hits/duration (m/s) [range: 4.0..10.0]
@@ -546,27 +554,27 @@ class GtrackTuning:
     promo_prox_supp_m: float = 2.0               # Suppress S*->D* promotion within this distance of active D* (m) [range: 1.0..3.0]
 
     arb_pole_radius_m: float = 1.25              # Exclusion radius around POLE_EXEMPT for static overlap (m) [range: 0.8..2.0]
-    arb_struct_pad_m: float = 0.55               # OBB pad around WALL/BUILDING/FOLIAGE_CURB (m) [range: 0.2..1.0]
-    arb_road_obj_pad_m: float = 0.45             # OBB pad around HARD_GUARD/ROAD_OBJECT/S* (m) [range: 0.2..1.0]
+    arb_struct_pad_m: float = 0.25               # Tight OBB pad around WALL/BUILDING/FOLIAGE_CURB (preserves roadside VRUs/cars) (m) [range: 0.1..1.0]
+    arb_road_obj_pad_m: float = 0.35             # OBB pad around HARD_GUARD/ROAD_OBJECT/S* (m) [range: 0.2..1.0]
     arb_static_min_hits: int = 4                 # Min S* hits to trigger static overlap level 1 [range: 2..6]
     arb_static_min_half_maj_m: float = 1.2       # Min S* half-radius floor for static overlap (m) [range: 0.8..2.0]
     arb_birth_ov2_min_pts: int = 2               # Min cluster pts to allow D* birth on ov==2 structure [range: 2..4]
-    arb_birth_ov2_min_wvr_mps: float = 3.2       # Min |world_vr| to allow D* birth on ov==2 structure (m/s) [range: 2.0..5.0]
-    arb_birth_ov2_min_snr_db: float = 1.5        # Min excess SNR to allow D* birth on ov==2 structure (dB) [range: 0.0..4.0]
+    arb_birth_ov2_min_wvr_mps: float = 1.4       # Min |world_vr| to allow moving VRU/car D* birth near ov==2 structure (m/s) [range: 1.0..4.0]
+    arb_birth_ov2_min_snr_db: float = 0.0        # Min excess SNR to allow D* birth on ov==2 structure (dB) [range: -2.0..4.0]
     arb_birth_ov1_min_pts: int = 2               # Min cluster pts to allow D* birth on ov==1 static object [range: 2..4]
-    arb_birth_ov1_min_wvr_mps: float = 2.4       # Min |world_vr| to allow D* birth on ov==1 static object (m/s) [range: 1.5..4.0]
-    arb_prune_ov2_min_spd_mps: float = 2.2       # Prune any D* on ov==2 below this world speed (m/s) [range: 1.2..3.5]
-    arb_prune_ov2_early_hits: int = 6            # Young-track hit ceiling for stricter ov==2 speed prune [range: 3..10]
-    arb_prune_ov2_early_spd_mps: float = 5.5     # Prune young D* on ov==2 below this speed (m/s) [range: 3.0..8.0]
+    arb_birth_ov1_min_wvr_mps: float = 1.2       # Min |world_vr| to allow D* birth on ov==1 static object (m/s) [range: 0.8..3.5]
+    arb_prune_ov2_min_spd_mps: float = 1.0       # Prune stalled/jitter D* on ov==2 below this world speed (m/s) [range: 0.7..3.0]
+    arb_prune_ov2_early_hits: int = 5            # Young-track hit ceiling for stricter ov==2 speed prune [range: 3..10]
+    arb_prune_ov2_early_spd_mps: float = 1.6     # Prune young D* on ov==2 below this speed (m/s) [range: 1.0..5.0]
     arb_prune_ov2_stall_age: int = 6             # Age to check stalled displacement on ov==2 [range: 4..10]
-    arb_prune_ov2_stall_disp_m: float = 1.5      # Min world displacement on ov==2 by stall age (m) [range: 0.8..2.5]
+    arb_prune_ov2_stall_disp_m: float = 0.9      # Min world displacement on ov==2 by stall age (m) [range: 0.5..2.0]
     arb_prune_ov1_promo_spd_mps: float = 0.50    # Prune stalled promoted VRU on ov==1 below this speed (m/s) [range: 0.2..1.0]
     arb_prune_ov1_promo_hits: int = 6            # Min hits before pruning stalled promoted VRU on ov==1 [range: 4..10]
-    arb_prune_ov1_min_spd_mps: float = 1.65      # Prune any D* on ov==1 below this world speed (m/s) [range: 1.0..2.5]
+    arb_prune_ov1_min_spd_mps: float = 0.90      # Prune any D* on ov==1 below this world speed (m/s) [range: 0.6..2.5]
     arb_prune_ov1_early_hits: int = 4            # Young-track hit ceiling for stricter ov==1 speed prune [range: 2..8]
-    arb_prune_ov1_early_spd_mps: float = 2.2     # Prune young D* on ov==1 below this speed (m/s) [range: 1.5..3.5]
+    arb_prune_ov1_early_spd_mps: float = 1.3     # Prune young D* on ov==1 below this speed (m/s) [range: 0.9..3.5]
     arb_prune_ov1_stall_age: int = 6             # Age to check stalled displacement on ov==1 [range: 4..10]
-    arb_prune_ov1_stall_disp_m: float = 1.25     # Min world displacement on ov==1 by stall age (m) [range: 0.6..2.0]
+    arb_prune_ov1_stall_disp_m: float = 0.80     # Min world displacement on ov==1 by stall age (m) [range: 0.4..2.0]
 
     # --- Track classification hint ---
     vehicle_min_major_m: float = 2.2             # Major extent >= this classifies D* as VEHICLE vs VRU (m) [range: 1.6..3.0]
@@ -615,7 +623,7 @@ class TrackPromoterTuning:
 # ---------------------------------------------------------------------------
 @dataclass
 class EngineArbitrationTuning:
-    min_dyn_hits: int = 4                        # Min hits for D* to carve DOGMa & suppress S*/ROAD_OBJECT [range: 2..8]
+    min_dyn_hits: int = 3                        # Min hits for D* to carve DOGMa & suppress S*/ROAD_OBJECT [range: 2..8]
     min_wspd_vru_mps: float = 0.65               # Min world speed for compact VRU to carve DOGMa (m/s) [range: 0.4..1.2]
     vru_max_major_m: float = 1.8                 # Max major extent to apply VRU speed threshold vs vehicle (m) [range: 1.2..2.5]
     min_wspd_vehicle_mps: float = 1.50           # Min world speed for vehicle D* to carve DOGMa (m/s) [range: 1.0..2.5]
@@ -641,6 +649,8 @@ class TrackerTuning:
     gtrack: GtrackTuning = field(default_factory=GtrackTuning)                    # Stage 2B GTRACK/arbitration tuning
     promoter: TrackPromoterTuning = field(default_factory=TrackPromoterTuning)    # Stage 2D Track Promoter tuning
     arbitration: EngineArbitrationTuning = field(default_factory=EngineArbitrationTuning)  # Top-level OBB arbitration
+    stage_b_mode: str = "ACTIVE"                 # Stage B Vision-supervised classifier: "OFF" | "SHADOW" | "ACTIVE"
+    stage_b_model_path: str = ""                 # Optional override path to radar_track_classifier.json ("" = default assets/)
 
 
 DEFAULT_TUNING = TrackerTuning()                 # Shared immutable-convention default singleton used by engine

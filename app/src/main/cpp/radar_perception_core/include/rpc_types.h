@@ -101,6 +101,16 @@ extern "C" {
 #define RPC_CLASS_STATIC_HAZARD   5
 #define RPC_CLASS_POLE            6
 #define RPC_CLASS_WALL_BARRIER    7
+/* Stage B Vision-supervised fine dynamic classes (Plan #138) */
+#define RPC_CLASS_CAR             8
+#define RPC_CLASS_TRUCK_BUS       9
+#define RPC_CLASS_TWO_WHEELER     10
+#define RPC_CLASS_PEDESTRIAN      11
+
+/* Stage B classifier operating mode (Plan #138) */
+#define RPC_STAGE_B_OFF           0
+#define RPC_STAGE_B_SHADOW        1
+#define RPC_STAGE_B_ACTIVE        2
 
 /* Semantic origin of track output (Plan #136) */
 #define RPC_SEMANTIC_SOURCE_DYNAMIC_EKF    0
@@ -178,6 +188,8 @@ typedef struct RpcProfile {
     float wall_promote_max_d_center_m;
     float in_path_half_width_m;
     float adjacent_lane_half_width_m;
+    /* Stage B: Vision-Supervised Probabilistic Track Classifier & Noise Gate (Plan #138) */
+    int32_t stage_b_mode;
 } RpcProfile;
 
 /**
@@ -237,6 +249,7 @@ typedef struct RpcTrackOutput {
     int32_t semantic_source;
     int32_t adas_zone;
     int32_t class_confidence_pct;
+    int32_t p_real_pct;
 } RpcTrackOutput;
 
 /**

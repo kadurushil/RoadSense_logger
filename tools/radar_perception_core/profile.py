@@ -115,6 +115,9 @@ class RadarSensorProfile:
     wall_promote_max_d_center_m: float = 2.2
     in_path_half_width_m: float = 1.8
     adjacent_lane_half_width_m: float = 4.2
+    # Stage B: Vision-Supervised Probabilistic Track Classifier & Noise Gate (Plan #138)
+    # 0 = OFF, 1 = SHADOW, 2 = ACTIVE
+    stage_b_mode: int = 2
 
     @classmethod
     def from_json(cls, path: str) -> "RadarSensorProfile":
